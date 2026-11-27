@@ -253,13 +253,8 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 		i.planCurrent = 0
 		i.planTotal = 0
 		i.planRevision++
-		// A cleared conversation starts over with a fresh terminal title.
-		titleCancel := i.resetSessionTitleLocked()
 		i.view.InvalidateRenderCache()
 		i.mu.Unlock()
-		if titleCancel != nil {
-			titleCancel()
-		}
 		// Persist outside the lock: session writes are file I/O. Only write when
 		// a plan existed in core or on disk, so /clear in --no-session mode stays
 		// a no-op there.
@@ -1173,7 +1168,6 @@ func (i *Interactive) applySessionSelection(path string) {
 	i.statusErr = ""
 	i.mu.Unlock()
 	i.invalidate()
-	i.markSessionTitleSwitching()
 
 	go func() {
 		load := i.cfg.LoadSession
@@ -1194,7 +1188,6 @@ func (i *Interactive) applySessionSelection(path string) {
 func (i *Interactive) finishSessionSelection(path string, err error) {
 	defer i.queuePendingFinderJump(path, err)
 	if err != nil {
-		i.restoreFailedSessionTitle()
 		i.mu.Lock()
 		i.sessionLoading = false
 		i.statusErr = err.Error()
@@ -1203,7 +1196,6 @@ func (i *Interactive) finishSessionSelection(path string, err error) {
 		i.invalidate()
 		return
 	}
-	i.restoreLoadedSessionTitle()
 	i.mu.Lock()
 	i.sessionLoading = false
 	i.closeSearchReaderLocked() // matches index the replaced transcript

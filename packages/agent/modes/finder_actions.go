@@ -235,13 +235,7 @@ func (i *Interactive) finderRename(ctx context.Context, item finderItem, title s
 		i.setFinderStatusErr(guard)
 		return
 	}
-	if current {
-		i.markSessionTitleSwitching()
-	}
 	if err := core.RenameSession(item.Key, title); err != nil {
-		if current {
-			i.restoreFailedSessionTitle()
-		}
 		i.setFinderStatusErr("rename: " + err.Error())
 		return
 	}

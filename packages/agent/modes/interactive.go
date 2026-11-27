@@ -383,22 +383,7 @@ type InteractiveConfig struct {
 	// InitialSessionTitle is the persisted title of the session loaded before
 	// the TUI starts. It is shown in the terminal without another model call.
 	InitialSessionTitle string
-	// InitialSessionTitlePending is true for a newly forked branch that only
-	// contains its copied prefix. The copied user messages must not prevent a
-	// new title after the branch's first real prompt.
-	InitialSessionTitlePending bool
 
-	// CurrentSessionTitle returns the title of the session currently owned by
-	// the host. It is used after Finder and import switches.
-	CurrentSessionTitle func() string
-	// CurrentSessionTitlePending reports whether the loaded session is a new
-	// branch that has not received a post-fork prompt yet.
-	CurrentSessionTitlePending func() bool
-
-	// PersistTitle stores an automatically generated title without adding a
-	// user or assistant message to the transcript. It returns persistence
-	// errors without affecting the main turn.
-	PersistTitle func(title string) error
 	// OnSessionTitleChanged updates host-side in-memory title bookkeeping
 	// after a manual rename has already been written to disk.
 	OnSessionTitleChanged func(title string)
@@ -860,16 +845,9 @@ type Interactive struct {
 	// after this point and reverts to plain text after.
 	welcomeStart time.Time
 
-	// interactiveStarted gates session-title generation so tests and
-	// embedders that call Submit before Run do not issue a hidden request.
+	// interactiveStarted gates terminal-title writes from session snapshots
+	// so tests and embedders that hydrate before Run do not emit OSC titles.
 	interactiveStarted bool
-	// titleRealPromptSeen prevents a fresh session from generating more than
-	// one title. It is reset only when a fork or a new cwd starts a new branch.
-	titleRealPromptSeen    bool
-	titleGenerationStarted bool
-	firstRealPrompt        string
-	titleVersion           uint64
-	titleCancel            context.CancelFunc
 	// nextPromptVersion/nextPromptCancel track the in-flight next prompt
 	// prediction (guarded by mu); see next_prompt.go.
 	nextPromptVersion        uint64
@@ -1070,14 +1048,6 @@ func NewInteractive(cfg InteractiveConfig) *Interactive {
 		i.seedPlanState()
 	}
 	i.sessionTitle = core.NormalizeSessionTitle(cfg.InitialSessionTitle)
-	if cfg.InitialSessionTitlePending {
-		i.sessionTitle = ""
-		i.titleRealPromptSeen = false
-		i.titleGenerationStarted = false
-	} else {
-		i.titleRealPromptSeen = i.sessionTitle != "" || hasRealUserPrompt(i.view.Messages)
-		i.titleGenerationStarted = i.titleRealPromptSeen
-	}
 	i.stripLocalSubagentTools()
 	i.portMode.Store(cfg.Port != nil)
 	i.finderSources = i.defaultFinderSources
@@ -1175,7 +1145,6 @@ func (i *Interactive) Run(ctx context.Context) error {
 	}
 	defer restore()
 	i.markInteractiveStarted()
-	defer i.cancelSessionTitle()
 	defer i.closeFinder()
 	defer i.closeFinderIndex()
 	defer i.cancelChatArchive()

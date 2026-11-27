@@ -795,21 +795,14 @@ func (i *Interactive) applySettingToggle(key string, value bool) {
 		i.mu.Unlock()
 	case "terminal_title_enabled":
 		val := value
-		var cancel context.CancelFunc
 		i.mu.Lock()
 		i.cfg.TerminalTitleEnabled = &val
 		if value {
 			i.writeTerminalTitleLocked(i.sessionTitle)
 		} else {
-			cancel = i.titleCancel
-			i.titleCancel = nil
-			i.titleVersion++
 			i.writeTerminalTitleLocked("")
 		}
 		i.mu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
 		if store, ok := i.cfg.SettingsStore.(terminalTitleSettingsStore); ok {
 			if err := store.SetTerminalTitleEnabled(value); err != nil {
 				i.mu.Lock()

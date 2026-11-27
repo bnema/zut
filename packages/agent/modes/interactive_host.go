@@ -138,7 +138,6 @@ func (i *Interactive) applyChangedCWD(ag *core.Agent, provider, model, cwd strin
 	}
 	i.cfg.Provider = provider
 	i.cfg.Model = model
-	titleCancel := i.resetSessionTitleLocked()
 	i.resetNestedRecapsLocked()
 	i.toolCalls = map[string]*tui.ToolCallView{}
 	i.toolOrder = nil
@@ -148,9 +147,6 @@ func (i *Interactive) applyChangedCWD(ag *core.Agent, provider, model, cwd strin
 	i.parkedTurn = 0
 	i.statusErr = ""
 	i.mu.Unlock()
-	if titleCancel != nil {
-		titleCancel()
-	}
 	i.fileSuggest.Reset()
 	i.fileSuggest.SetCWD(cwd)
 	i.invalidate()

@@ -461,16 +461,13 @@ func (i *Interactive) doSessionImport(src string) {
 		i.invalidate()
 		return
 	}
-	i.markSessionTitleSwitching()
 	if err := i.cfg.LoadSession(newPath); err != nil {
-		i.restoreFailedSessionTitle()
 		i.mu.Lock()
 		i.statusErr = "import: load failed: " + err.Error()
 		i.mu.Unlock()
 		i.invalidate()
 		return
 	}
-	i.restoreLoadedSessionTitle()
 	i.mu.Lock()
 	i.statusOK = "imported and switched to session " + friendlyPath(newPath)
 	i.statusErr = ""
@@ -679,9 +676,7 @@ func (i *Interactive) applySessionTreeTarget(target sessionTreeTarget, turnNo in
 		i.setSessionTreeError("tree: " + err.Error())
 		return
 	}
-	i.markSessionTitleSwitching()
 	if err := i.cfg.LoadSession(newPath); err != nil {
-		i.restoreFailedSessionTitle()
 		i.setSessionTreeError("tree: checkout failed: " + err.Error())
 		return
 	}
@@ -689,7 +684,6 @@ func (i *Interactive) applySessionTreeTarget(target sessionTreeTarget, turnNo in
 	// LoadSession is intentionally the old func(string) error callback: the
 	// CLI and embedders already own agent/session swapping. Refresh the view
 	// from the swapped agent here instead of requiring a new callback result.
-	i.resetSessionTitleForFreshBranch()
 	i.scrollToBottom()
 	i.mu.Lock()
 	i.lastCtxInput = 0
@@ -758,16 +752,13 @@ func (i *Interactive) applyForkSelection(msgIdx int) {
 		i.invalidate()
 		return
 	}
-	i.markSessionTitleSwitching()
 	if err := i.cfg.LoadSession(newPath); err != nil {
-		i.restoreFailedSessionTitle()
 		i.mu.Lock()
 		i.statusErr = "fork: switch failed: " + err.Error()
 		i.mu.Unlock()
 		i.invalidate()
 		return
 	}
-	i.resetSessionTitleForFreshBranch()
 	i.mu.Lock()
 	i.statusOK = "forked and switched to new branch at " + friendlyPath(newPath)
 	i.statusErr = ""
