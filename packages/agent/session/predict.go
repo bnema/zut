@@ -21,12 +21,13 @@ type predictState struct {
 
 // PredictNextPrompt asks the current agent for the user's likely next
 // message. It returns "" with a nil error, without a provider call, when the
-// session is headless or not quiescent: a turn, rescue or compaction is
-// running, input is queued, a confirmation or question is pending, or
-// residents are still running. The request runs off the actor and ends on
-// ctx, session close, predictTimeout, a newer prediction, Submit, a queued
-// input, a turn start, or a compaction start. It never publishes events,
-// persists state, or updates usage. A session close wraps ErrClosed.
+// session is headless, the last turn failed, or the session is not quiescent:
+// a turn, rescue or compaction is running, input is queued, a confirmation or
+// question is pending, or residents are still running. The request runs off
+// the actor and ends on ctx, session close, predictTimeout, a newer
+// prediction, Submit, queued input, a turn start, or a compaction start. It
+// never publishes events, persists state, or updates usage. A session close
+// wraps ErrClosed.
 func (c *Controller) PredictNextPrompt(ctx context.Context) (string, error) {
 	if c.deps.Headless {
 		return "", nil
@@ -86,10 +87,10 @@ func (c *Controller) cancelPrediction() {
 }
 
 // predictAgent is actor-only: it returns the agent when the session is
-// quiescent, or nil. isBusy covers turn rescue and compaction;
-// residentsRunning covers undelivered resident completions.
+// quiescent and the last turn did not fail, or nil. isBusy covers turn rescue
+// and compaction; residentsRunning covers undelivered resident completions.
 func (c *Controller) predictAgent() *core.Agent {
-	if c.turnSeam.isBusy() || len(c.turn.queue) > 0 || len(c.confirm.pending) > 0 || c.residentSeam.residentsRunning() {
+	if c.turn.lastFailed || c.turnSeam.isBusy() || len(c.turn.queue) > 0 || len(c.confirm.pending) > 0 || c.residentSeam.residentsRunning() {
 		return nil
 	}
 	return c.turnSeam.currentAgent()

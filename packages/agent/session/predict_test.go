@@ -90,6 +90,59 @@ func TestPredictNextPromptIdleCallsAgent(t *testing.T) {
 	}
 }
 
+func TestPredictNextPromptSkipsIncompleteTurnUntilSuccess(t *testing.T) {
+	c, ctx := newTestController(t)
+	goal := newMockgoalSeam(t)
+	goal.EXPECT().goalBeforeTurn(mock.Anything).Return().Twice()
+	goal.EXPECT().goalAfterTurn(mock.MatchedBy(func(end core.EvTurnEnd) bool {
+		return errors.Is(end.Err, core.ErrIncompleteTurn)
+	})).Return().Once()
+	goal.EXPECT().goalAfterTurn(core.EvTurnEnd{Stop: provider.StopEnd}).Return().Once()
+	client := providermocks.NewMockClient(t)
+	client.EXPECT().Name().Return("openai").Maybe()
+	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, provider.Request) (<-chan provider.Event, error) {
+		ch := make(chan provider.Event, 1)
+		ch <- provider.EventDone{Stop: provider.StopEnd, Message: provider.Message{Role: provider.RoleAssistant}}
+		close(ch)
+		return ch, nil
+	}).Twice() // Initial step and core's one recovery attempt.
+	ag := core.NewAgent(client, "model", "", nil)
+	require.NoError(t, c.call(ctx, func() { c.turn.agent, c.settings.title, c.goalSeam = ag, "t", goal }))
+	require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
+	waitIdle(t, c, ctx)
+	var end core.EvTurnEnd
+	require.NoError(t, c.call(ctx, func() { end = c.turn.end }))
+	require.Equal(t, core.EvTurnEnd{Stop: provider.StopEnd}, end)
+	// No prediction Stream is expected after the failed turn.
+	text, err := c.PredictNextPrompt(ctx)
+	require.NoError(t, err)
+	require.Empty(t, text)
+
+	client.EXPECT().Stream(mock.Anything, mock.Anything).Return(reply("turn reply"), nil).Once()
+	require.NoError(t, c.Submit(ctx, Input{Text: "try again"}))
+	waitIdle(t, c, ctx)
+	client.EXPECT().Stream(mock.Anything, mock.Anything).Return(reply("run the tests"), nil).Once()
+	text, err = c.PredictNextPrompt(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "run the tests", text)
+}
+
+func TestPredictNextPromptSkipsCancelledTurn(t *testing.T) {
+	c, ctx := newTestController(t)
+	turnSeams(t, c, ctx)
+	started := make(chan struct{}, 1)
+	ag, _ := blockingPredictAgent(t, started, "")
+	require.NoError(t, c.call(ctx, func() { c.turn.agent, c.settings.title = ag, "t" }))
+	require.NoError(t, c.Submit(ctx, Input{Text: "go"}))
+	waitStarted(t, ctx, started)
+	require.NoError(t, c.Abort(ctx))
+	waitIdle(t, c, ctx)
+	// The provider mock expects only the cancelled turn's Stream.
+	text, err := c.PredictNextPrompt(ctx)
+	require.NoError(t, err)
+	require.Empty(t, text)
+}
+
 // blockingPredictAgent returns an agent whose first Stream signals started
 // and blocks until its ctx ends; later Streams answer reply.
 func blockingPredictAgent(t *testing.T, started chan<- struct{}, reply string) (*core.Agent, *providermocks.MockClient) {

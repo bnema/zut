@@ -26,6 +26,8 @@ type turnState struct {
 	next       uint64
 	projection turnInfoProjection
 	end        core.EvTurnEnd
+	// lastFailed records the run outcome, which can differ from the last step end.
+	lastFailed bool
 	// input is the fresh prompt of the running turn, kept for rescue retries.
 	input *Input
 	// rescuing holds the queue while a failed turn waits for a rescue model.
@@ -305,6 +307,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	c.turn.cancel = cancel
 	c.turn.busy = true
+	c.turn.lastFailed = false
 	c.turn.live = LiveTurn{Origin: in.Origin}
 	c.turn.end = core.EvTurnEnd{}
 	c.turn.started = c.deps.Clock()
@@ -351,14 +354,14 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 func (c *Controller) finishTurn(ctx context.Context, err error) {
 	origin := c.turn.live.Origin
 	duration := c.deps.Clock().Sub(c.turn.started)
-	switch {
-	case err != nil || ctx.Err() != nil:
+	c.turn.lastFailed = err != nil || ctx.Err() != nil
+	if c.turn.lastFailed {
 		cause := err
 		if cause == nil {
 			cause = ctx.Err()
 		}
 		c.logger().Warn("turn failed", "origin", logOrigin(origin), "duration", duration, "error_category", errorCategory(cause))
-	default:
+	} else {
 		c.logger().Info("turn ended", "origin", logOrigin(origin), "duration", duration)
 	}
 	c.restoreScheduledGuard()
