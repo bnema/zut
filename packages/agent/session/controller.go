@@ -295,6 +295,13 @@ func (c *Controller) updateInfo() {
 		run = RunStateCompacting
 	}
 	info := Info{ID: string(c.id), Title: c.settings.title, CWD: c.deps.CWD, Provider: c.deps.Provider, Model: c.deps.Model, Reasoning: c.deps.Reasoning, Attach: c.attach, Run: run, CreatedAt: c.created, UpdatedAt: c.deps.Clock(), Activity: Activity{Kind: "idle"}}
+	info.NoYolo = c.deps.NoYolo
+	info.SessionsDisabled = c.deps.SessionsDisabled
+	info.AuthMethod = c.authMethod()
+	if c.deps.Sandbox != nil {
+		locked := c.deps.Sandbox.Locked()
+		info.Jailed = &locked
+	}
 	if c.deps.FastMode != nil {
 		info.FastMode = *c.deps.FastMode
 	}
@@ -341,11 +348,22 @@ func (c *Controller) updateInfo() {
 	c.info.Store(info)
 }
 
+func (c *Controller) authMethod() string {
+	if c.deps.AuthMethod != nil {
+		return c.deps.AuthMethod()
+	}
+	return ""
+}
+
 // Info returns the latest immutable actor projection without blocking the loop.
 func (c *Controller) Info() Info {
 	info := c.info.Load().(Info)
 	info.Residents = append([]ResidentSummary(nil), info.Residents...)
 	info.Profiles = append([]QuickModelShortcut(nil), info.Profiles...)
+	if info.Jailed != nil {
+		locked := *info.Jailed
+		info.Jailed = &locked
+	}
 	if info.Advisor != nil {
 		advisor := *info.Advisor
 		info.Advisor = &advisor

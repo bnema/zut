@@ -132,6 +132,28 @@ func TestSessionCacheTTLOnlyForInteractiveSessions(t *testing.T) {
 	require.Empty(t, sessionCacheTTL(session.CreateSpec{Headless: true, Fork: &session.ForkSpec{}}))
 }
 
+func TestSessionAssemblyPublishesLaunchState(t *testing.T) {
+	sessionAssemblyEnv(t)
+	server := sessionAssemblyProvider(t)
+	cwd := t.TempDir()
+	deps, _ := newTestSessionDeps(t, session.CreateSpec{CWD: cwd, Env: []string{}, Args: append(sessionAssemblyArgs(server), "--no-yolo", "--no-session")})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	c := session.NewController(ctx, deps)
+	defer func() { cancel(); <-c.Done() }()
+	info := c.Info()
+	require.True(t, info.NoYolo)
+	require.True(t, info.SessionsDisabled)
+	require.Empty(t, info.SessionPath)
+	require.Equal(t, "apikey", info.AuthMethod)
+	require.NotNil(t, info.Jailed)
+	require.NoError(t, c.SetJail(ctx, true))
+	require.True(t, deps.Sandbox.Locked())
+	require.NoError(t, c.ChangeCWD(ctx, t.TempDir()))
+	require.True(t, *c.Info().Jailed)
+	require.NoError(t, c.SetJail(ctx, false))
+	require.False(t, deps.Sandbox.Locked())
+}
+
 func TestNewSessionDepsRejectsRelativeCWD(t *testing.T) {
 	sessionAssemblyEnv(t)
 	if _, _, err := NewSessionDeps(context.Background(), session.CreateSpec{CWD: "relative", Env: []string{}}, "test"); err == nil {

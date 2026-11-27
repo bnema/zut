@@ -111,13 +111,34 @@ func TestChangeCWDRejectsWithoutStore(t *testing.T) {
 	require.Equal(t, "/base", h.C.Info().CWD)
 }
 
-func TestSetJailPersists(t *testing.T) {
-	settings := sessionmocks.NewMockSettingsStore(t)
-	settings.EXPECT().SetJailByDefault(true).Return(nil).Once()
-	jail := false
-	h := session.NewLane9Harness(t, session.Deps{SettingsStore: settings, JailByDefault: &jail}, opsAgent(t, "m"))
-	require.NoError(t, h.C.SetJail(h.Ctx, true))
-	require.True(t, jail)
+func TestSetJailChangesLiveStateWithoutPersisting(t *testing.T) {
+	settings := sessionmocks.NewMockSettingsStore(t) // No writes expected.
+	sandbox := sessionmocks.NewMockJailSandbox(t)
+	locked, defaultJail := false, false
+	sandbox.EXPECT().Locked().RunAndReturn(func() bool { return locked }).Maybe()
+	sandbox.EXPECT().Lock().Run(func() { locked = true }).Once()
+	sandbox.EXPECT().Unlock().Run(func() { locked = false }).Once()
+	h := session.NewLane9Harness(t, session.Deps{Sandbox: sandbox, SettingsStore: settings, JailByDefault: &defaultJail}, opsAgent(t, "m"))
+	initial := h.C.Info()
+	require.NotNil(t, initial.Jailed)
+	require.False(t, *initial.Jailed)
+	events, err := h.C.Subscribe(h.Ctx, 0)
+	require.NoError(t, err)
+	for _, enabled := range []bool{true, false} {
+		require.NoError(t, h.C.SetJail(h.Ctx, enabled))
+		info := waitInfo(t, h, events)
+		require.NotNil(t, info.Jailed)
+		require.Equal(t, enabled, *info.Jailed)
+		require.Equal(t, info.Jailed, h.C.Info().Jailed)
+	}
+	require.False(t, defaultJail)
+	require.False(t, *initial.Jailed)
+}
+
+func TestSetJailRequiresSandbox(t *testing.T) {
+	h := session.NewLane9Harness(t, session.Deps{}, opsAgent(t, "m"))
+	require.ErrorContains(t, h.C.SetJail(h.Ctx, true), "sandbox unavailable")
+	require.Nil(t, h.C.Info().Jailed)
 }
 
 func TestSetTitleNormalizesAndPublishes(t *testing.T) {
@@ -240,20 +261,22 @@ func TestChangeCWDRefreshFailureStillApplied(t *testing.T) {
 }
 
 func TestSetJailRefreshFailureStillApplied(t *testing.T) {
-	settings := sessionmocks.NewMockSettingsStore(t)
-	settings.EXPECT().SetJailByDefault(true).Return(nil).Once()
+	sandbox := sessionmocks.NewMockJailSandbox(t)
+	locked := false
+	sandbox.EXPECT().Locked().RunAndReturn(func() bool { return locked }).Maybe()
+	sandbox.EXPECT().Lock().Run(func() { locked = true }).Once()
 	refresh := sessionmocks.NewMockToolRefresher(t)
 	boom := errors.New("boom")
 	refresh.EXPECT().RefreshTools().Return(boom).Once()
-	jail := false
-	h := session.NewLane9Harness(t, session.Deps{SettingsStore: settings, ToolRefresher: refresh, JailByDefault: &jail}, opsAgent(t, "m"))
+	h := session.NewLane9Harness(t, session.Deps{Sandbox: sandbox, ToolRefresher: refresh}, opsAgent(t, "m"))
 	events, err := h.C.Subscribe(h.Ctx, 0)
 	require.NoError(t, err)
 	err = h.C.SetJail(h.Ctx, true)
 	require.ErrorIs(t, err, boom)
 	require.ErrorContains(t, err, "applied")
-	waitInfo(t, h, events)
-	require.True(t, jail)
+	info := waitInfo(t, h, events)
+	require.NotNil(t, info.Jailed)
+	require.True(t, *info.Jailed)
 }
 
 func TestApplySettingsPartialStoreFailure(t *testing.T) {

@@ -162,11 +162,22 @@ type ProfileStore interface {
 	Save(slot int, p QuickModelShortcut, makeDefault bool) error
 }
 
+// JailSandbox controls the live session sandbox, not its persisted default.
+type JailSandbox interface {
+	Lock()
+	Unlock()
+	Locked() bool
+}
+
 // Deps contains session-owned domain resources, never terminal resources.
 // Replaceable callbacks are grouped into interfaces using their original method
 // names and types; Clock is the explicitly approved time source.
 type Deps struct {
-	EventEncoder EventEncoder
+	Sandbox JailSandbox
+	// AuthMethod reports the live agent's credential classification, never credentials.
+	AuthMethod       func() string
+	SessionsDisabled bool
+	EventEncoder     EventEncoder
 	// InitialTitle is the effective persisted title of the loaded session.
 	InitialTitle                                                   string
 	AgentBuilder                                                   AgentBuilder

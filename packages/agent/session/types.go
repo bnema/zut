@@ -53,6 +53,11 @@ type Info struct {
 	UpdatedAt       time.Time         `json:"updated_at"`
 	LastUserInputAt time.Time         `json:"last_user_input_at"`
 	SessionPath     string            `json:"session_path"`
+	// Jailed is the live sandbox lock state; nil means unknown.
+	Jailed           *bool  `json:"jailed,omitempty"`
+	NoYolo           bool   `json:"no_yolo,omitempty"`
+	SessionsDisabled bool   `json:"sessions_disabled,omitempty"`
+	AuthMethod       string `json:"auth_method,omitempty"` // Credential classification only.
 	// Profiles lists the model profile slots (empty entry = unassigned).
 	Profiles []QuickModelShortcut `json:"profiles,omitempty"`
 	// ActiveProfile is this session's one-based active slot (0 none).

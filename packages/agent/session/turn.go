@@ -716,6 +716,9 @@ func (c *Controller) ensureAgent() error {
 		return errors.New("session agent builder returned nil")
 	}
 	c.turn.agent = ag
+	if c.deps.AuthMethod != nil && c.authMethod() != c.Info().AuthMethod {
+		c.publishTurnInfo()
+	}
 	return nil
 }
 

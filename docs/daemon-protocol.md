@@ -111,6 +111,18 @@ skills armed for the conversation's first genuine user prompt.
 when true, the attached client executes the inserted input rather than only
 inserting it into the editor.
 
+`Info` can also report the following optional fields (older daemons omit them):
+
+- `jailed`: the live tool sandbox lock state. `false` means unlocked;
+  omission means unknown. `set_jail` changes the current session only, not
+  the `jail_by_default` setting for new sessions.
+- `no_yolo`: the session was launched with `--no-yolo`.
+- `sessions_disabled`: the session was launched with `--no-session`, so no
+  session file is persisted.
+- `auth_method`: the credential method classification (`oauth` or `apikey`
+  when known), never credentials. It can change after a model switch or
+  credential reload.
+
 `Info.advisor` is the persisted advisor configuration: `enabled`, `model`
 (canonical `provider/model[:reasoning]`, omitted when unset), and `mode`
 (`auto` or `client`). Older daemons omit it. `set_advisor` takes

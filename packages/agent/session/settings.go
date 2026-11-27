@@ -291,7 +291,20 @@ func (c *Controller) ChangeCWD(ctx context.Context, path string) error {
 
 // SetJail updates session confinement without changing process state.
 func (c *Controller) SetJail(ctx context.Context, b bool) error {
-	return c.ApplySettings(ctx, SettingsPatch{JailByDefault: &b})
+	return c.settingsCall(ctx, func() error {
+		if c.deps.Sandbox == nil {
+			return errors.New("session sandbox unavailable")
+		}
+		if b {
+			c.deps.Sandbox.Lock()
+		} else {
+			c.deps.Sandbox.Unlock()
+		}
+		if c.deps.ToolRefresher != nil {
+			return refreshApplied(c.deps.ToolRefresher.RefreshTools())
+		}
+		return nil
+	})
 }
 
 // SetTitle persists a normalized title before publishing it.
