@@ -480,6 +480,8 @@ func (i *Interactive) hydrateLocked(snap session.Snapshot) {
 	i.portDeferred = append([]session.DeferredAction(nil), snap.Deferred...)
 	i.planSnapshots = snap.Plan
 	i.planRevision++
+	i.goalDetail, i.goalDetailKnown = nil, false
+	i.goalHistory = append([]core.SessionGoal(nil), snap.GoalHistory...)
 	i.applyExtChromeLocked(snap.ExtChrome)
 	for _, n := range snap.Notes {
 		i.applyNoteLocked(n)
@@ -878,6 +880,11 @@ func (i *Interactive) applySessionViewEventLocked(ev session.Event) {
 		status := core.GoalStatus(d.Status)
 		i.alertGoalTransitionLocked(i.goalStatus, status)
 		i.goalStatus = status
+		i.goalDetail, i.goalDetailKnown = copyGoal(d.Goal), true
+		// Older daemons omit history; keep the snapshot's copy then.
+		if d.History != nil {
+			i.goalHistory = append([]core.SessionGoal(nil), d.History...)
+		}
 	case session.TitleEvent:
 		i.sessionTitle = core.NormalizeSessionTitle(d.Title)
 		i.writeTerminalTitleLocked(i.sessionTitle)

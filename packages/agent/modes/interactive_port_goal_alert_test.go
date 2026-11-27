@@ -42,9 +42,6 @@ func TestPortGoalCommandForms(t *testing.T) {
 		command string
 		want    session.GoalCommand
 	}{
-		{"/goal", session.GoalCommand{Op: "status"}},
-		{"/goal status", session.GoalCommand{Op: "status"}},
-		{"/goal history", session.GoalCommand{Op: "history"}},
 		{"/goal pause", session.GoalCommand{Op: "pause"}},
 		{"/goal resume", session.GoalCommand{Op: "resume"}},
 		{"/goal clear", session.GoalCommand{Op: "clear"}},
@@ -59,4 +56,46 @@ func TestPortGoalCommandForms(t *testing.T) {
 			waitSignal(t, called, "SetGoal")
 		})
 	}
+}
+
+// Bare /goal and /goal status read client state; no SetGoal call (the mock
+// has no expectation for it).
+func TestPortGoalStatusIsLocal(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", Goal: &session.GoalSummary{Objective: "ship it", Status: "active"}}}, InteractiveConfig{})
+	i.runSlash(context.Background(), "/goal")
+	require.Equal(t, "goal active: ship it", i.statusOK)
+
+	budget := uint64(100)
+	i.handleSessionEvent(context.Background(), session.Event{Seq: 2, Kind: session.EvGoal, Data: session.GoalEvent{
+		Goal:   &core.SessionGoal{Objective: "ship it", Status: core.GoalPaused, Owner: core.GoalOwnerManager, TokensUsed: 40, TokenBudget: &budget, Reason: "waiting"},
+		Status: string(core.GoalPaused),
+	}})
+	i.runSlash(context.Background(), "/goal status")
+	require.Equal(t, "goal paused (manager): ship it (40 / 100 tokens) (waiting)", i.statusOK)
+
+	i.handleSessionEvent(context.Background(), session.Event{Seq: 3, Kind: session.EvGoal, Data: session.GoalEvent{}})
+	i.runSlash(context.Background(), "/goal")
+	require.Equal(t, "no autonomous goal", i.statusOK)
+	port.AssertNotCalled(t, "SetGoal", mock.Anything, mock.Anything)
+}
+
+// /goal history renders the snapshot history, then the fresher history a
+// GoalEvent carries; an event without history (older daemon) keeps it.
+func TestPortGoalHistoryFollowsGoalEvents(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1"}, GoalHistory: []core.SessionGoal{{Objective: "first", Status: core.GoalDone}}}, InteractiveConfig{})
+	i.runSlash(context.Background(), "/goal history")
+	require.Equal(t, "goal history: done (user): first", i.statusOK)
+
+	history := []core.SessionGoal{{Objective: "first", Status: core.GoalDone}, {Objective: "second", Status: core.GoalSuperseded, Owner: core.GoalOwnerManager, Reason: "replaced"}}
+	i.handleSessionEvent(context.Background(), session.Event{Seq: 2, Kind: session.EvGoal, Data: session.GoalEvent{Goal: &core.SessionGoal{Objective: "third", Status: core.GoalActive}, Status: "active", History: history}})
+	want := "goal history: done (user): first → superseded (manager): second (replaced)"
+	i.runSlash(context.Background(), "/goal history")
+	require.Equal(t, want, i.statusOK)
+
+	i.handleSessionEvent(context.Background(), session.Event{Seq: 3, Kind: session.EvGoal, Data: session.GoalEvent{Status: ""}})
+	i.runSlash(context.Background(), "/goal history")
+	require.Equal(t, want, i.statusOK)
+	port.AssertNotCalled(t, "SetGoal", mock.Anything, mock.Anything)
 }

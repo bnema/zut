@@ -148,6 +148,9 @@ type PlanEvent struct {
 type GoalEvent struct {
 	Goal   *core.SessionGoal `json:"goal"`
 	Status string            `json:"status"`
+	// History is the session's prior goal states in chronological order, as
+	// in Snapshot.GoalHistory. Absent from older daemons and when empty.
+	History []core.SessionGoal `json:"history,omitempty"`
 }
 
 // TitleEvent is a terminal-free session contract payload.

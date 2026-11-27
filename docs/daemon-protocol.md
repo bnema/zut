@@ -233,7 +233,9 @@ request; disconnect also cancels it. The client stops waiting for the reply,
 but the daemon can still publish and persist the cancelled shell's output.
 `SettingsPatch` omits orchestration: `Args.Orchestrate` is launch-only through
 `CreateSpec.Args`. Nil setting pointers mean unchanged. `GoalCommand.op` is
-`set|pause|resume|clear|complete`; deferred action is `dismiss|send_to_agent`;
+`set|pause|resume|clear|complete`; any other op fails with `goal: unknown
+operation`. Goal status and history are not ops: clients read them from
+`Info.goal`, `Snapshot.goal_history`, and `goal` events; deferred action is `dismiss|send_to_agent`;
 resident operation is `stop|interrupt|resume`.
 
 ## Bot services
@@ -320,7 +322,7 @@ collisions. `Event.Data` carries the following concrete payloads:
 | ext_display / EvExtDisplay | ExtDisplayEvent | ext, text |
 | ext_insert / EvExtInsert | ExtInsertEvent | text, optional submit |
 | plan / EvPlan | PlanEvent | plan (map of core.PlanUpdate) |
-| goal / EvGoal | GoalEvent | goal, status |
+| goal / EvGoal | GoalEvent | goal, status, optional history (prior goals, oldest first, as `Snapshot.goal_history`; older daemons omit it, so keep the snapshot copy) |
 | title / EvTitle | TitleEvent | title |
 | compaction / EvCompaction | CompactionEvent | phase (`start|done|failed`), summary |
 | messages_replaced / EvMessagesReplaced | MessagesReplacedEvent | none; refetch Snapshot |

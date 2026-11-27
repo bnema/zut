@@ -462,6 +462,13 @@ type Interactive struct {
 	planTotal          int
 	planSnapshots      map[string]core.PlanUpdate
 	planRevision       uint64
+
+	// goalDetail is the full goal from the latest GoalEvent; goalDetailKnown
+	// reports that one arrived since the last snapshot (Info.Goal is only a
+	// summary). goalHistory comes from Snapshot.GoalHistory and GoalEvent.
+	goalDetail      *core.SessionGoal
+	goalDetailKnown bool
+	goalHistory     []core.SessionGoal
 	// Transient OK status (see status_flash.go).
 	statusFlashSeq    uint64
 	statusFlashMsg    string

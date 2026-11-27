@@ -55,7 +55,19 @@ func (c *Controller) publishGoal() {
 	if g != nil {
 		status = string(g.Status)
 	}
-	c.publish(EvGoal, GoalEvent{Goal: g, Status: status})
+	c.publish(EvGoal, GoalEvent{Goal: g, Status: status, History: c.goalHistory()})
+}
+
+// goalHistory clones the persisted goal history (nil without a store).
+func (c *Controller) goalHistory() []core.SessionGoal {
+	if c.deps.SessionStore == nil {
+		return nil
+	}
+	var out []core.SessionGoal
+	for _, g := range c.deps.SessionStore.CurrentGoalHistory() {
+		out = append(out, *cloneGoal(&g))
+	}
+	return out
 }
 func cloneGoal(g *core.SessionGoal) *core.SessionGoal {
 	if g == nil {
@@ -86,9 +98,7 @@ func (s *goalState) snapshotInto(out *Snapshot) {
 		return
 	}
 	store := s.controller.deps.SessionStore
-	for _, g := range store.CurrentGoalHistory() {
-		out.GoalHistory = append(out.GoalHistory, *cloneGoal(&g))
-	}
+	out.GoalHistory = s.controller.goalHistory()
 	if g := store.CurrentGoal(); g != nil {
 		out.Info.Goal = &GoalSummary{Objective: g.Objective, Status: string(g.Status)}
 	}
