@@ -66,6 +66,14 @@ func (p Pins) Scopes(available []*Skill, s *Skill) (project, global bool) {
 	return hit(p.Project), hit(p.Global)
 }
 
+// PreloadPromptHeader starts every prompt built by PreloadPrompt, and
+// PreloadPromptRequestMarker precedes the user's request at its end. Clients
+// use them to map an expanded prompt back to the draft the user typed.
+const (
+	PreloadPromptHeader        = "Pinned skills for this conversation. Apply these instructions where relevant to the user's requests.\n\n"
+	PreloadPromptRequestMarker = "---\n\nUser request:\n"
+)
+
 // PreloadPrompt includes pinned instructions with the first real request.
 // It creates no synthetic tool calls and does not start a model turn.
 func PreloadPrompt(selected []*Skill, request string) string {
@@ -73,12 +81,12 @@ func PreloadPrompt(selected []*Skill, request string) string {
 		return request
 	}
 	var b strings.Builder
-	b.WriteString("Pinned skills for this conversation. Apply these instructions where relevant to the user's requests.\n\n")
+	b.WriteString(PreloadPromptHeader)
 	for _, s := range selected {
 		b.WriteString(InvocationPrompt(s, ""))
 		b.WriteString("\n\n")
 	}
-	b.WriteString("---\n\nUser request:\n")
+	b.WriteString(PreloadPromptRequestMarker)
 	b.WriteString(request)
 	return b.String()
 }

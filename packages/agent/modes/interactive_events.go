@@ -677,6 +677,9 @@ func toolResultText(r core.ToolResult) string {
 func (i *Interactive) applyInfoLocked(info session.Info) {
 	previousResidents := i.portInfo.Residents
 	i.portInfo = info
+	if info.SkillPins != nil {
+		i.addSkillPinWarningsLocked(info.SkillPins.Warnings)
+	}
 	i.residentInfoChangedLocked(previousResidents)
 	if info.Provider != "" {
 		i.cfg.Provider = info.Provider

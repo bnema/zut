@@ -13,7 +13,6 @@ import (
 	"github.com/bnema/zut/packages/agent/internal/sessionindex"
 	"github.com/bnema/zut/packages/agent/modes/telegram"
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/skills"
 	"github.com/bnema/zut/packages/agent/subagents"
 	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
@@ -438,25 +437,6 @@ type InteractiveConfig struct {
 	// tool; keeping this optional preserves lightweight embedders.
 	ResolveSubagent func(name string) (*subagents.Profile, error)
 
-	// SkillSnapshot, if non-nil, returns the current list of
-	// discovered SKILL.md files. Re-invoked each time /skills opens
-	// so the picker reflects edits made during the session.
-	SkillSnapshot func() []*skills.Skill
-
-	// LoadSkillPins returns the pinned-skill preferences for cwd. With
-	// PreloadPinnedSkills it feeds the first-prompt preload; either way it
-	// drives the /skills pin markers. Nil disables pinning.
-	LoadSkillPins func(cwd string) (skills.Pins, error)
-
-	// ToggleSkillPin flips one skill's pin in the project (global=false) or
-	// global scope. Nil makes the /skills picker read-only.
-	ToggleSkillPin func(cwd, name string, global bool) error
-
-	// PreloadPinnedSkills arms the pinned-skill preload for a fresh
-	// conversation. Hosts that resume a session must leave it false or call
-	// SetPinnedSkillsPending(false) once the session is loaded.
-	PreloadPinnedSkills bool
-
 	// ChangelogChan, if non-nil, delivers release-notes for the
 	// current binary version once at startup. Interactive opens a
 	// dismissible overlay when the channel produces a non-empty
@@ -835,8 +815,7 @@ type Interactive struct {
 	extPanel                *extPanelDialog
 	llamaConfigured         bool
 
-	// skillPins preload state is guarded by mu; its fixed callbacks run
-	// outside mu, serialized by skillPins.ioMu.
+	// skillPins caches the session's skill list and pinned drafts; guarded by mu.
 	skillPins skillPinState
 
 	// pendingFork is true when the user ran /session fork: the next
@@ -1061,7 +1040,6 @@ func NewInteractive(cfg InteractiveConfig) *Interactive {
 		reloadErrors:      append([]string(nil), cfg.StartupExtensionErrors...),
 	}
 	i.residentSubagentsDialog = newResidentSubagentsDialog(&i.mu, i.invalidate)
-	i.skillPins = newSkillPinState(cfg.LoadSkillPins, cfg.ToggleSkillPin, cfg.SkillSnapshot)
 	i.btwDialog.setCloseHook(func() {
 		i.confirmDialog.CancelChildConfirmations("side chat closed")
 	})
@@ -1101,9 +1079,6 @@ func NewInteractive(cfg InteractiveConfig) *Interactive {
 		i.titleGenerationStarted = i.titleRealPromptSeen
 	}
 	i.stripLocalSubagentTools()
-	if cfg.PreloadPinnedSkills {
-		i.SetPinnedSkillsPending(true)
-	}
 	i.portMode.Store(cfg.Port != nil)
 	i.finderSources = i.defaultFinderSources
 	i.ed.GhostStyle = nextPromptGhostStyle(i.cfg.Theme)
@@ -1289,7 +1264,7 @@ func (i *Interactive) Run(ctx context.Context) error {
 		i.deferredInitialInput = i.cfg.InitialInput
 		i.autoSubmitDeferred = i.cfg.AutoSubmitInitial
 		i.awaitingStartupPre = true
-		i.Submit(i.cfg.StartupPre)
+		i.submitStartupPre(i.cfg.StartupPre)
 	} else if i.cfg.AutoSubmitInitial && i.cfg.InitialInput != "" {
 		i.Submit(i.cfg.InitialInput)
 	} else {
@@ -1913,10 +1888,6 @@ const modalBackdropDimPercent = 50
 
 // submitOrQueuePrompt submits a slash command's expanded prompt immediately,
 // or queues it behind the active turn.
-
-// openSkillsDialog opens the skill inspector. The picker reflects
-// whatever SkillSnapshot returns at call time, so edits to a
-// SKILL.md made during a session show up on the next /skills.
 
 // openJumpDialog builds a /jump picker from the current transcript.
 // If the user typed "/jump foo" with a filter and it matches exactly

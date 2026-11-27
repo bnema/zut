@@ -50,13 +50,19 @@ func TestSlashPromptsSubmitThroughPort(t *testing.T) {
 			port := sessionmocks.NewMockPort(t)
 			called := make(chan session.Input, 1)
 			port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error { called <- in; return nil }).Once()
-			i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{Run: session.RunStateRunning}}, InteractiveConfig{CWD: t.TempDir(), SkillSnapshot: reviewSnapshot})
+			port.EXPECT().SkillList(mock.Anything).Return(reviewSkillList(), nil).Maybe()
+			i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{Run: session.RunStateRunning}}, InteractiveConfig{CWD: t.TempDir()})
 			i.runSlash(context.Background(), command)
+			if command != "/study" {
+				runLoopCall(t, i) // the first /skill: lists the session's skills
+			}
 			select {
 			case in := <-called:
 				require.NotEmpty(t, in.Text)
 				require.Equal(t, session.InputOriginUser, in.Origin)
 				require.Equal(t, session.SubmitModeAuto, in.Mode)
+				// Generated prompts never consume pinned skills; /skill: is typed.
+				require.Equal(t, command == "/study", in.NoSkillPins)
 				if command == "/study" {
 					require.Equal(t, buildStudyPrompt("", i.cfg.CWD), in.Text)
 				} else {

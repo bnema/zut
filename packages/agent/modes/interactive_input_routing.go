@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -1113,7 +1114,7 @@ func (i *Interactive) handleInputHistoryKey(k tui.Key) bool {
 func (i *Interactive) inputHistory() []string {
 	i.mu.Lock()
 	msgs, _, ok := i.portTranscriptLocked()
-	expanded, original := i.skillPins.expanded, i.skillPins.original
+	drafts := slices.Clone(i.skillPins.drafts)
 	i.mu.Unlock()
 	if !ok {
 		return nil
@@ -1123,10 +1124,7 @@ func (i *Interactive) inputHistory() []string {
 		if !isForkableUserMessage(m) {
 			continue
 		}
-		text := userMessageText(m)
-		if expanded != "" && text == expanded {
-			text = original
-		}
+		text := rawPinnedDraft(userMessageText(m), drafts)
 		if strings.TrimSpace(text) == "" {
 			continue
 		}

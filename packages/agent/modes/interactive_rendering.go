@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bnema/zut/packages/agent/skills"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -553,11 +552,7 @@ func (i *Interactive) refreshSuggesterLocked(currentInput string) {
 		i.suggest.SetExtra(extra)
 	}
 	if i.suggest.SkillInputStarted(currentInput) {
-		var list []*skills.Skill
-		if i.cfg.SkillSnapshot != nil {
-			list = i.cfg.SkillSnapshot()
-		}
-		i.suggest.SetSkills(list)
+		i.refreshSkillSuggestionsLocked()
 	}
 }
 
@@ -885,7 +880,7 @@ func (i *Interactive) redraw() {
 	// popup is showing.
 	var pinnedSkillLines []string
 	if len(dialog) == 0 && len(suggest) == 0 {
-		pinnedSkillLines = i.skillPins.notice(i.cfg.Theme, mainCols)
+		pinnedSkillLines = skillPinsNotice(i.portInfo.SkillPins, i.cfg.Theme, mainCols)
 	}
 	composeBottom := func(residentSubagentLines []string) (bottom []string, inputStartRow int) {
 		bottom = make([]string, 0, len(suggest)+len(queue)+len(pinnedSkillLines)+len(extensionLines)+len(statusLines)+len(residentSubagentLines)+len(edLines)+9)

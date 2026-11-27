@@ -34,6 +34,11 @@ func (i *Interactive) invokeExtensionCommand(ctx context.Context, name, args str
 		i.invalidate()
 		return
 	}
+	i.applyExtensionResponse(name, resp)
+}
+
+// applyExtensionResponse runs a successful extension command's action.
+func (i *Interactive) applyExtensionResponse(name string, resp extproto.CommandResponseFromExt) {
 	switch resp.Action {
 	case "open_panel":
 		if resp.OpenPanel != nil {
@@ -49,7 +54,7 @@ func (i *Interactive) invokeExtensionCommand(ctx context.Context, name, args str
 		if strings.TrimSpace(resp.Prompt) == "" {
 			return
 		}
-		i.portSubmit(i.runCtx, resp.Prompt, nil)
+		i.portSubmitGenerated(i.runCtx, resp.Prompt)
 	case "insert":
 		if err := i.queueEditorInsert(resp.Insert); err != nil {
 			i.mu.Lock()
@@ -109,12 +114,6 @@ func (i *Interactive) applyChangedCWD(ag *core.Agent, provider, model, cwd strin
 	profiles, _ := subagents.Discover(cwd, home)
 	subagentsAddendum := subagents.SystemPromptAddendum(profiles)
 
-	// The new cwd starts a fresh conversation: discover its skills and load its
-	// pins before taking any lock. The host has already switched its own cwd.
-	i.skillPins.ioMu.Lock()
-	defer i.skillPins.ioMu.Unlock()
-	pinFetch := i.skillPins.fetch(cwd, true)
-
 	i.agentMu.Lock()
 	defer i.agentMu.Unlock()
 	i.mu.Lock()
@@ -125,7 +124,7 @@ func (i *Interactive) applyChangedCWD(ag *core.Agent, provider, model, cwd strin
 	i.managedAutoSubagentsAddenda = autoSubagentsAddenda(i.cfg, i.portMode.Load(), i.autoSubagentsEnabledLocked())
 	i.cfg.StartupContextPaths = append([]string(nil), startupContextPaths...)
 	i.view.StartupContextPaths = nil
-	i.armSkillPinsLocked(pinFetch)
+	i.dropSkillListLocked()
 	i.view.InvalidateRenderCache()
 	if i.cfg.ShowInstructionsAtStartup != nil && *i.cfg.ShowInstructionsAtStartup {
 		i.view.StartupContextPaths = append(i.view.StartupContextPaths, startupContextPaths...)

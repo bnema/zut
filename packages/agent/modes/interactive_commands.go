@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/skills"
 	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
@@ -197,19 +196,7 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 	}
 
 	if isSkillCommand(cmd) {
-		var available []*skills.Skill
-		if i.cfg.SkillSnapshot != nil {
-			available = i.cfg.SkillSnapshot()
-		}
-		prompt, _, err := expandSkillCommand(cmd, available)
-		if err != nil {
-			i.mu.Lock()
-			i.statusErr = err.Error()
-			i.statusOK = ""
-			i.mu.Unlock()
-			return false
-		}
-		i.submitOrQueuePrompt(ctx, prompt)
+		i.expandSkillSlash(ctx, cmd)
 		return false
 	}
 
@@ -239,9 +226,7 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 		// lock. It is part of the clear decision so a divergence still clears the
 		// file.
 		persistedPlan := i.cfg.PersistedPlan != nil && i.cfg.PersistedPlan() != nil
-		// Pinned-skill discovery and preference loads are file I/O as well:
-		// prefetch them beside the plan read, publish under the lock below.
-		pinFetch, pinDone := i.lockWithSkillPinFetch()
+		i.mu.Lock()
 		// Read i.agent under i.mu, the same field the locked Agent accessor
 		// returns; the lock-free read this replaced could race a session swap.
 		clearPlan := i.agent != nil && len(i.agent.CurrentPlan()) > 0
@@ -271,10 +256,7 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 		// A cleared conversation starts over with a fresh terminal title.
 		titleCancel := i.resetSessionTitleLocked()
 		i.view.InvalidateRenderCache()
-		// A cleared conversation gets its pinned skills again.
-		i.armSkillPinsLocked(pinFetch)
 		i.mu.Unlock()
-		pinDone()
 		if titleCancel != nil {
 			titleCancel()
 		}
@@ -424,7 +406,7 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 		// Dispatched through the normal queue-or-start path so it
 		// behaves identically to typing the prompt by hand.
 		studyPrompt := buildStudyPrompt(strings.TrimSpace(strings.TrimPrefix(cmd, parts[0])), i.cfg.CWD)
-		i.portSubmit(ctx, studyPrompt, nil)
+		i.portSubmitGenerated(ctx, studyPrompt)
 	case "/cd":
 		// Hidden command: switch the running session's cwd. Not in
 		// slash_suggest, not in /help. Used by the workspaces
@@ -529,6 +511,9 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 		i.mu.Unlock()
 	case "/reload-ext":
 		if i.portMode.Load() {
+			i.mu.Lock()
+			i.dropSkillListLocked()
+			i.mu.Unlock()
 			i.portSettingsCall("/reload-ext", func(ctx context.Context, port session.Port) error {
 				return port.ReloadExtensions(ctx)
 			})
@@ -1059,10 +1044,6 @@ func (i *Interactive) openPortBtwDialog(args []string) {
 }
 func (i *Interactive) submitOrQueuePrompt(ctx context.Context, prompt string) {
 	i.portSubmit(ctx, prompt, nil)
-}
-func (i *Interactive) openSkillsDialog() {
-	i.openSkillsDialogWithPins()
-	i.invalidate()
 }
 func (i *Interactive) openJumpDialog(args []string) {
 	if i.view == nil || len(i.view.Messages) == 0 {

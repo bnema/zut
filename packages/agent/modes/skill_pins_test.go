@@ -1,158 +1,202 @@
 package modes
 
 import (
+	"context"
 	"errors"
-	"slices"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/bnema/zut/packages/agent/extproto"
+	"github.com/bnema/zut/packages/agent/session"
+	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/agent/skills"
+	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/mattn/go-runewidth"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
-func reviewSnapshot() []*skills.Skill {
-	return []*skills.Skill{{Name: "review", Body: "Inspect carefully."}}
+func reviewSkillList() session.SkillList {
+	return session.SkillList{Skills: []session.SkillEntry{{Name: "review", Aliases: []string{"group/review"}, Body: "Inspect carefully.", Source: "project"}}}
 }
 
 func pinKey(r rune) tui.Key { return tui.Key{Kind: tui.KeyRune, Rune: r} }
 
-func TestSkillPinStateArmAndDisarmNotice(t *testing.T) {
-	load := func(string) (skills.Pins, error) { return skills.Pins{Global: []string{"review"}}, nil }
-	s := newSkillPinState(load, nil, reviewSnapshot)
-	s.armFetched(s.fetch("/w", true), nil)
-	if got := stripANSIBytes(strings.Join(s.notice(tui.Theme{}, 80), "")); !strings.Contains(got, "review (global)") {
-		t.Fatalf("notice = %q", got)
-	}
-	s.disarm()
-	s.applyRefresh(s.mark("/w"), "/w", s.fetch("/w", true), nil)
-	if s.pending || len(s.notice(tui.Theme{}, 80)) != 0 {
-		t.Fatal("refresh re-armed disarmed pins")
-	}
-	// /clear and /cd re-arm.
-	s.armFetched(s.fetch("/w", true), nil)
-	if !s.pending || len(s.selected) != 1 || len(s.notice(tui.Theme{}, 80)) == 0 {
-		t.Fatal("re-arm did not restore pins")
-	}
-	none := newSkillPinState(nil, nil, reviewSnapshot)
-	none.armFetched(none.fetch("/w", true), nil)
-	if none.pending {
-		t.Fatal("pins pending without a loader")
-	}
+func pinnedInfo(pending ...session.PinnedSkill) session.Info {
+	return session.Info{ID: "s1", Run: session.RunStateIdle, SkillPins: &session.SkillPinsInfo{Pending: pending}}
 }
 
-func TestSkillPinStateTogglesAndSaveFailure(t *testing.T) {
-	pins := skills.Pins{}
-	fail := false
-	flip := func(names []string, name string) []string {
-		if slices.Contains(names, name) {
-			return nil
-		}
-		return []string{name}
+// The notice renders the session's pending pins with their scopes, once each.
+func TestSkillPinsNoticeFromInfo(t *testing.T) {
+	pins := &session.SkillPinsInfo{Pending: []session.PinnedSkill{{Name: "everywhere", Global: true}, {Name: "local", Project: true}, {Name: "shared", Project: true, Global: true}, {Name: "plain"}}}
+	text := stripANSIBytes(strings.Join(skillPinsNotice(pins, tui.Theme{}, 120), "\n"))
+	for _, want := range []string{"local (project)", "everywhere (global)", "shared (project + global)", "plain"} {
+		require.Contains(t, text, want)
 	}
-	toggle := func(_, name string, global bool) error {
-		if fail {
-			return errors.New("read-only preferences")
-		}
-		if global {
-			pins.Global = flip(pins.Global, name)
-		} else {
-			pins.Project = flip(pins.Project, name)
-		}
-		return nil
-	}
-	s := newSkillPinState(func(string) (skills.Pins, error) { return pins, nil }, toggle, reviewSnapshot)
-	d := newSkillsDialog()
-	d.Open(reviewSnapshot())
-	s.arm(true, "/w", d)
-
-	for _, r := range []rune{'p', 'g'} {
-		handled, ok, errText, _ := s.handleKey(pinKey(r), "/w", d)
-		if !handled || errText != "" || ok == "" {
-			t.Fatalf("key %c: handled=%v ok=%q err=%q", r, handled, ok, errText)
-		}
-	}
-	if rendered := strings.Join(d.Render(tui.Theme{}, 100), "\n"); !strings.Contains(rendered, "[pg]") {
-		t.Fatal(rendered)
-	}
-	if len(s.selected) != 1 {
-		t.Fatal("scope union duplicated skill")
-	}
-	s.handleKey(pinKey('p'), "/w", d)
-	if len(s.selected) != 1 || len(d.pins.Project) != 0 {
-		t.Fatal("project unpin removed global pin")
-	}
-	fail = true
-	handled, _, errText, _ := s.handleKey(pinKey('g'), "/w", d)
-	if !handled || !strings.Contains(errText, "read-only") || len(d.pins.Global) != 1 {
-		t.Fatalf("save failure not preserved: %q", errText)
-	}
-	// Body view and other keys are not pin keys.
-	d.HandleKey(tui.Key{Kind: tui.KeyEnter})
-	if handled, _, _, _ := s.handleKey(pinKey('g'), "/w", d); handled {
-		t.Fatal("body view toggled a pin")
-	}
-	d.HandleKey(tui.Key{Kind: tui.KeyEnter})
-	if handled, _, _, _ := s.handleKey(pinKey('x'), "/w", d); handled {
-		t.Fatal("unrelated key handled")
-	}
-}
-
-func TestSkillPinStateReadOnlyHost(t *testing.T) {
-	s := newSkillPinState(func(string) (skills.Pins, error) { return skills.Pins{Global: []string{"review"}}, nil }, nil, reviewSnapshot)
-	d := newSkillsDialog()
-	d.Open(reviewSnapshot())
-	s.arm(true, "/w", d)
-	if handled, _, _, _ := s.handleKey(pinKey('p'), "/w", d); handled {
-		t.Fatal("pin key handled without ToggleSkillPin")
-	}
-	rendered := strings.Join(d.Render(tui.Theme{}, 100), "\n")
-	if strings.Contains(rendered, "[-g]") || strings.Contains(rendered, "p: project pin") {
-		t.Fatalf("read-only host shows pin controls: %s", rendered)
-	}
-	// The pending notice still informs the user.
-	if len(s.notice(tui.Theme{}, 80)) == 0 {
-		t.Fatal("pending notice missing")
-	}
-}
-
-func TestSkillPinStateNoticeShowsScopesOnce(t *testing.T) {
-	load := func(string) (skills.Pins, error) {
-		return skills.Pins{Project: []string{"local", "shared"}, Global: []string{"everywhere", "shared"}}, nil
-	}
-	snap := func() []*skills.Skill {
-		return []*skills.Skill{{Name: "local"}, {Name: "everywhere"}, {Name: "shared"}}
-	}
-	s := newSkillPinState(load, nil, snap)
-	s.arm(true, "/w", nil)
-	text := stripANSIBytes(strings.Join(s.notice(tui.Theme{}, 120), "\n"))
-	for _, want := range []string{"local (project)", "everywhere (global)", "shared (project + global)"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("notice missing %q: %q", want, text)
-		}
-	}
-	if strings.Count(text, "shared") != 1 {
-		t.Fatalf("both scopes duplicated the skill: %q", text)
-	}
-}
-
-func TestSkillPinStateWarningsAndNoticeWidth(t *testing.T) {
-	load := func(string) (skills.Pins, error) { return skills.Pins{Global: []string{"missing", "review"}}, nil }
-	s := newSkillPinState(load, nil, reviewSnapshot)
-	warnings := s.arm(true, "/w", nil)
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "missing") {
-		t.Fatalf("warnings = %v", warnings)
-	}
-	bad := newSkillPinState(func(string) (skills.Pins, error) { return skills.Pins{}, errors.New("invalid skill-pins.json") }, nil, reviewSnapshot)
-	if w := bad.arm(true, "/w", nil); len(w) != 1 || !strings.Contains(w[0], "invalid") {
-		t.Fatalf("malformed warning = %v", w)
-	}
-	s.selected = []*skills.Skill{{Name: strings.Repeat("界", 30)}}
+	require.Equal(t, 1, strings.Count(text, "shared"))
+	require.Empty(t, skillPinsNotice(nil, tui.Theme{}, 80))
+	require.Empty(t, skillPinsNotice(&session.SkillPinsInfo{Warnings: []string{"w"}}, tui.Theme{}, 80))
+	wide := &session.SkillPinsInfo{Pending: []session.PinnedSkill{{Name: strings.Repeat("界", 30)}}}
 	for _, width := range []int{1, 4, 12, 30, 80} {
-		for _, row := range s.notice(tui.Theme{}, width) {
-			if got := runewidth.StringWidth(stripANSIBytes(row)); got > width {
-				t.Fatalf("width %d exceeds %d", got, width)
-			}
+		for _, row := range skillPinsNotice(wide, tui.Theme{}, width) {
+			require.LessOrEqual(t, runewidth.StringWidth(stripANSIBytes(row)), width)
 		}
 	}
+}
+
+// The attached session's Info drives the rendered notice and its warnings,
+// which are shown once in the reload error list.
+func TestSkillPinsNoticeFollowsSessionInfo(t *testing.T) {
+	info := pinnedInfo(session.PinnedSkill{Name: "review", Global: true})
+	info.SkillPins.Warnings = []string{`pinned skill "gone" is unavailable`}
+	term := &residentIndicatorTerminal{cols: 100, rows: 30}
+	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{Info: info}, InteractiveConfig{Terminal: term, Theme: tui.Dark})
+	i.rend.Resize(term.cols, term.rows)
+	i.redraw()
+	require.Contains(t, stripANSIBytes(term.String()), "review (global)")
+	i.mu.Lock()
+	i.applyInfoLocked(info)
+	require.Equal(t, []string{`skill pins: pinned skill "gone" is unavailable`}, i.reloadErrors)
+	i.applyInfoLocked(session.Info{ID: "s1"})
+	i.mu.Unlock()
+	require.Empty(t, skillPinsNotice(i.portInfo.SkillPins, tui.Theme{}, 80))
+}
+
+func submitted(t *testing.T, ch <-chan session.Input) session.Input {
+	t.Helper()
+	select {
+	case in := <-ch:
+		return in
+	case <-time.After(5 * time.Second):
+		t.Fatal("Submit was not called")
+		return session.Input{}
+	}
+}
+
+// Generated prompts (/study, extension prompt actions, entry.pre) opt out
+// of pinned skills; typed input keeps the default.
+func TestGeneratedPromptsSubmitWithoutSkillPins(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	called := make(chan session.Input, 4)
+	port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error { called <- in; return nil }).Times(4)
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: pinnedInfo(session.PinnedSkill{Name: "review"})}, InteractiveConfig{CWD: t.TempDir()})
+
+	i.runSlash(context.Background(), "/study")
+	require.True(t, submitted(t, called).NoSkillPins, "/study")
+	i.applyExtensionResponse("ext", extproto.CommandResponseFromExt{Action: "prompt", Prompt: "do it"})
+	in := submitted(t, called)
+	require.True(t, in.NoSkillPins, "extension prompt")
+	require.Equal(t, "do it", in.Text)
+	i.submitStartupPre("prepare")
+	require.True(t, submitted(t, called).NoSkillPins, "entry.pre")
+	i.Submit("typed request")
+	in = submitted(t, called)
+	require.False(t, in.NoSkillPins, "editor submit")
+	require.Equal(t, "typed request", in.Text)
+}
+
+// p/g in the picker toggle through the session, then refresh from a new
+// listing; failures keep the picker and report the save error.
+func TestSkillsPickerPinKeysToggleThenRelist(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	first := reviewSkillList()
+	first.Warnings = []string{"load pinned skills: bad"}
+	port.EXPECT().SkillList(mock.Anything).Return(first, nil).Once()
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1"}}, InteractiveConfig{})
+	i.openSkillsDialog()
+	runLoopCall(t, i)
+	require.True(t, i.skillsDialog.Active())
+	require.True(t, i.skillsDialog.canPin)
+	require.Contains(t, i.reloadErrors, "skill pins: load pinned skills: bad")
+
+	toggled := make(chan struct{})
+	port.EXPECT().ToggleSkillPin(mock.Anything, "review", true).RunAndReturn(func(context.Context, string, bool) error { close(toggled); return nil }).Once()
+	relisted := reviewSkillList()
+	relisted.Pins = skills.Pins{Global: []string{"review"}, Project: []string{"group/review"}}
+	port.EXPECT().SkillList(mock.Anything).Return(relisted, nil).Once()
+	require.True(t, i.handleSkillPinKey(pinKey('g')))
+	waitSignal(t, toggled, "ToggleSkillPin")
+	runLoopCall(t, i) // toggle result, starts the relist
+	require.Equal(t, "skill pins updated", i.statusOK)
+	runLoopCall(t, i) // relist result
+	require.Equal(t, "[pg] ", i.skillsDialog.pinMarker(i.skillsDialog.skills[0]), "alias pins resolve to the skill")
+
+	port.EXPECT().ToggleSkillPin(mock.Anything, "review", false).Return(errors.New("read-only")).Once()
+	require.True(t, i.handleSkillPinKey(pinKey('p')))
+	runLoopCall(t, i)
+	require.Contains(t, i.statusErr, "read-only")
+	require.Empty(t, i.statusOK)
+
+	// Body view and other keys are not pin keys.
+	require.False(t, i.handleSkillPinKey(pinKey('x')))
+	i.skillsDialog.HandleKey(tui.Key{Kind: tui.KeyEnter})
+	require.False(t, i.handleSkillPinKey(pinKey('g')))
+}
+
+// A daemon without skill_list gets a hint and a read-only, empty picker.
+func TestSkillsPickerOldDaemonHint(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	port.EXPECT().SkillList(mock.Anything).Return(session.SkillList{}, fmt.Errorf("skill list: %w", session.ErrUnknownRequest)).Once()
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1"}}, InteractiveConfig{})
+	i.openSkillsDialog()
+	runLoopCall(t, i)
+	require.Equal(t, skillListUnsupported, i.statusErr)
+	require.True(t, i.skillsDialog.Active())
+	require.Empty(t, i.skillsDialog.skills)
+	rendered := stripANSIBytes(strings.Join(i.skillsDialog.Render(tui.Theme{}, 100), "\n"))
+	require.NotContains(t, rendered, "p: project pin")
+	require.False(t, i.handleSkillPinKey(pinKey('p')))
+}
+
+// /skill:<name> expands from the cached listing without asking again, and
+// the /skill: suggester shows it.
+func TestSkillCommandExpandsFromCachedList(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	port.EXPECT().SkillList(mock.Anything).Return(reviewSkillList(), nil).Once()
+	called := make(chan session.Input, 2)
+	port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error { called <- in; return nil }).Twice()
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1"}}, InteractiveConfig{})
+	i.runSlash(context.Background(), "/skill:review first")
+	runLoopCall(t, i)
+	require.Contains(t, submitted(t, called).Text, "Inspect carefully.")
+	i.runSlash(context.Background(), "/skill:group/review second")
+	in := submitted(t, called)
+	require.Contains(t, in.Text, "Inspect carefully.")
+	require.Contains(t, in.Text, "second")
+	// Suggester relist, then a miss relists before reporting the skill.
+	port.EXPECT().SkillList(mock.Anything).Return(reviewSkillList(), nil).Twice()
+	i.mu.Lock()
+	i.refreshSkillSuggestionsLocked() // shows the cache, then relists
+	i.mu.Unlock()
+	require.Equal(t, []string{"/skill:review"}, commandNames(i.suggest.skills))
+	runLoopCall(t, i)
+	i.runSlash(context.Background(), "/skill:missing")
+	runLoopCall(t, i)
+	require.Contains(t, i.statusErr, `unknown skill "missing"`)
+}
+
+// Input history shows the typed draft, not the pinned-skill expansion the
+// session stored in the transcript; lookalike user text is never changed.
+func TestInputHistoryShowsRawPinnedDraft(t *testing.T) {
+	selected := []*skills.Skill{{Name: "review", Body: "Inspect carefully."}}
+	lookalike := skills.PreloadPromptHeader + "user-written text"
+	msgs := []provider.Message{
+		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: skills.PreloadPrompt(selected, "user draft")}}},
+		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: lookalike}}},
+		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: skills.PreloadPrompt(selected, "unrecorded")}}},
+	}
+	i := newHistoryPortInteractive(t, msgs, InteractiveConfig{})
+	i.mu.Lock()
+	i.portInfo = pinnedInfo(session.PinnedSkill{Name: "review"})
+	i.recordPinnedDraftLocked(session.Input{Text: "user draft", Origin: session.InputOriginUser})
+	i.recordPinnedDraftLocked(session.Input{Text: "generated", Origin: session.InputOriginUser, NoSkillPins: true})
+	i.portInfo = session.Info{}
+	i.recordPinnedDraftLocked(session.Input{Text: "after pins", Origin: session.InputOriginUser})
+	require.Equal(t, []string{"user draft"}, i.skillPins.drafts)
+	i.mu.Unlock()
+	history := i.inputHistory()
+	require.Equal(t, []string{"user draft", lookalike, skills.PreloadPrompt(selected, "unrecorded")}, history)
 }
