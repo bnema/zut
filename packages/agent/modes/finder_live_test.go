@@ -130,17 +130,3 @@ func TestFinderPortModeListErrorLeavesNoLiveMarks(t *testing.T) {
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyEnter})
 	require.Equal(t, "finder: running sessions are not known yet; try again", i.statusErr)
 }
-
-func TestFinderLocalModeSkipsLiveList(t *testing.T) {
-	root := t.TempDir()
-	writeFinderSession(t, root, "/work/a", "indexed", "hello")
-	client := newMockSessionClient(t) // no List expectation: must not be called
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, Client: client, CWD: "/work/a", SessionsRoot: root})
-	i.finderDelay, i.finderRetryDelay = 0, 0
-	t.Cleanup(i.closeFinderIndex)
-	t.Cleanup(i.closeFinder)
-
-	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyCtrlF})
-	driveFinderLoop(t, i, func() bool { return !i.finder.indexing && !i.finder.loading && len(i.finder.items) == 1 })
-	require.False(t, i.finder.items[0].Live)
-}

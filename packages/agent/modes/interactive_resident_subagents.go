@@ -2,12 +2,10 @@ package modes
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/bnema/zut/packages/agent/modes/telegram"
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
@@ -89,11 +87,11 @@ func (i *Interactive) reloadResidentChildSession(session *residentChildSession) 
 
 func (i *Interactive) autoSubagentsAvailable() bool {
 	// The session behind the port owns the resident manager.
-	return i.portMode.Load() && autoSubagentsAnyToolAllowedConfig(i.cfg)
+	return i.SessionPort() != nil && autoSubagentsAnyToolAllowedConfig(i.cfg)
 }
 func (i *Interactive) autoSubagentsUnavailableHint() string {
 	var hints []string
-	if !i.portMode.Load() {
+	if i.SessionPort() == nil {
 		hints = append(hints, "resident subagents require an attached session")
 	}
 	if !autoSubagentsAnyToolAllowedConfig(i.cfg) {
@@ -137,81 +135,6 @@ func autoSubagentsAnyToolAllowedConfig(cfg InteractiveConfig) bool {
 		autoSubagentsResumeToolAllowedConfig(cfg) ||
 		autoSubagentsInterruptToolAllowedConfig(cfg)
 }
-func (i *Interactive) telegramStatus() {
-	var msg string
-	if i.telegramBridge != nil && i.telegramBridge.Active() {
-		s := i.telegramBridge.State()
-		msg = "telegram: connected (tui bridge)"
-		if s.Username != "" {
-			msg += " as @" + s.Username
-		}
-		if s.PairedID != 0 {
-			msg += fmt.Sprintf(" - paired with user %d", s.PairedID)
-		} else {
-			msg += " - awaiting pairing"
-		}
-	} else {
-		cfg, _ := telegram.LoadConfig(i.cfg.ZutHome)
-		if cfg.BotToken == "" {
-			msg = "telegram: not configured. run `zut telegram-bot setup` first."
-		} else {
-			msg = "telegram: disconnected"
-			if cfg.BotUsername != "" {
-				msg += " (@" + cfg.BotUsername + " ready to connect)"
-			}
-		}
-	}
-	i.mu.Lock()
-	i.statusOK = msg
-	i.statusErr = ""
-	i.mu.Unlock()
-	i.invalidate()
-}
-func (h *telegramHost) SubmitOrQueue(prompt string, images []provider.ImageBlock) {
-	h.iv.SubmitOrQueue(prompt, images)
-}
-func (h *telegramHost) CancelTurn() { h.iv.CancelTurn() }
-func (h *telegramHost) Status() string {
-	h.iv.mu.Lock()
-	providerName := h.iv.cfg.Provider
-	model := h.iv.cfg.Model
-	cwd := h.iv.cfg.CWD
-	usage := h.iv.cumUsage
-	subscription := h.iv.cfg.AuthMethod == "oauth"
-	ctxUsed := h.iv.lastCtxInput
-	busy := h.iv.busy
-	queued := len(h.iv.queued)
-	h.iv.mu.Unlock()
-
-	ctxMax := 0
-	if m, err := provider.FindModel(providerName, model); err == nil {
-		ctxMax = m.ContextWindow
-	}
-	return telegram.FormatStatus(telegram.StatusSnapshot{
-		Provider:     providerName,
-		Model:        model,
-		CWD:          cwd,
-		Usage:        usage,
-		Subscription: subscription,
-		ContextUsed:  ctxUsed,
-		ContextMax:   ctxMax,
-		Busy:         busy,
-		Queued:       queued,
-	})
-}
-func (h *telegramHost) Notify(level, message string) {
-	h.iv.mu.Lock()
-	switch level {
-	case "error", "warn":
-		h.iv.statusErr = message
-		h.iv.statusOK = ""
-	default:
-		h.iv.statusOK = message
-		h.iv.statusErr = ""
-	}
-	h.iv.mu.Unlock()
-	h.iv.invalidate()
-}
 func (i *Interactive) openSessionOpsDialog() {
 	items := []sessionOpsItem{
 		{label: "timeline", action: "timeline", hint: "inspect context, messages, and tool calls"},
@@ -251,13 +174,6 @@ func (i *Interactive) doSessionExport(dst string) {
 		i.mu.Unlock()
 		i.invalidate()
 		return
-	}
-	// Persist any in-memory agent messages to the session file so
-	// the export carries the full conversation. Without this, the
-	// default lazy-flush-at-exit strategy leaves most of a running
-	// session unwritten and the export ends up with only the meta.
-	if i.cfg.FlushSession != nil {
-		i.cfg.FlushSession()
 	}
 	dst = unquotePath(dst)
 	if dst == "" {
@@ -429,57 +345,20 @@ func (i *Interactive) applySessionTreeTarget(target sessionTreeTarget, turnNo in
 		i.setSessionTreeError("tree: " + err.Error())
 		return
 	}
-	if i.portMode.Load() {
-		cwd := i.SessionInfo().CWD
-		i.portSwitchWithTreeSelection("tree", func(ctx context.Context, client SessionClient) (session.ID, error) {
-			fork := &session.ForkSpec{ParentPath: src, UpToMessage: selection.upTo, Hidden: true}
-			if target.Historical {
-				segment := target.HistorySegment
-				fork.HistorySegment = &segment
-			}
-			created, err := client.Create(ctx, session.CreateSpec{CWD: cwd, Fork: fork})
-			return session.ID(created.ID), err
-		}, &selection)
-		return
-	}
-	i.setSessionTreeError("tree: session branching needs an attached session")
+	cwd := i.SessionInfo().CWD
+	i.portSwitchWithTreeSelection("tree", func(ctx context.Context, client SessionClient) (session.ID, error) {
+		fork := &session.ForkSpec{ParentPath: src, UpToMessage: selection.upTo, Hidden: true}
+		if target.Historical {
+			segment := target.HistorySegment
+			fork.HistorySegment = &segment
+		}
+		created, err := client.Create(ctx, session.CreateSpec{CWD: cwd, Fork: fork})
+		return session.ID(created.ID), err
+	}, &selection)
 }
 func (i *Interactive) applyForkSelection(msgIdx int) {
 	i.pendingFork = false
-	if i.portMode.Load() {
-		i.portForkSession(msgIdx + 1)
-		return
-	}
-	src := i.currentSessionPath()
-	if src == "" {
-		i.mu.Lock()
-		i.statusErr = "fork: no session is active"
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	if i.cfg.FlushSession != nil {
-		i.cfg.FlushSession()
-	}
-	// msgIdx is 0-indexed message position; copy msgIdx+1 rows so
-	// the selected user message is included.
-	upTo := msgIdx + 1
-	_, err := core.BranchSession(src, i.sessionsRoot(), i.cfg.CWD, i.cfg.Version, upTo)
-	if err != nil {
-		i.mu.Lock()
-		i.statusErr = "fork: " + err.Error()
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	i.mu.Lock()
-	i.statusOK = "forked at message " + formatInt(upTo) + " (open it with /find)"
-	i.statusErr = ""
-	i.mu.Unlock()
-	i.invalidate()
-}
-func formatInt(n int) string {
-	return fmt.Sprintf("%d", n)
+	i.portForkSession(msgIdx + 1)
 }
 func (i *Interactive) resetTranscriptRenderLocked() {
 	i.view.InvalidateRenderCache()
@@ -493,19 +372,5 @@ func (i *Interactive) resetTranscriptRenderLocked() {
 func (i *Interactive) assistantMessageSideEffects(m provider.Message) {
 	if i.cfg.OnAssistant != nil {
 		i.cfg.OnAssistant(m)
-	}
-	if i.telegramBridge != nil && i.telegramBridge.Active() {
-		var sb strings.Builder
-		for _, c := range m.Content {
-			if tb, ok := c.(provider.TextBlock); ok {
-				if sb.Len() > 0 {
-					sb.WriteString("\n")
-				}
-				sb.WriteString(tb.Text)
-			}
-		}
-		if text := sb.String(); strings.TrimSpace(text) != "" {
-			go i.telegramBridge.OnAssistantText(text)
-		}
 	}
 }

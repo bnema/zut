@@ -40,13 +40,12 @@ func (i *Interactive) finderOpenItem(item finderItem, hit int) {
 			jump.hit = &ref
 		}
 	}
-	port := i.portMode.Load()
-	if i.isCurrentFinderSession(item.Key) || (port && item.Live && item.LiveID != "" && session.ID(item.LiveID) == i.SessionID()) {
+	if i.isCurrentFinderSession(item.Key) || (item.Live && item.LiveID != "" && session.ID(item.LiveID) == i.SessionID()) {
 		i.closeFinder()
 		i.finderJumpHere(jump)
 		return
 	}
-	if port && item.Live {
+	if item.Live {
 		// Live sessions attach; they need not live in this namespace's
 		// root, so skip ManagedSessionMeta and use the daemon's cwd.
 		i.mu.Lock()
@@ -145,8 +144,7 @@ func (i *Interactive) finderExecuteResume(plan resumePlan, choice resumeChoice) 
 		i.setFinderStatusErr(finderSessionLoadingMsg)
 		return
 	}
-	port := i.portMode.Load()
-	if i.isCurrentFinderSession(plan.Path) || (port && plan.Live && plan.LiveID != "" && session.ID(plan.LiveID) == i.SessionID()) {
+	if i.isCurrentFinderSession(plan.Path) || (plan.Live && plan.LiveID != "" && session.ID(plan.LiveID) == i.SessionID()) {
 		i.mu.Lock()
 		jump := i.pendingFinderJump
 		i.mu.Unlock()
@@ -156,46 +154,30 @@ func (i *Interactive) finderExecuteResume(plan resumePlan, choice resumeChoice) 
 		i.finderJumpHere(jump)
 		return
 	}
-	attach := choice == resumeChoiceAttach || (choice == resumeChoiceResume && port && plan.Live && plan.LiveID != "")
+	attach := choice == resumeChoiceAttach || (choice == resumeChoiceResume && plan.Live && plan.LiveID != "")
 	if !attach && i.finderResumeBusy() {
 		return
 	}
 	switch choice {
 	case resumeChoiceResume:
 		switch {
-		case !port:
-			i.applySessionSelection(plan.Path)
 		case plan.Live && plan.LiveID != "":
 			i.portAttachSession(session.ID(plan.LiveID))
 		default:
 			i.portResumeSession(plan.Path, plan.CurrentCWD)
 		}
 	case resumeChoiceSwitch:
-		if port {
-			i.portResumeSession(plan.Path, plan.TargetCWD)
-		} else {
-			i.applySessionSelection(plan.Path)
-		}
+		i.portResumeSession(plan.Path, plan.TargetCWD)
 	case resumeChoiceAttach:
-		if !port {
-			i.dropPendingFinderJump()
-			i.setFinderStatusErr("finder: attaching a live session needs the daemon")
-			return
-		}
 		i.portAttachSession(session.ID(plan.LiveID))
 	case resumeChoiceFork:
-		i.finderFork(plan, port)
+		i.finderFork(plan)
 	}
 }
 
 // finderFork copies plan's session into the current directory off the
 // input loop, then resumes the copy.
-func (i *Interactive) finderFork(plan resumePlan, port bool) {
-	if !port {
-		i.dropPendingFinderJump()
-		i.setFinderStatusErr("session loading is not wired in this build")
-		return
-	}
+func (i *Interactive) finderFork(plan resumePlan) {
 	root, version := i.sessionsRoot(), i.cfg.Version
 	i.runFinderAsync("forking session…", func(ctx context.Context) func() {
 		newPath, err := core.ForkSessionToCWD(ctx, plan.Path, root, plan.CurrentCWD, version)
@@ -216,11 +198,7 @@ func (i *Interactive) finderFork(plan resumePlan, port bool) {
 			i.pendingFinderJump.note = fmt.Sprintf("forked into %s (new session)", friendlyPath(plan.CurrentCWD))
 			i.statusOK = ""
 			i.mu.Unlock()
-			if port {
-				i.portResumeSession(newPath, plan.CurrentCWD)
-			} else {
-				i.applySessionSelection(newPath)
-			}
+			i.portResumeSession(newPath, plan.CurrentCWD)
 		}
 	})
 }
@@ -295,12 +273,8 @@ const finderSessionLoadingMsg = "already switching sessions"
 const finderResumeBusyMsg = "wait for the active work to finish before resuming a session"
 
 // finderResumeBusy refuses a resume, switch, or fork while work is active,
-// dropping the pending jump. A local build without session loading is let
-// through so applySessionSelection reports that instead.
+// dropping the pending jump.
 func (i *Interactive) finderResumeBusy() bool {
-	if !i.portMode.Load() {
-		return false
-	}
 	if i.canResumeSessionSelection() {
 		return false
 	}

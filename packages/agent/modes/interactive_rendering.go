@@ -805,7 +805,6 @@ func (i *Interactive) redraw() {
 		ContextUsed:    i.lastCtxInput,
 		ContextMax:     ctxMax,
 		AutoCompacting: i.autoCompacting,
-		Telegram:       i.telegramBridge != nil && i.telegramBridge.Active(),
 		Cols:           mainCols,
 	})
 	inputStyle := tui.NormalizeInputStyle(i.cfg.TUIInputStyle)

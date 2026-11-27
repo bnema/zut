@@ -11,7 +11,6 @@ import (
 	"github.com/bnema/zut/packages/agent/extensions"
 	"github.com/bnema/zut/packages/agent/extproto"
 	"github.com/bnema/zut/packages/agent/internal/sessionindex"
-	"github.com/bnema/zut/packages/agent/modes/telegram"
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/subagents"
 	"github.com/bnema/zut/packages/agent/tools"
@@ -286,24 +285,6 @@ type InteractiveConfig struct {
 
 	// Sandbox is the shared sandbox pointer. Toggled by /jail and /unjail.
 	Sandbox *tools.Sandbox
-
-	// CurrentSessionPath returns the path of the live session file
-	// on disk (the one every AppendMessage writes to). Used by
-	// /session export so the exporter ships the exact bytes on
-	// disk. Returns an empty string when --no-session is set or
-	// no session is open.
-	CurrentSessionPath func() string
-
-	// FlushSession writes any in-memory agent messages to the
-	// session file that haven't been persisted yet. Called by
-	// /session export right before reading the file so the
-	// exported bytes reflect the full current conversation, not
-	// just the rows the agent happened to write synchronously.
-	// The default WriteNewTranscript-at-exit strategy means most
-	// of a running session lives only in memory until the tui
-	// closes; without a flush hook, /session export writes a
-	// file that only has the meta row.
-	FlushSession func()
 
 	OnAssistant func(m provider.Message)
 
@@ -661,7 +642,6 @@ type Interactive struct {
 	floatingPane            tui.FloatingPane
 	quickModelAssign        int
 	quickModelActivate      bool // picker was opened by an empty-slot shortcut
-	telegramBridge          *telegram.Bridge
 	sessionOpsDialog        *sessionOpsDialog
 	sessionTreeDialog       *sessionTreeDialog
 	timeline                *timelineView
@@ -679,9 +659,6 @@ type Interactive struct {
 	suggest     *slashSuggester
 	fileSuggest *fileSuggester
 	spin        *spinner
-	// portMode is set once a session port is attached and never cleared;
-	// settings paths read it without taking mu.
-	portMode atomic.Bool
 
 	// parkedTurn is the 1-based turn number the viewport is currently
 	// scrolled to by /jump. 0 = not parked, showing the tail as usual.
@@ -896,7 +873,6 @@ func NewInteractive(cfg InteractiveConfig) *Interactive {
 		baseURL, _, err := cfg.LlamaCPPConfig()
 		i.llamaConfigured = err == nil && baseURL != ""
 	}
-	i.portMode.Store(cfg.Port != nil)
 	i.finderSources = i.defaultFinderSources
 	i.ed.GhostStyle = nextPromptGhostStyle(i.cfg.Theme)
 	return i
@@ -995,11 +971,6 @@ func (i *Interactive) Run(ctx context.Context) error {
 	defer i.closeFinder()
 	defer i.closeFinderIndex()
 	defer i.cancelChatArchive()
-	defer func() {
-		if i.telegramBridge != nil {
-			i.telegramBridge.Stop()
-		}
-	}()
 
 	// Enabling mouse reporting steals click-drag selection from the
 	// host terminal (VS Code, Ghostty, iTerm). The user prefers native
@@ -1686,9 +1657,6 @@ const modalBackdropDimPercent = 50
 // assumed to hold i.mu (the name is a mild reminder; this function
 // itself doesn't touch shared state beyond the slice it's handed).
 
-// applySessionSelection asks the daemon to resume the session at path and
-// attaches to it.
-
 // runCompact asks the daemon to compact; session events project progress.
 
 // shellEscapeCommand reports whether text is a "!command" shell
@@ -1758,29 +1726,15 @@ var _ = fmt.Sprintf
 // ConfirmToolCall attaches a side-effect-free preview to the matching live
 // tool panel, then blocks until the user approves or refuses the call.
 
-// openTelegramDialog shows the picker for `/telegram` with no arg.
-// Items depend on current state: disconnect + status when running,
-// connect + status when stopped.
+// openTelegramDialog shows the connect/disconnect picker for `/telegram`
+// with no arg.
 
-// telegramMenuItems builds the dialog entries for the current
-// bridge state. Returns empty when no bot.json exists so the
-// caller can show a helpful status line instead of an empty menu.
+// telegramMenuItems builds the dialog entries. Returns empty when no
+// bot.json exists so the caller can show a helpful status line instead of
+// an empty menu.
 
-// doTelegram dispatches one of the three explicit actions. Called
+// doTelegram asks the daemon to connect or disconnect the bridge. Called
 // from /telegram <action> or after the picker selects a row.
-
-// telegramConnect starts the bridge. Refuses if it's already
-// running or if the on-disk bot.json is missing a token.
-
-// telegramDisconnect stops the bridge. No-op when already stopped.
-
-// telegramStatus writes a one-liner describing the bridge state.
-// Reports on both the in-tui bridge and the background daemon so
-// the user isn't confused when the daemon owns the poll loop.
-
-// telegramHost adapts *Interactive to telegram.Host so the bridge
-// can call back into the TUI without importing modes directly.
-type telegramHost struct{ iv *Interactive }
 
 // openSessionOpsDialog shows the picker for `/session` with no arg.
 // Always offers export, import, fork, tree; the handlers bail with
@@ -1833,9 +1787,6 @@ type telegramHost struct{ iv *Interactive }
 // msgIdx+1 (so the selected user message and everything before it is
 // included) and attaches to the fork. Called from the jump-dialog handler
 // when pendingFork=true.
-
-// formatInt is a tiny strconv.Itoa shim; keeps the handler above
-// from needing a strconv import just for one call.
 
 // resetTranscriptRenderLocked invalidates every render cache that assumes
 // the previous transcript remains structurally intact. Compaction is a

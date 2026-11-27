@@ -32,16 +32,9 @@ func (i *Interactive) setManualSessionTitle(title string) {
 	if title == "" {
 		return
 	}
-	if i.portMode.Load() {
-		i.portSettingsCall("title", func(ctx context.Context, port session.Port) error {
-			return port.SetTitle(ctx, title)
-		})
-		return
-	}
-	i.mu.Lock()
-	i.sessionTitle = title
-	i.writeTerminalTitleLocked(title)
-	i.mu.Unlock()
+	i.portSettingsCall("title", func(ctx context.Context, port session.Port) error {
+		return port.SetTitle(ctx, title)
+	})
 }
 
 func (i *Interactive) markInteractiveStarted() {

@@ -1,12 +1,16 @@
 package modes
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/mattn/go-runewidth"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bnema/zut/packages/agent/session"
+	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/tui"
 )
 
@@ -100,7 +104,13 @@ func TestResumeConfirmRender(t *testing.T) {
 }
 
 func TestFinderResumeWiring(t *testing.T) {
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}})
+	client := newMockSessionClient(t)
+	attached := make(chan session.ID, 1)
+	client.EXPECT().Attach(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, id session.ID) (session.Port, error) {
+		attached <- id
+		return nil, context.Canceled
+	}).Once()
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, Port: sessionmocks.NewMockPort(t), Client: client})
 	i.openFinderResume(resumePlan{TargetCWD: "/a/g", CurrentCWD: "/a/z", Live: true})
 	require.True(t, i.finderResume.Active())
 	require.True(t, i.confirmChildActive())
@@ -112,8 +122,9 @@ func TestFinderResumeWiring(t *testing.T) {
 	require.False(t, i.finderResume.Active())
 	require.Empty(t, i.statusErr)
 
-	i.openFinderResume(resumePlan{TargetCWD: "/a/g", CurrentCWD: "/a/z", Live: true})
+	i.openFinderResume(resumePlan{TargetCWD: "/a/g", CurrentCWD: "/a/z", Live: true, LiveID: "live-1"})
 	i.handleKey(t.Context(), tui.Key{Kind: tui.KeyRune, Rune: 'y'})
 	require.False(t, i.finderResume.Active())
-	require.Equal(t, "finder: attaching a live session needs the daemon", i.statusErr)
+	require.Equal(t, session.ID("live-1"), <-attached)
+	awaitResumeResult(t, i)
 }

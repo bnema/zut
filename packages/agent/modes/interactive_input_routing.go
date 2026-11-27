@@ -187,7 +187,7 @@ func (i *Interactive) handleKey(ctx context.Context, k tui.Key) (done bool) {
 	}
 
 	// A tree checkout must finish before Enter can send to the new daemon session.
-	if i.portMode.Load() && k.Kind == tui.KeyEnter {
+	if k.Kind == tui.KeyEnter {
 		i.mu.Lock()
 		loading := i.sessionLoading
 		i.mu.Unlock()

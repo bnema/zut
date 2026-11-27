@@ -145,9 +145,6 @@ func (i *Interactive) loadSearchReaderArchive(r *searchReader) {
 	if r.archivePath == "" {
 		return
 	}
-	if flush := i.cfg.FlushSession; flush != nil {
-		flush()
-	}
 	hist, err := core.ReadArchivedSessionText(r.archiveCtx, r.archivePath, core.ArchivedOptions{Skip: skipArchivedMessage})
 	if err != nil {
 		return

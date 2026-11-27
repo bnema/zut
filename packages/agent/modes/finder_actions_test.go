@@ -74,10 +74,15 @@ func TestFinderRemoveAndRenameItem(t *testing.T) {
 	require.Equal(t, 0, m.cursor)
 }
 
+// newFinderActionInteractive attaches a session whose file is current. The
+// daemon reports no running sessions, so finder rows are never live.
 func newFinderActionInteractive(t *testing.T, root string, current string) *Interactive {
 	t.Helper()
+	client := newMockSessionClient(t)
+	client.EXPECT().List(mock.Anything).Return(nil, nil).Maybe()
 	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, CWD: "/work/a", SessionsRoot: root,
-		CurrentSessionPath: func() string { return current }})
+		Port: sessionmocks.NewMockPort(t), Client: client})
+	i.portInfo.SessionPath = current
 	i.finderDelay, i.finderRetryDelay = 0, 0
 	t.Cleanup(i.closeFinderIndex)
 	t.Cleanup(i.closeFinder)
@@ -90,7 +95,9 @@ func openSettledFinder(t *testing.T, i *Interactive, query string, n int) {
 	if query != "" {
 		i.handleKey(context.Background(), tui.Key{Kind: tui.KeyPaste, Paste: query})
 	}
-	driveFinderLoop(t, i, func() bool { return !i.finder.indexing && !i.finder.loading && len(i.finder.items) == n })
+	driveFinderLoop(t, i, func() bool {
+		return !i.finder.indexing && !i.finder.loading && len(i.finder.items) == n && i.finder.liveLoaded
+	})
 }
 
 func TestFinderRenameLocalSession(t *testing.T) {
@@ -145,6 +152,8 @@ func TestFinderDeleteRemovesFileItemAndIndexEntry(t *testing.T) {
 
 	i.handleKey(ctx, tui.Key{Kind: tui.KeyCtrlD})
 	i.handleKey(ctx, tui.Key{Kind: tui.KeyRune, Rune: 'y'})
+	// The delete applies on the loop after the daemon re-list.
+	driveFinderLoop(t, i, func() bool { return len(i.finder.items) == 1 })
 	require.Empty(t, i.statusErr)
 	require.NoFileExists(t, gone)
 	require.Equal(t, []string{keep}, finderKeys(i.finder.items))
@@ -255,6 +264,8 @@ func TestFinderDeleteSurvivesStaleIndexRefresh(t *testing.T) {
 	}
 	i.handleKey(ctx, tui.Key{Kind: tui.KeyCtrlD})
 	i.handleKey(ctx, tui.Key{Kind: tui.KeyRune, Rune: 'y'})
+	// The delete applies on the loop after the daemon re-list.
+	driveFinderLoop(t, i, func() bool { return len(i.finder.items) == 1 })
 	require.Equal(t, []string{keep}, finderKeys(i.finder.items))
 
 	// Results that still list the deleted session (an older generation).

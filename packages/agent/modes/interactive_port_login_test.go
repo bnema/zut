@@ -22,7 +22,6 @@ func newPortLoginInteractive(t *testing.T, port *sessionmocks.MockPort) (*Intera
 		Port:        port,
 		AuthManager: auth.NewManager(store),
 	})
-	require.True(t, i.portMode.Load())
 	return i, store
 }
 

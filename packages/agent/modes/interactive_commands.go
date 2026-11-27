@@ -955,10 +955,6 @@ func (i *Interactive) canResumeSessionSelection() bool {
 	return !i.busy && !i.sessionLoading
 }
 
-func (i *Interactive) applySessionSelection(path string) {
-	i.portResumeSession(path, "")
-}
-
 func (i *Interactive) applyModelSelection(prov, model string) {
 	i.portSetModel(prov, model)
 }

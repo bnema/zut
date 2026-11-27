@@ -39,7 +39,6 @@ func TestPortDoubleEscapeRestoresEditableDraft(t *testing.T) {
 	i.mu.Lock()
 	i.hydrateLocked(session.Snapshot{Info: session.Info{ID: "original", CWD: cwd, SessionPath: path, Run: session.RunStateIdle}, Messages: msgs})
 	i.mu.Unlock()
-	require.Nil(t, i.cfg.CurrentSessionPath)
 	now := time.Unix(100, 0)
 	i.clock = func() time.Time { return now }
 	i.handleKey(ctx, tui.Key{Kind: tui.KeyEsc})

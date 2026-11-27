@@ -25,128 +25,22 @@ func (i *Interactive) telegramMenuItems() []telegramItem {
 	if err != nil || cfg.BotToken == "" {
 		return nil
 	}
-	var items []telegramItem
-	if i.portMode.Load() {
-		// The daemon owns the bridge; its state is not mirrored locally.
-		return []telegramItem{
-			{label: "connect", action: "connect", hint: "mirror dms into this session (daemon)"},
-			{label: "disconnect", action: "disconnect", hint: "stop mirroring"},
-		}
+	// The daemon owns the bridge; its state is not mirrored locally.
+	return []telegramItem{
+		{label: "connect", action: "connect", hint: "mirror dms into this session (daemon)"},
+		{label: "disconnect", action: "disconnect", hint: "stop mirroring"},
 	}
-	if i.telegramBridge != nil && i.telegramBridge.Active() {
-		items = append(items, telegramItem{label: "disconnect", action: "disconnect", hint: "stop mirroring"})
-		st := i.telegramBridge.State()
-		hint := "active"
-		if st.Username != "" {
-			hint += " as @" + st.Username
-		}
-		items = append(items, telegramItem{label: "status", action: "status", hint: hint})
-	} else {
-		label := "connect"
-		hint := "start mirroring dms into this session"
-		if cfg.AllowedUserID == 0 {
-			hint = "awaiting pairing (send /start to the bot once connected)"
-		}
-		items = append(items, telegramItem{label: label, action: "connect", hint: hint})
-		items = append(items, telegramItem{label: "status", action: "status", hint: "disconnected"})
-	}
-	return items
 }
 func (i *Interactive) doTelegram(action string) {
-	if i.portMode.Load() && (action == "connect" || action == "disconnect") {
-		i.portTelegramBridge(action == "connect")
-		return
-	}
 	switch action {
-	case "connect":
-		i.telegramConnect()
-	case "disconnect":
-		i.telegramDisconnect()
-	case "status":
-		i.telegramStatus()
+	case "connect", "disconnect":
+		i.portTelegramBridge(action == "connect")
 	default:
 		i.mu.Lock()
-		i.statusErr = "unknown telegram action: " + action + " (use connect, disconnect, or status)"
+		i.statusErr = "unknown telegram action: " + action + " (use connect or disconnect)"
 		i.mu.Unlock()
 		i.invalidate()
 	}
-}
-func (i *Interactive) telegramConnect() {
-	if i.telegramBridge != nil && i.telegramBridge.Active() {
-		i.mu.Lock()
-		i.statusOK = "telegram already connected"
-		i.statusErr = ""
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	cfg, err := telegram.LoadConfig(i.cfg.ZutHome)
-	if err != nil {
-		i.mu.Lock()
-		i.statusErr = "telegram: " + err.Error()
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	if cfg.BotToken == "" {
-		i.mu.Lock()
-		i.statusErr = "telegram: no bot token configured. run `zut telegram-bot setup` first."
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	bridge := &telegram.Bridge{
-		Client: telegram.NewClient(cfg.BotToken),
-		Config: cfg,
-		Save: func(next telegram.Config) error {
-			return telegram.SaveConfig(i.cfg.ZutHome, next)
-		},
-		Host: &telegramHost{iv: i},
-	}
-	i.mu.Lock()
-	i.telegramBridge = bridge
-	i.mu.Unlock()
-	if err := bridge.Start(i.runCtx); err != nil {
-		i.mu.Lock()
-		i.telegramBridge = nil
-		i.mu.Unlock()
-		i.mu.Lock()
-		i.statusErr = "telegram connect failed: " + err.Error()
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	state := bridge.State()
-	label := "telegram connected"
-	if state.Username != "" {
-		label += " as @" + state.Username
-	}
-	if state.PairedID == 0 {
-		label += " — send /start to the bot from your phone to claim it"
-	}
-	i.mu.Lock()
-	i.statusOK = label
-	i.statusErr = ""
-	i.mu.Unlock()
-	i.invalidate()
-}
-func (i *Interactive) telegramDisconnect() {
-	if i.telegramBridge == nil || !i.telegramBridge.Active() {
-		i.mu.Lock()
-		i.statusOK = "telegram already disconnected"
-		i.statusErr = ""
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	bridge := i.telegramBridge
-	bridge.Stop()
-	i.mu.Lock()
-	i.telegramBridge = nil
-	i.statusOK = "telegram disconnected"
-	i.statusErr = ""
-	i.mu.Unlock()
-	i.invalidate()
 }
 
 // portTelegramBridge toggles the daemon-hosted bridge for the attached
