@@ -13,64 +13,117 @@ import (
 	"github.com/bnema/zut/packages/provider"
 )
 
-func (i *Interactive) invokeExtensionCommand(ctx context.Context, name, args string) {
-	resp, err := i.cfg.Extensions.Invoke(ctx, name, args, 30*time.Second)
-	if err != nil {
-		i.mu.Lock()
-		i.statusErr = "extension /" + name + ": " + err.Error()
-		i.statusOK = ""
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	if resp.Error != "" {
-		i.mu.Lock()
-		i.statusErr = "extension /" + name + ": " + resp.Error
-		i.statusOK = ""
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	i.applyExtensionResponse(name, resp)
-}
+// extensionCommandTimeout bounds invoke_extension_command: the daemon waits up
+// to 30s for the extension, plus a margin for the round trip.
+const extensionCommandTimeout = 35 * time.Second
 
-// applyExtensionResponse runs a successful extension command's action.
-func (i *Interactive) applyExtensionResponse(name string, resp extproto.CommandResponseFromExt) {
-	switch resp.Action {
-	case "open_panel":
-		if resp.OpenPanel != nil {
-			extName := name
-			if i.cfg.Extensions != nil {
-				if owner := i.cfg.Extensions.CommandOwner(name); owner != "" {
-					extName = owner
-				}
-			}
-			i.OpenPanel(extName, *resp.OpenPanel)
-		}
-	case "prompt":
-		if strings.TrimSpace(resp.Prompt) == "" {
+// routeExtensionCommand handles a slash command that is not built in. With a
+// session catalog, unknown names fail locally without an RPC; without one
+// (older daemon, or none registered) the session decides. unknown is the
+// caller's status line for an unknown command.
+func (i *Interactive) routeExtensionCommand(head, args, unknown string) {
+	name := strings.TrimPrefix(head, "/")
+	i.mu.Lock()
+	catalog := i.portInfo.ExtensionCommands
+	i.mu.Unlock()
+	if catalog != nil && !hasExtensionCommand(catalog, name) {
+		i.ReportError(errors.New(unknown))
+		return
+	}
+	parent := i.runCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	go func() {
+		port := i.SessionPort()
+		if port == nil {
+			i.ReportError(fmt.Errorf("extension /%s: no session attached", name))
 			return
 		}
-		i.portSubmitGenerated(i.runCtx, resp.Prompt)
-	case "insert":
-		if err := i.queueEditorInsert(resp.Insert); err != nil {
-			i.mu.Lock()
-			i.statusErr = "extension /" + name + ": " + err.Error()
-			i.statusOK = ""
-			i.mu.Unlock()
-			i.invalidate()
+		ctx, cancel := context.WithTimeout(parent, extensionCommandTimeout)
+		defer cancel()
+		err := port.InvokeExtensionCommand(ctx, name, args)
+		switch {
+		case err == nil:
+		case catalog == nil && unknownExtensionCommandErr(err):
+			i.ReportError(errors.New(unknown))
+		default:
+			i.ReportError(fmt.Errorf("extension /%s: %w", name, err))
 		}
-	case "display":
-		i.appendExtensionNote(name, resp.Display, "info")
-	case "noop", "":
-		// nothing
-	default:
-		i.mu.Lock()
-		i.statusErr = "extension /" + name + ": unknown action " + resp.Action
-		i.mu.Unlock()
-		i.invalidate()
-	}
+	}()
 }
+
+func hasExtensionCommand(catalog []session.ExtensionCommand, name string) bool {
+	for _, c := range catalog {
+		if strings.EqualFold(c.Name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// unknownExtensionCommandErr reports the session's refusals for a name no
+// extension registered (see session.Controller.InvokeExtensionCommand).
+func unknownExtensionCommandErr(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "unknown extension command") || strings.Contains(msg, "extensions unavailable")
+}
+
+// sendPanelInput forwards a focused-panel key, or a panel_close, through the
+// session. Sends are chained so keys reach the extension in typing order.
+// A failed close still closes the panel locally and reports the error.
+func (i *Interactive) sendPanelInput(ext, id string, key extproto.PanelKeyFromHost) {
+	closing := key.Type == "panel_close"
+	port := i.SessionPort()
+	if port == nil {
+		if closing {
+			i.ClosePanel(ext, id)
+		}
+		return
+	}
+	parent := i.runCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	i.mu.Lock()
+	prev := i.panelInputTail
+	done := make(chan struct{})
+	i.panelInputTail = done
+	i.mu.Unlock()
+	go func() {
+		defer close(done)
+		if prev != nil {
+			select {
+			case <-prev:
+			case <-parent.Done():
+				return
+			}
+		}
+		ctx, cancel := context.WithTimeout(parent, i.sessionCallTimeout())
+		defer cancel()
+		err := port.ExtensionPanelInput(ctx, ext, id, key)
+		if err == nil {
+			return
+		}
+		err = fmt.Errorf("extension panel %s: %w", ext, err)
+		if !closing {
+			i.ReportError(err)
+			return
+		}
+		closeLocally := func() {
+			i.ClosePanel(ext, id)
+			i.restoreConfirmFocus()
+			i.ReportError(err)
+		}
+		select {
+		case i.loopCalls <- closeLocally:
+		default:
+			i.ClosePanel(ext, id)
+			i.ReportError(err)
+		}
+	}()
+}
+
 func (i *Interactive) appendExtensionNote(extName, msg, level string) {
 	if msg == "" {
 		return
@@ -303,11 +356,6 @@ func (i *Interactive) OpenPanel(extName string, spec extproto.PanelSpec) {
 	defer i.mu.Unlock()
 	i.extPanel.Open(extName, spec.ID, spec.Title, spec.Lines, spec.Footer)
 	i.confirmDialog.Blur()
-	if i.cfg.Extensions != nil {
-		cols, rows := i.cfg.Terminal.Size()
-		_ = cols
-		_ = rows
-	}
 	i.invalidate()
 }
 func (i *Interactive) UpdatePanel(extName, panelID, title string, lines []string, footer string) {

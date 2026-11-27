@@ -799,6 +799,10 @@ func (i *Interactive) handleSessionEvent(ctx context.Context, ev session.Event) 
 	i.applySessionViewEventLocked(ev)
 	i.mu.Unlock()
 	i.syncPortDialogs()
+	if ev.Kind == session.EvExtPanel {
+		// A session-side panel close returns focus to a pending confirmation.
+		i.restoreConfirmFocus()
+	}
 	i.invalidate()
 	return false
 }

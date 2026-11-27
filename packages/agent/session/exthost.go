@@ -30,6 +30,9 @@ type extState struct {
 	chrome         ExtChrome
 	notes          []ownedExtNote
 	alertOwner     string
+	// commands is the actor-owned extension command catalog published in
+	// Info; refreshed at build and after ReloadExtensions.
+	commands []ExtensionCommand
 }
 type ownedExtNote struct {
 	ext  string
@@ -462,7 +465,28 @@ func (c *Controller) ReloadExtensions(ctx context.Context) error {
 		}
 	}
 	c.ExtensionHooks().Notify("extensions", level, message)
+	commands := extensionCatalog(c.deps.Extensions)
+	if callErr := c.call(ctx, func() {
+		c.ext.commands = commands
+		c.updateInfo()
+		c.publish(EvInfo, InfoEvent{Info: c.Info()})
+	}); callErr != nil && err == nil {
+		err = callErr
+	}
 	return err
+}
+
+// extensionCatalog snapshots the registered extension commands; nil when
+// there are none so in-process and wire peers see the same value.
+func extensionCatalog(host ExtensionHost) []ExtensionCommand {
+	if host == nil {
+		return nil
+	}
+	var out []ExtensionCommand
+	for _, cmd := range host.Commands() {
+		out = append(out, ExtensionCommand{Name: cmd.Name, Description: cmd.Description})
+	}
+	return out
 }
 
 // InvokeExtensionCommand applies existing extension command response actions.

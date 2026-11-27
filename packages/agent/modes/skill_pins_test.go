@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bnema/zut/packages/agent/extproto"
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/agent/skills"
@@ -76,22 +75,18 @@ func submitted(t *testing.T, ch <-chan session.Input) session.Input {
 	}
 }
 
-// Generated prompts (/study, extension prompt actions) opt out
-// of pinned skills; typed input keeps the default.
+// Generated prompts (/study) opt out of pinned skills; typed input keeps
+// the default. Extension prompt actions run in the session.
 func TestGeneratedPromptsSubmitWithoutSkillPins(t *testing.T) {
 	port := sessionmocks.NewMockPort(t)
 	called := make(chan session.Input, 4)
-	port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error { called <- in; return nil }).Times(3)
+	port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error { called <- in; return nil }).Times(2)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: pinnedInfo(session.PinnedSkill{Name: "review"})}, InteractiveConfig{CWD: t.TempDir()})
 
 	i.runSlash(context.Background(), "/study")
 	require.True(t, submitted(t, called).NoSkillPins, "/study")
-	i.applyExtensionResponse("ext", extproto.CommandResponseFromExt{Action: "prompt", Prompt: "do it"})
-	in := submitted(t, called)
-	require.True(t, in.NoSkillPins, "extension prompt")
-	require.Equal(t, "do it", in.Text)
 	i.Submit("typed request")
-	in = submitted(t, called)
+	in := submitted(t, called)
 	require.False(t, in.NoSkillPins, "editor submit")
 	require.Equal(t, "typed request", in.Text)
 }

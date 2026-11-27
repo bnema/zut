@@ -524,25 +524,16 @@ func (i *Interactive) publishEditorView() {
 func (i *Interactive) refreshSuggesterLocked(currentInput string) {
 	i.suggest.SetJailed(i.portInfo.Jailed != nil && *i.portInfo.Jailed)
 	i.suggest.SetLlamaConfigured(i.llamaConfigured)
-	if i.cfg.Extensions != nil {
-		catalog := i.cfg.Extensions.Commands()
-		extra := make([]slashCommand, 0, len(catalog))
-		for _, c := range catalog {
-			// The popup renders extension commands under a dedicated
-			// "── extensions ───" divider, so the description doesn't
-			// need to repeat the source. If the description is empty,
-			// fall back to the extension name so the row isn't blank.
-			desc := c.Description
-			if strings.TrimSpace(desc) == "" {
-				desc = "(" + c.Extension + ")"
-			}
-			extra = append(extra, slashCommand{
-				Name: "/" + c.Name,
-				Desc: desc,
-			})
-		}
-		i.suggest.SetExtra(extra)
+	// The popup renders extension commands under a dedicated
+	// "── extensions ───" divider, so the description doesn't need to
+	// repeat the source. The session catalog carries no owner name, so an
+	// empty description stays blank.
+	catalog := i.portInfo.ExtensionCommands
+	extra := make([]slashCommand, 0, len(catalog))
+	for _, c := range catalog {
+		extra = append(extra, slashCommand{Name: "/" + c.Name, Desc: c.Description})
 	}
+	i.suggest.SetExtra(extra)
 	if i.suggest.SkillInputStarted(currentInput) {
 		i.refreshSkillSuggestionsLocked()
 	}

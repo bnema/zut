@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/bnema/zut/packages/agent/extensions"
 	"github.com/bnema/zut/packages/agent/extproto"
 	"github.com/bnema/zut/packages/agent/internal/sessionindex"
 	"github.com/bnema/zut/packages/agent/session"
@@ -264,11 +263,6 @@ type InteractiveConfig struct {
 	// chat. Nil channel = no banner, no startup cost.
 	UpdateInfoChan <-chan UpdateInfo
 
-	// Extensions, if non-nil, lets users invoke extension-registered
-	// slash commands. Commands declared by extensions are looked up
-	// AFTER the built-in catalog so a built-in name always wins.
-	Extensions *extensions.Manager
-
 	// SpawnResident resolves the host's live registry/configuration and commits
 	// a new resident child. Keeping that construction callback in agent avoids
 	// leaking provider or credential assembly into modes.
@@ -411,6 +405,9 @@ type Interactive struct {
 	// i.ed (extension inserts) to the Run loop. Bounded: senders fail fast
 	// when it is full instead of blocking.
 	loopCalls chan func()
+	// panelInputTail closes when the latest extension panel input send
+	// finished; the next send waits on it to keep key order.
+	panelInputTail chan struct{}
 	// chatArchive is the dimmed pre-compaction history above the chat.
 	chatArchive chatArchiveState
 
@@ -1403,11 +1400,6 @@ const ctrlCExitWindow = 2 * time.Second
 // restoreConfirmFocus returns input to confirmation after slash input is
 // cleared or a child interaction closes. A non-empty editor keeps command
 // input focused, and an active child continues to own its keys.
-
-// invokeExtensionCommand fires an extension-registered slash command
-// in a background goroutine, awaits the response, and applies the
-// requested action (prompt / insert / display / noop). Errors and
-// timeouts surface as a status_err line.
 
 // appendExtensionNote renders an extension-originated note in the
 // chat. Levels: "info" (muted), "warn" (warning), "error" (error),

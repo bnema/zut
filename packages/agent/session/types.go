@@ -78,6 +78,17 @@ type Info struct {
 	// SkillPins lists pinned skills armed for the next genuine user prompt.
 	// Nil when nothing is pending, or from older daemons.
 	SkillPins *SkillPinsInfo `json:"skill_pins,omitempty"`
+	// ExtensionCommands is the slash-command catalog registered by the
+	// session's extensions. Nil from older daemons and when no extension
+	// command is registered.
+	ExtensionCommands []ExtensionCommand `json:"extension_commands,omitempty"`
+}
+
+// ExtensionCommand is one extension-registered slash command (bare name,
+// without the leading slash).
+type ExtensionCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
 }
 
 // SkillPinsInfo is the pinned-skill preload awaiting the first genuine user

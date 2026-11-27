@@ -122,6 +122,13 @@ inserting it into the editor.
 - `auth_method`: the credential method classification (`oauth` or `apikey`
   when known), never credentials. It can change after a model switch or
   credential reload.
+- `extension_commands`: the slash commands registered by the session's
+  extensions, each `{"name":"cmd","description":"..."}` (bare name, no
+  leading slash). Filled when the session is built and republished in an
+  `info` event after `reload_extensions`; omitted when none are registered.
+  Clients complete and route these names through `invoke_extension_command`;
+  when the field is absent (older daemons) a client may still try the RPC
+  and report its error.
 
 `Info.advisor` is the persisted advisor configuration: `enabled`, `model`
 (canonical `provider/model[:reasoning]`, omitted when unset), and `mode`

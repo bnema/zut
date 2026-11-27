@@ -91,7 +91,9 @@ func TestExtensionSlashRouting(t *testing.T) {
 }
 func TestExtensionManagerOperations(t *testing.T) {
 	m := sessionmocks.NewMockExtensionHost(t)
+	m.EXPECT().Commands().Return([]extensions.CommandInfo{{Extension: "a", Name: "cmd", Description: "run it"}}).Once()
 	c, ctx := extController(t, session.Deps{Extensions: m})
+	require.Equal(t, []session.ExtensionCommand{{Name: "cmd", Description: "run it"}}, c.Info().ExtensionCommands)
 	m.EXPECT().SendPanelKey("a", "p", "enter", "text").Return(nil).Once()
 	require.NoError(t, c.ExtensionPanelInput(ctx, "a", "p", extproto.PanelKeyFromHost{Key: "enter", Text: "text"}))
 	c.ExtensionHooks().OpenPanel("a", extproto.PanelSpec{ID: "p"})
@@ -108,7 +110,9 @@ func TestExtensionManagerOperations(t *testing.T) {
 		c.ExtensionHooks().SetStatus("a", "s", "info", "reload callback")
 		return extensions.ReloadStats{Loaded: 1, Ready: 1}
 	}).Once()
+	m.EXPECT().Commands().Return([]extensions.CommandInfo{{Extension: "a", Name: "fresh"}}).Once()
 	require.NoError(t, c.ReloadExtensions(ctx))
+	require.Equal(t, []session.ExtensionCommand{{Name: "fresh"}}, c.Info().ExtensionCommands)
 	snap, err = c.Snapshot(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "reload callback", snap.ExtChrome.Statuses["a"]["s"].Text)
@@ -116,7 +120,9 @@ func TestExtensionManagerOperations(t *testing.T) {
 	m.EXPECT().Invoke(ctx, "cmd", "fail", 30*time.Second).Return(extproto.CommandResponseFromExt{Error: "failed"}, nil).Once()
 	require.EqualError(t, c.InvokeExtensionCommand(ctx, "cmd", "fail"), "failed")
 	m.EXPECT().Reload(ctx, 5*time.Second).Return(extensions.ReloadStats{Errors: []error{errors.New("reload failed")}}).Once()
+	m.EXPECT().Commands().Return(nil).Once()
 	require.EqualError(t, c.ReloadExtensions(ctx), "reload failed")
+	require.Nil(t, c.Info().ExtensionCommands)
 	snap, err = c.Snapshot(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "[extensions] reloaded: 0 stopped, 0 loaded (0 ready), 1 error(s): reload failed", snap.Notes[len(snap.Notes)-1].Text)

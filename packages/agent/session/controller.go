@@ -160,6 +160,7 @@ func NewControllerWithOptions(ctx context.Context, deps Deps, opts Options) *Con
 	c.settings.title = deps.InitialTitle
 	c.actorBase = context.WithValue(context.WithoutCancel(ctx), actorKey{}, c)
 	c.extInit(ctx)
+	c.ext.commands = extensionCatalog(deps.Extensions)
 	c.turnSeam = c
 	c.confirmSeam = c
 	c.goalSeam = c
@@ -347,6 +348,7 @@ func (c *Controller) updateInfo() {
 	}
 	info.Goal, info.PlanStep = c.goalProjection()
 	info.SkillPins = c.pins.view
+	info.ExtensionCommands = c.ext.commands
 	c.info.Store(info)
 }
 
@@ -362,6 +364,9 @@ func (c *Controller) Info() Info {
 	info := c.info.Load().(Info)
 	info.Residents = append([]ResidentSummary(nil), info.Residents...)
 	info.Profiles = append([]QuickModelShortcut(nil), info.Profiles...)
+	if info.ExtensionCommands != nil {
+		info.ExtensionCommands = append([]ExtensionCommand(nil), info.ExtensionCommands...)
+	}
 	if info.Jailed != nil {
 		locked := *info.Jailed
 		info.Jailed = &locked

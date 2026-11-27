@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bnema/zut/packages/agent/extproto"
 	sessionpkg "github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
@@ -549,17 +550,16 @@ func (i *Interactive) handlePanelKey(ctx context.Context, k tui.Key) (handled, d
 		return true, false
 	}
 	if i.extPanel.Active() {
+		i.mu.Lock()
+		ext, id := i.extPanel.ext, i.extPanel.id
+		i.mu.Unlock()
+		// The session closes the panel and publishes ext_panel close; a
+		// failed close falls back to closing it here.
 		if k.Kind == tui.KeyCtrlC || k.Kind == tui.KeyEsc {
-			if i.cfg.Extensions != nil {
-				_ = i.cfg.Extensions.SendPanelClose(i.extPanel.ext, i.extPanel.id)
-			}
-			i.extPanel.Close()
-			i.invalidate()
+			i.sendPanelInput(ext, id, extproto.PanelKeyFromHost{Type: "panel_close", PanelID: id})
 			return true, false
 		}
-		if i.cfg.Extensions != nil {
-			_ = i.cfg.Extensions.SendPanelKey(i.extPanel.ext, i.extPanel.id, panelKeyName(k), panelKeyText(k))
-		}
+		i.sendPanelInput(ext, id, extproto.PanelKeyFromHost{Type: "panel_key", PanelID: id, Key: panelKeyName(k), Text: panelKeyText(k)})
 		return true, false
 	}
 	if i.jumpDialog.Active() {
@@ -1005,17 +1005,7 @@ func (i *Interactive) handleSubmit(ctx context.Context) (done bool) {
 			rest = strings.TrimSpace(text[idx:])
 		}
 		if !isKnownSlashCommand(text) {
-			// Try extensions before giving up. Extensions register
-			// commands by bare name (no leading slash); strip it here.
-			extName := strings.TrimPrefix(head, "/")
-			if i.cfg.Extensions != nil && i.cfg.Extensions.HasCommand(extName) {
-				go i.invokeExtensionCommand(ctx, extName, rest)
-				return false
-			}
-			i.mu.Lock()
-			i.statusErr = "unknown command " + head + " — type /help to see the list"
-			i.statusOK = ""
-			i.mu.Unlock()
+			i.routeExtensionCommand(head, rest, "unknown command "+head+" — type /help to see the list")
 			return false
 		}
 		// Slash commands run regardless of busy state. Commands that

@@ -307,7 +307,13 @@ func TestConfirmDialogExtensionPanelTakesAndReturnsFocus(t *testing.T) {
 		t.Fatal("confirmation retained focus over extension panel")
 	}
 
+	sent := make(chan struct{})
+	i.port.(*sessionmocks.MockPort).EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", extproto.PanelKeyFromHost{Type: "panel_close", PanelID: "todos"}).
+		RunAndReturn(func(context.Context, string, string, extproto.PanelKeyFromHost) error { close(sent); return nil }).Once()
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyEsc})
+	waitSignal(t, sent, "ExtensionPanelInput(panel_close)")
+	// The session closes the panel and publishes the close.
+	i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvExtPanel, Data: session.ExtPanelEvent{Op: "close", Panel: session.ExtPanel{Ext: "todo", Spec: extproto.PanelSpec{ID: "todos"}}}})
 	if i.extPanel.Active() {
 		t.Fatal("esc did not close extension panel")
 	}
