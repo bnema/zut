@@ -46,6 +46,9 @@ type Port interface {
 	// transcript as hidden-from-title user context (ShellEscapeMetaKey).
 	AppendShellContext(ctx context.Context, text string) error
 	ToggleSkillPin(ctx context.Context, name string, global bool) error
+	// SkillList returns the user-visible skills and the cwd's pin
+	// preferences. It is read-only and allowed while a turn runs.
+	SkillList(ctx context.Context) (SkillList, error)
 	ReloadExtensions(ctx context.Context) error
 	InvokeExtensionCommand(ctx context.Context, name, args string) error
 	ExtensionPanelInput(ctx context.Context, ext, panelID string, key extproto.PanelKeyFromHost) error

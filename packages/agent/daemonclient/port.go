@@ -711,6 +711,17 @@ func (p *RemotePort) ToggleSkillPin(ctx context.Context, name string, global boo
 	}{name, global}, nil)
 }
 
+// SkillList implements session.Port. Daemons predating the method answer
+// daemonproto.UnsupportedPortMethod; that is mapped to ErrUnknownRequest.
+func (p *RemotePort) SkillList(ctx context.Context) (session.SkillList, error) {
+	var out session.SkillList
+	err := p.port(ctx, "skill_list", nil, &out)
+	if isUnsupportedPortMethod(err) {
+		return session.SkillList{}, fmt.Errorf("%w: %w", session.ErrUnknownRequest, err)
+	}
+	return out, err
+}
+
 // ReloadExtensions implements session.Port.
 func (p *RemotePort) ReloadExtensions(ctx context.Context) error {
 	return p.port(ctx, "reload_extensions", nil, nil)

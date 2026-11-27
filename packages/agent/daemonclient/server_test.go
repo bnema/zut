@@ -13,6 +13,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/daemonproto"
 	"github.com/bnema/zut/packages/agent/session"
+	"github.com/bnema/zut/packages/agent/skills"
 )
 
 // miniDaemon is a minimal real daemon server on daemonproto.Conn used until
@@ -139,6 +140,14 @@ func (d *miniDaemon) handle(conn *daemonproto.Conn, r daemonproto.Request) (any,
 				return nil, errors.New(daemonproto.UnsupportedPortMethod + " \"predict_next_prompt\"")
 			}
 			return daemonproto.PredictNextPromptData{Text: "run the tests"}, nil
+		case "skill_list":
+			if d.version == "old" {
+				return nil, errors.New(daemonproto.UnsupportedPortMethod + " \"skill_list\"")
+			}
+			return session.SkillList{Skills: []session.SkillEntry{{Name: "review", Source: "project"}}, Pins: skills.Pins{Global: []string{"review"}}}, nil
+		case "info":
+			// An older daemon's Info: no skill_pins field.
+			return json.RawMessage(`{"id":"s1","title":"t"}`), nil
 		case "sessions_query":
 			return session.Tree{Workspaces: []session.WorkspaceNode{{RepoRoot: "/repo"}}}, nil
 		case "set_title":

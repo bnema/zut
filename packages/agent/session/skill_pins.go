@@ -1,6 +1,11 @@
 package session
 
-import "github.com/bnema/zut/packages/agent/skills"
+import (
+	"context"
+	"errors"
+
+	"github.com/bnema/zut/packages/agent/skills"
+)
 
 // skillPinsState is the actor-owned pinned-skill preload of one conversation.
 // While armed, the first eligible input to start a turn gets the pinned skill
@@ -45,6 +50,38 @@ func (c *Controller) refreshSkillPinsView() {
 		view.Pending = append(view.Pending, PinnedSkill{Name: s.Name, Project: project, Global: global})
 	}
 	c.pins.view = view
+}
+
+// SkillList lists the user-visible skills (built-ins excluded) with the pin
+// preferences for the session cwd. It is read-only, so it runs while a turn
+// or compaction is active. A pin load failure is reported as a warning so the
+// skills are still listed.
+func (c *Controller) SkillList(ctx context.Context) (SkillList, error) {
+	var out SkillList
+	var result error
+	err := c.call(ctx, func() {
+		if c.deps.SkillStore == nil {
+			result = errors.New("skill store unavailable")
+			return
+		}
+		out.Skills = []SkillEntry{}
+		for _, s := range skills.VisibleSkills(c.deps.SkillStore.SkillSnapshot()) {
+			out.Skills = append(out.Skills, SkillEntry{
+				Name: s.Name, Aliases: append([]string(nil), s.Aliases...), Description: s.Description,
+				Body: s.Body, Path: s.Path, Source: s.Source, DisableModelInvocation: s.DisableModelInvocation,
+			})
+		}
+		pins, err := c.deps.SkillStore.LoadSkillPins(c.deps.CWD)
+		if err != nil {
+			out.Warnings = []string{"load pinned skills: " + err.Error()}
+			return
+		}
+		out.Pins = pins
+	})
+	if err != nil {
+		return SkillList{}, err
+	}
+	return out, result
 }
 
 // skillPinsEligible reports whether in is a genuine user prompt that may

@@ -555,6 +555,8 @@ func (c *client) port(ctx context.Context, req daemonproto.PortRequest) (any, er
 		return daemonproto.ResidentHistoryData{Items: page.Items, OlderCursor: page.OlderCursor}, err
 	case "sessions_query":
 		return h.SessionsQuery(ctx)
+	case "skill_list":
+		return h.SkillList(ctx)
 	case "subscribe":
 		_, err := c.d.attach(c, req.Session, p.AfterSeq, false)
 		return nil, err

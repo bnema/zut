@@ -12,6 +12,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/daemonproto"
 	"github.com/bnema/zut/packages/agent/session"
+	"github.com/bnema/zut/packages/agent/skills"
 	"github.com/stretchr/testify/require"
 )
 
@@ -125,6 +126,30 @@ func TestPredictNextPromptOldDaemonIsUnknownRequest(t *testing.T) {
 	text, err := c.Port("s1", true).PredictNextPrompt(testCtx(t))
 	require.ErrorIs(t, err, session.ErrUnknownRequest)
 	require.Empty(t, text)
+}
+
+func TestSkillList(t *testing.T) {
+	_, path := newDaemon(t, "v", daemonproto.ProtocolVersion)
+	c := dial(t, path, Options{ClientVersion: "v"})
+	list, err := c.Port("s1", false).SkillList(testCtx(t))
+	require.NoError(t, err)
+	require.Equal(t, session.SkillList{Skills: []session.SkillEntry{{Name: "review", Source: "project"}}, Pins: skills.Pins{Global: []string{"review"}}}, list)
+}
+
+func TestSkillListOldDaemonIsUnknownRequest(t *testing.T) {
+	_, path := newDaemon(t, "old", daemonproto.ProtocolVersion)
+	c := dial(t, path, Options{ClientVersion: "old"})
+	list, err := c.Port("s1", false).SkillList(testCtx(t))
+	require.ErrorIs(t, err, session.ErrUnknownRequest)
+	require.Empty(t, list.Skills)
+}
+
+func TestInfoWithoutSkillPinsDecodesNil(t *testing.T) {
+	_, path := newDaemon(t, "old", daemonproto.ProtocolVersion)
+	c := dial(t, path, Options{ClientVersion: "old"})
+	info := c.Port("s1", false).Info()
+	require.Equal(t, "s1", info.ID)
+	require.Nil(t, info.SkillPins)
 }
 
 func recvSeqs(t *testing.T, ch <-chan session.Event, n int) []session.Event {

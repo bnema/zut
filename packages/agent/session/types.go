@@ -3,6 +3,7 @@ package session
 import (
 	"encoding/json"
 	"github.com/bnema/zut/packages/agent/extproto"
+	"github.com/bnema/zut/packages/agent/skills"
 	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
@@ -80,6 +81,29 @@ type PinnedSkill struct {
 	Name    string `json:"name"`
 	Project bool   `json:"project,omitempty"`
 	Global  bool   `json:"global,omitempty"`
+}
+
+// SkillList is the skill_list reply: the user-visible skills of the session
+// (built-ins excluded) and the pin preferences for its cwd.
+type SkillList struct {
+	Skills []SkillEntry `json:"skills"`
+	Pins   skills.Pins  `json:"pins"`
+	// Warnings report pin preferences that could not be loaded; Pins is
+	// empty then and the skills are still listed.
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// SkillEntry is one listed skill. Body is the markdown instructions, sent so
+// the client can view a skill and expand /skill:<name> into its invocation
+// prompt; it is bounded by the SKILL.md files the user installed.
+type SkillEntry struct {
+	Name                   string   `json:"name"`
+	Aliases                []string `json:"aliases,omitempty"`
+	Description            string   `json:"description,omitempty"`
+	Body                   string   `json:"body,omitempty"`
+	Path                   string   `json:"path,omitempty"`
+	Source                 string   `json:"source,omitempty"`
+	DisableModelInvocation bool     `json:"disable_model_invocation,omitempty"`
 }
 
 // Advisor effective modes reported in AdvisorStatus.Effective.

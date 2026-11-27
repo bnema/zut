@@ -364,3 +364,45 @@ func TestSkillPinsNothingPendingKeepsSteering(t *testing.T) {
 	h.next(t).finish()
 	h.waitIdle(t)
 }
+
+// SkillList is read-only: it lists visible skills (no built-ins) with the
+// cwd's pins, also while a turn runs, and reports pin load errors as warnings.
+func TestSkillListWhileBusy(t *testing.T) {
+	builtin := &skills.Skill{Name: "internal", Builtin: true}
+	nested := &skills.Skill{Name: "lint", Aliases: []string{"team/lint"}, Description: "Lint.", Body: "Run it.", Path: "/proj/.zut/skills/team/lint/SKILL.md", Source: "project", DisableModelInvocation: true}
+	store := pinStore(t, 1)
+	store.EXPECT().SkillSnapshot().Return([]*skills.Skill{pinnedGo, builtin, nested}).Twice()
+	store.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{Global: []string{"lint"}}, nil).Once()
+	store.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{}, errors.New("bad pins")).Once()
+	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, SkillStore: store})
+	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "generated", Origin: session.InputOriginUser, NoSkillPins: true}))
+	running := h.next(t)
+
+	list, err := h.c.SkillList(h.ctx)
+	require.NoError(t, err)
+	require.Equal(t, session.SkillList{
+		Skills: []session.SkillEntry{
+			{Name: "go", Description: "Go rules", Body: "Write idiomatic Go."},
+			{Name: "lint", Aliases: []string{"team/lint"}, Description: "Lint.", Body: "Run it.", Path: "/proj/.zut/skills/team/lint/SKILL.md", Source: "project", DisableModelInvocation: true},
+		},
+		Pins: skills.Pins{Global: []string{"lint"}},
+	}, list)
+
+	list, err = h.c.SkillList(h.ctx)
+	require.NoError(t, err)
+	require.Len(t, list.Skills, 2)
+	require.Equal(t, []string{"load pinned skills: bad pins"}, list.Warnings)
+	require.Empty(t, list.Pins)
+	running.finish()
+	h.waitIdle(t)
+}
+
+func TestSkillListWithoutStore(t *testing.T) {
+	h := newPinHarness(t, session.Deps{})
+	_, err := h.c.SkillList(h.ctx)
+	require.EqualError(t, err, "skill store unavailable")
+	// The harness expects one agent build; one turn satisfies it.
+	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "x", Origin: session.InputOriginUser}))
+	h.next(t).finish()
+	h.waitIdle(t)
+}

@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/bnema/zut/packages/agent/daemonproto"
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/skills"
 )
 
 // testSession bundles a generated MockHandle with the state its
@@ -359,6 +361,29 @@ func TestDaemonCreateAttachSingleControllerDetachClose(t *testing.T) {
 	}
 	if err := a.call(t, daemonproto.PortRequest{Type: "port", Session: "s1", Method: "set_advisor", Params: json.RawMessage(`{"advisor":{"enabled":false}}`)}, nil); err == nil || !strings.Contains(err.Error(), ErrNotController.Error()) {
 		t.Fatalf("set_advisor by non-controller = %v", err)
+	}
+	// skill_list is a read: any client may list skills.
+	skillList := session.SkillList{
+		Skills: []session.SkillEntry{{Name: "review", Aliases: []string{"team/review"}, Description: "Review.", Body: "Look.", Path: "/w/.zut/skills/review/SKILL.md", Source: "project", DisableModelInvocation: true}},
+		Pins:   skills.Pins{Project: []string{"review"}},
+	}
+	s1.h.EXPECT().SkillList(mock.Anything).Return(skillList, nil).Once()
+	var gotSkills session.SkillList
+	if err := a.call(t, daemonproto.PortRequest{Type: "port", Session: "s1", Method: "skill_list"}, &gotSkills); err != nil || !reflect.DeepEqual(gotSkills, skillList) {
+		t.Fatalf("skill_list = %+v, %v", gotSkills, err)
+	}
+	if err := b.call(t, daemonproto.PortRequest{Type: "port", Session: "s1", Method: "submit", Params: json.RawMessage(`{"in":{"text":"study","origin":"user","no_skill_pins":true}}`)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if in := recv(t, s1.inputs); !in.NoSkillPins || in.Text != "study" {
+		t.Fatalf("no_skill_pins not delivered: %+v", in)
+	}
+	pins := &session.SkillPinsInfo{Pending: []session.PinnedSkill{{Name: "review", Project: true}}, Warnings: []string{"w"}}
+	s1.mu.Lock()
+	s1.info.SkillPins = pins
+	s1.mu.Unlock()
+	if err := a.call(t, daemonproto.PortRequest{Type: "port", Session: "s1", Method: "info"}, &got); err != nil || !reflect.DeepEqual(got.SkillPins, pins) {
+		t.Fatalf("info.skill_pins = %+v, %v", got.SkillPins, err)
 	}
 	if err := a.call(t, daemonproto.CloseRequest{Type: "close", Session: "s1"}, nil); err == nil || !strings.Contains(err.Error(), ErrNotController.Error()) {
 		t.Fatalf("close by non-controller = %v", err)

@@ -103,7 +103,11 @@ Payload fields use the snake_case JSON tags in `session`.
 `Input.host_event` is an optional boolean (default false); the turn cluster queues
 it as `core.QueuedMessage.HostEvent`. Other input fields are `text`, `images`,
 `mode`, `origin`, `from`, and optional `hidden` (provider messages carrying Meta,
-appended before the prompt by the turn cluster). `ExtInsertEvent.submit` is optional (default false);
+appended before the prompt by the turn cluster). `Input.no_skill_pins` is an
+optional boolean (default false): clients set it on generated prompts (for
+example `/study` or extension prompt actions) so they never consume the pinned
+skills armed for the conversation's first genuine user prompt.
+`ExtInsertEvent.submit` is optional (default false);
 when true, the attached client executes the inserted input rather than only
 inserting it into the editor.
 
@@ -128,6 +132,18 @@ omitted when none. While a slot is active, model, reasoning, and fast-mode
 changes are saved into it. `assign_profile` and `clear_profile` may run during
 a turn unless they switch the model; `apply_profile` on an unassigned slot fails
 with `model profile empty`.
+
+`Info.skill_pins` lists the pinned skills armed for the next genuine user
+prompt of a fresh conversation: `pending` (`name`, optional `project` and
+`global` scope flags) and optional `warnings` (unavailable pins, or a pin
+preference load failure). It is omitted when nothing is pending, after the
+pins were included in a prompt, and by older daemons. Pins arm on fresh
+sessions (including `/clear` successors) and, in interactive sessions, again
+after `change_cwd`; they are folded into the first `user` (or interactive
+`telegram`) input without `no_skill_pins` when its turn starts, so queued
+input stays raw. While pins are pending a busy `auto` submission waits for the
+next turn instead of steering. `toggle_skill_pin` may run during a turn and
+refreshes `skill_pins`.
 
 `Info.run` stays `running` while resident sub-agents run, even after the main
 turn ends. In that state `Info.activity.kind` is `waiting_residents` and
@@ -167,6 +183,7 @@ Clients should tolerate activity kinds they do not recognize.
 | resident_history | `{"child_id":"child","older_cursor":"","limit":200}` | `{"items":[ResidentHistoryItem],"older_cursor":"next"}` |
 | resident_action | `{"command":{"op":"stop","child_id":"child","prompt":""}}` | omitted |
 | sessions_query | `{}` | Tree |
+| skill_list | `{}` | `{"skills":[SkillEntry],"pins":{"global":[],"project":[]},"warnings":[]}` (SkillEntry: `name`, optional `aliases`, `description`, `body`, `path`, `source`, `disable_model_invocation`); the user-visible skills (built-ins excluded) and the session cwd's pin preferences, read-only and allowed during a turn and for non-controlling clients. `body` is the skill's markdown, used to view a skill and expand `/skill:<name>`. A pin load failure leaves `pins` empty and adds a warning (older daemons reply `unsupported port method`) |
 
 Busy `submit` calls with `mode: "auto"` steer human (`user` or `telegram`)
 input into the active turn at the next safe model/tool boundary. Hidden context,
