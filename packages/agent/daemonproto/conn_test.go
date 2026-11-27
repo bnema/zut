@@ -357,3 +357,45 @@ func TestNotifyDoesNotMutateSharedEventBytes(t *testing.T) {
 		t.Fatal("Notify mutated shared notification backing memory")
 	}
 }
+
+func TestConnCancelsOnlyRequestedCall(t *testing.T) {
+	started, stopped := make(chan struct{}), make(chan struct{})
+	c, _ := servePair(t, daemonproto.Options{OnRequest: func(ctx context.Context, r daemonproto.Request) (any, error) {
+		if r.Type == "wait" {
+			close(started)
+			<-ctx.Done()
+			close(stopped)
+			return nil, ctx.Err()
+		}
+		return "alive", nil
+	}})
+	deadline, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancel(deadline)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- c.CallCancellable(ctx, map[string]string{"type": "wait"}, nil) }()
+	select {
+	case <-started:
+	case <-deadline.Done():
+		t.Fatal(deadline.Err())
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-deadline.Done():
+		t.Fatal(deadline.Err())
+	}
+	select {
+	case <-stopped:
+	case <-deadline.Done():
+		t.Fatal(deadline.Err())
+	}
+	var got string
+	if err := c.Call(deadline, map[string]string{"type": "ping"}, &got); err != nil || got != "alive" {
+		t.Fatalf("connection after cancellation: %q, %v", got, err)
+	}
+}

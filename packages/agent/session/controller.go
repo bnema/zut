@@ -120,7 +120,9 @@ type Controller struct {
 	actorBase context.Context
 	closeReq  chan struct{}
 	// turnDone closes when the latest turn goroutine returned (actor-owned).
-	turnDone chan struct{}
+	turnDone    chan struct{}
+	shellCancel context.CancelFunc
+	shellDone   chan struct{}
 	// compactDone closes when the latest compaction goroutine returned.
 	compactDone chan struct{}
 	closeOnce   sync.Once

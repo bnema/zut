@@ -2,11 +2,7 @@ package modes
 
 import (
 	"context"
-	"errors"
-	"runtime"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
@@ -27,54 +23,30 @@ func newPortShellInteractive(t *testing.T) (*Interactive, *sessionmocks.MockPort
 	return i, port
 }
 
-func TestShellEscapeAddsOutputToAgentContext(t *testing.T) {
-	i, port := newPortShellInteractive(t)
-	sent := make(chan string, 1)
-	release := make(chan struct{})
-	done := make(chan struct{})
-	port.EXPECT().AppendShellContext(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, text string) error {
-		sent <- text
-		<-release
-		return nil
-	}).Once()
-	cmd := "printf zut-shell-context"
-	if runtime.GOOS == "windows" {
-		cmd = "echo zut-shell-context"
-	}
-
-	i.startShellEscape(context.Background(), cmd)
-
-	select {
-	case text := <-sent:
-		require.Contains(t, text, "zut-shell-context")
-	case <-time.After(5 * time.Second):
-		t.Fatal("shell output was not sent to the daemon session")
-	}
-	i.mu.Lock()
-	require.True(t, i.shellRunning)
-	i.pendingIdleWork = append(i.pendingIdleWork, func() { close(done) })
-	i.mu.Unlock()
-	close(release)
-	waitSignal(t, done, "shell completion")
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	require.False(t, i.shellRunning)
-	require.Equal(t, "shell command finished", i.statusOK)
-
+func TestShellEscapeStreamsDaemonOutput(t *testing.T) {
+	testShellEscape(t, nil, "")
 }
 
-func TestShellEscapeReportsDaemonContextFailure(t *testing.T) {
+func TestShellEscapeFailsClosedOnOldDaemon(t *testing.T) {
+	testShellEscape(t, session.ErrUnknownRequest, "daemon too old for !commands; restart the daemon")
+}
+
+func testShellEscape(t *testing.T, runErr error, wantError string) {
 	i, port := newPortShellInteractive(t)
 	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	port.EXPECT().AppendShellContext(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, string) error {
+	port.EXPECT().RunShell(mock.Anything, "echo hi").RunAndReturn(func(context.Context, string) (session.ShellResult, error) {
 		close(entered)
 		<-release
-		return errors.New(`unsupported port method "append_shell_context"; run "zut daemon restart"`)
+		return session.ShellResult{}, runErr
 	}).Once()
 	i.startShellEscape(context.Background(), "echo hi")
-	waitSignal(t, entered, "AppendShellContext")
+	waitSignal(t, entered, "RunShell")
 	i.mu.Lock()
 	require.True(t, i.shellRunning)
+	if runErr == nil {
+		i.applySessionViewEventLocked(session.Event{Kind: session.EvShellOutput, Data: session.ShellOutputEvent{Chunk: "hi"}})
+		require.Equal(t, "$ echo hi\n\nhi", i.shellLive)
+	}
 	i.pendingIdleWork = append(i.pendingIdleWork, func() { close(done) })
 	i.mu.Unlock()
 	close(release)
@@ -82,22 +54,7 @@ func TestShellEscapeReportsDaemonContextFailure(t *testing.T) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	require.False(t, i.shellRunning)
-	require.Contains(t, i.statusErr, "zut daemon restart")
-
-}
-
-func TestAppendPortShellContextKeepsTailWithinLimit(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
-	var got string
-	port.EXPECT().AppendShellContext(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, text string) error {
-		got = text
-		return nil
-	}).Once()
-	out := strings.Repeat("x", session.MaxShellContextBytes) + "TAIL"
-	require.NoError(t, appendPortShellContext(port, out))
-	require.LessOrEqual(t, len(got), session.MaxShellContextBytes)
-	require.True(t, strings.HasPrefix(got, "[shell output truncated]"))
-	require.True(t, strings.HasSuffix(got, "TAIL"))
+	require.Equal(t, wantError, i.statusErr)
 }
 
 func TestShellEscapeCommand(t *testing.T) {

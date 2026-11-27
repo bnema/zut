@@ -187,7 +187,7 @@ Clients should tolerate activity kinds they do not recognize.
 | set_goal | `{"command":{"op":"set","objective":"task"}}` | omitted |
 | change_cwd | `{"path":"/workspace"}` | omitted |
 | set_title | `{"title":"task"}` | omitted |
-| append_shell_context | `{"text":"$ ls\n\n…"}` | omitted |
+| run_shell | `{"command":"ls"}` | ShellResult: `output`, `is_error`, `cancelled` |
 | toggle_skill_pin | `{"name":"skill","global":false}` | omitted |
 | invoke_extension_command | `{"name":"command","args":"text"}` | omitted |
 | extension_panel_input | `{"ext":"extension","panel_id":"panel","key":{"type":"panel_key","panel_id":"panel","key":"enter","text":""}}` | omitted |
@@ -213,9 +213,17 @@ is the existing `extproto.PanelKeyFromHost` (no additional key type).
 Agent `turn_end` and `error` typed values may include optional `Canceled: true`;
 new clients restore `context.Canceled` identity while retaining the error text.
 Older peers can omit or ignore this field.
-`append_shell_context` appends client-run `!command` output as user context
-marked `shell_escape` (at most 64 KiB, refused while busy); clients surface an
-older daemon's `unsupported port method` error with a `zut daemon restart` hint.
+`run_shell` runs `!command` with the session's working directory, environment,
+and live bash policy (jail and permission rules). It is refused while busy and
+has a 600-second timeout. The daemon streams `shell_output` chunks and appends
+the final terminal log as user context marked `shell_escape` (at most 64 KiB).
+Clients must not fall back to local execution if the daemon lacks `run_shell`.
+
+The client marks `run_shell` requests with `"cancellable":true`. On context
+cancellation it sends a `{"type":"cancel_request","request_id":"…"}`
+notification on the same connection. The daemon cancels only that in-flight
+request; disconnect also cancels it. The client stops waiting for the reply,
+but the daemon can still publish and persist the cancelled shell's output.
 `SettingsPatch` omits orchestration: `Args.Orchestrate` is launch-only through
 `CreateSpec.Args`. Nil setting pointers mean unchanged. `GoalCommand.op` is
 `set|pause|resume|clear|complete`; deferred action is `dismiss|send_to_agent`;
@@ -292,6 +300,7 @@ collisions. `Event.Data` carries the following concrete payloads:
 | Kind / Go constant | Payload type | `data` fields |
 | --- | --- | --- |
 | agent / EvAgent | core.AgentEvent in Event.Agent | existing `modes.EventToJSON` shapes, extended losslessly by the agent-event codec |
+| shell_output / EvShellOutput | ShellOutputEvent | chunk |
 | info / EvInfo | InfoEvent | info |
 | queue / EvQueue | QueueEvent | queue |
 | pending / EvPending | PendingEvent | pending |

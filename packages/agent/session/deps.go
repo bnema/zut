@@ -169,11 +169,17 @@ type JailSandbox interface {
 	Locked() bool
 }
 
+// ShellRunner executes in the session workspace with its live tool policy.
+type ShellRunner interface {
+	RunShell(ctx context.Context, command string, progress func(string)) (core.ToolResult, error)
+}
+
 // Deps contains session-owned domain resources, never terminal resources.
 // Replaceable callbacks are grouped into interfaces using their original method
 // names and types; Clock is the explicitly approved time source.
 type Deps struct {
-	Sandbox JailSandbox
+	Sandbox     JailSandbox
+	ShellRunner ShellRunner
 	// AuthMethod reports the live agent's credential classification, never credentials.
 	AuthMethod       func() string
 	SessionsDisabled bool

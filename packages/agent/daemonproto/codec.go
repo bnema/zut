@@ -419,6 +419,8 @@ func DecodeEvent(n EventNotification) (session.Event, error) {
 	}
 	var p any
 	switch n.Kind {
+	case session.EvShellOutput:
+		p = &session.ShellOutputEvent{}
 	case session.EvInfo:
 		p = &session.InfoEvent{}
 	case session.EvQueue:

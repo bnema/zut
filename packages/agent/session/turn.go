@@ -142,6 +142,10 @@ func (c *Controller) Submit(ctx context.Context, in Input) error {
 // pending interactions.
 func (c *Controller) Abort(ctx context.Context) error {
 	return c.call(ctx, func() {
+		if c.shellCancel != nil {
+			c.shellCancel()
+			return
+		}
 		if c.compactSeam.compacting() {
 			c.compactSeam.abortCompaction()
 			return
@@ -264,7 +268,7 @@ func (c *Controller) startTurn(in Input) error { return c.runTurn(in, false) }
 
 func (c *Controller) runTurn(in Input, continuing bool) error {
 	c.cancelPrediction()
-	if c.turn.busy {
+	if c.turn.busy || c.shellCancel != nil {
 		return ErrBusy
 	}
 	if c.compactSeam.compacting() {
@@ -648,7 +652,7 @@ func projectionChanged(a, b turnInfoProjection) bool {
 
 // isBusy reports a running turn, a pending turn rescue or an in-flight compaction.
 func (c *Controller) isBusy() bool {
-	return c.turn.busy || c.turn.rescuing || c.compactSeam.compacting()
+	return c.shellCancel != nil || c.turn.busy || c.turn.rescuing || c.compactSeam.compacting()
 }
 
 // endRescue runs on the actor when the turn rescue completes.
@@ -849,39 +853,3 @@ func rescueEligible(err error) bool {
 // ShellEscapeMetaKey marks user context appended from a client "!command";
 // session titles and the tree skip it like the in-process shell escape did.
 const ShellEscapeMetaKey = "shell_escape"
-
-// MaxShellContextBytes bounds AppendShellContext. Shell escapes already cap
-// output at the bash tool's 50 KiB; the slack covers the command echo and
-// error/cancel suffixes.
-const MaxShellContextBytes = 64 << 10
-
-// AppendShellContext appends text as user context tagged ShellEscapeMetaKey,
-// the daemon-side twin of the in-process Agent.AppendUserContext path. It is
-// refused while a turn or compaction owns the transcript.
-func (c *Controller) AppendShellContext(ctx context.Context, text string) error {
-	if len(text) > MaxShellContextBytes {
-		return fmt.Errorf("shell context is %d bytes, limit %d", len(text), MaxShellContextBytes)
-	}
-	var result error
-	err := c.call(ctx, func() {
-		if c.turnSeam.isBusy() || c.compactSeam.compacting() {
-			result = ErrBusy
-			return
-		}
-		ag := c.turnSeam.currentAgent()
-		if ag == nil {
-			result = errors.New("session agent unavailable")
-			return
-		}
-		ag.AppendUserContext(text, map[string]string{ShellEscapeMetaKey: "true"})
-		msgs := ag.Messages()
-		if c.deps.SessionStore != nil {
-			c.deps.SessionStore.FlushSession()
-		}
-		c.publishAgent(core.EvUserMessage{Message: msgs[len(msgs)-1]})
-	})
-	if err != nil {
-		return err
-	}
-	return result
-}

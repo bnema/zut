@@ -731,7 +731,10 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 			i.invalidate()
 			return true, false
 		}
-		if i.port != nil {
+		i.mu.Lock()
+		shellRunning := i.shellRunning
+		i.mu.Unlock()
+		if i.port != nil && !shellRunning {
 			if i.portRunning() {
 				i.portSlideBackQueued(ctx, true)
 				return true, false

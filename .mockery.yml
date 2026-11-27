@@ -36,6 +36,7 @@ packages:
       SkillStore:
       ToolRefresher:
       JailSandbox:
+      ShellRunner:
       ExtensionHost:
       ResidentHost:
         configs:

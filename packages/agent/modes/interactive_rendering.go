@@ -522,7 +522,7 @@ func (i *Interactive) publishEditorView() {
 // a /skill: session. Callers hold i.mu and own i.suggest (the Run goroutine,
 // or a direct redraw without a Run loop).
 func (i *Interactive) refreshSuggesterLocked(currentInput string) {
-	i.suggest.SetJailed(i.cfg.Sandbox.Locked())
+	i.suggest.SetJailed(i.portInfo.Jailed != nil && *i.portInfo.Jailed)
 	i.suggest.SetLlamaConfigured(i.llamaConfigured)
 	if i.cfg.Extensions != nil {
 		catalog := i.cfg.Extensions.Commands()
@@ -786,7 +786,7 @@ func (i *Interactive) redraw() {
 		Busy:           i.busy,
 		BusyPrefix:     statusBusyPrefix,
 		CWD:            i.cfg.CWD,
-		Locked:         i.cfg.Sandbox.Locked(),
+		Locked:         i.portInfo.Jailed != nil && *i.portInfo.Jailed,
 		NoYolo:         i.cfg.NoYolo,
 		GoalStatus:     goalStatus,
 		PlanCurrent:    i.planCurrent,

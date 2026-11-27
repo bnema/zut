@@ -887,7 +887,7 @@ func runZutfileStartupPreEnv(ctx context.Context, pre, cwd string, env []string,
 	if cmd, ok := modes.ShellEscapeCommand(pre); ok {
 		raw, err := json.Marshal(map[string]any{
 			"command": cmd,
-			"timeout": modes.ShellEscapeTimeoutSeconds,
+			"timeout": session.ShellEscapeTimeoutSeconds,
 		})
 		if err != nil {
 			return err

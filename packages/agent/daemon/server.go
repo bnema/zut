@@ -515,7 +515,6 @@ type portParams struct {
 	Ext          string                     `json:"ext"`
 	PanelID      string                     `json:"panel_id"`
 	Key          extproto.PanelKeyFromHost  `json:"key"`
-	Text         string                     `json:"text"`
 	Advisor      session.AdvisorChange      `json:"advisor"`
 }
 
@@ -615,8 +614,12 @@ func (c *client) port(ctx context.Context, req daemonproto.PortRequest) (any, er
 		return nil, h.SetJail(ctx, p.Enabled)
 	case "set_title":
 		return nil, h.SetTitle(ctx, p.Title)
-	case "append_shell_context":
-		return nil, h.AppendShellContext(ctx, p.Text)
+	case "run_shell":
+		var command string
+		if err := json.Unmarshal(p.Command, &command); err != nil {
+			return nil, fmt.Errorf("decode shell command: %w", err)
+		}
+		return h.RunShell(ctx, command)
 	case "toggle_skill_pin":
 		return nil, h.ToggleSkillPin(ctx, p.Name, p.Global)
 	case "reload_extensions":

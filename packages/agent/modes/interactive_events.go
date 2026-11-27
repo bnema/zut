@@ -571,7 +571,7 @@ func (i *Interactive) applyInfoLocked(info session.Info) {
 	if info.CWD != "" {
 		i.cfg.CWD = info.CWD
 	}
-	busy := info.Run == session.RunStateRunning || info.Run == session.RunStateCompacting
+	busy := i.shellRunning || info.Run == session.RunStateRunning || info.Run == session.RunStateCompacting
 	if busy && !i.busy {
 		i.dismissNextPromptLocked()
 		i.spin.Start()
@@ -805,6 +805,10 @@ func (i *Interactive) handleSessionEvent(ctx context.Context, ev session.Event) 
 
 func (i *Interactive) applySessionViewEventLocked(ev session.Event) {
 	switch d := ev.Data.(type) {
+	case session.ShellOutputEvent:
+		if i.shellRunning {
+			i.shellLive += d.Chunk
+		}
 	case session.InfoEvent:
 		if d.Info.ID != "" {
 			status := core.GoalStatus("")

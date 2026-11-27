@@ -686,6 +686,7 @@ func (a *sessionAssembly) deps() session.Deps {
 		SessionStore:                      sessionFileStore{a},
 		ResidentBuilder:                   sessionResidentBuilder{a},
 		SkillStore:                        sessionSkillStore{a},
+		ShellRunner:                       sessionShellRunner{a},
 		ToolRefresher:                     sessionToolRefresher{a},
 		Extensions:                        &sessionExtensionHost{Manager: a.extMgr, bind: a.bind},
 		ConfirmGate:                       a.gate,
@@ -733,6 +734,23 @@ func (a *sessionAssembly) deps() session.Deps {
 		d.ResidentManager = resident
 	}
 	return d
+}
+
+type sessionShellRunner struct{ a *sessionAssembly }
+
+func (s sessionShellRunner) RunShell(ctx context.Context, command string, progress func(string)) (core.ToolResult, error) {
+	if s.a.sandbox == nil {
+		return core.ToolResult{}, errors.New("session sandbox unavailable")
+	}
+	bash := tools.BashTool{CWD: s.a.args.CWD, Env: s.a.args.Env, Sandbox: s.a.sandbox}
+	raw, err := json.Marshal(struct {
+		Command string `json:"command"`
+		Timeout int    `json:"timeout"`
+	}{command, session.ShellEscapeTimeoutSeconds})
+	if err != nil {
+		return core.ToolResult{}, err
+	}
+	return bash.Execute(ctx, raw, progress)
 }
 
 // sessionAgentBuilder implements session.AgentBuilder. The first BuildAgent

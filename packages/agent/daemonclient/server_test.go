@@ -152,9 +152,9 @@ func (d *miniDaemon) handle(conn *daemonproto.Conn, r daemonproto.Request) (any,
 			return session.Tree{Workspaces: []session.WorkspaceNode{{RepoRoot: "/repo"}}}, nil
 		case "set_title":
 			return nil, errors.New("set_title: " + session.ErrBusy.Error())
-		case "append_shell_context":
+		case "run_shell":
 			// Mirrors an older daemon's dispatch fallthrough.
-			return nil, errors.New(`unsupported port method "append_shell_context"`)
+			return nil, errors.New(`unsupported port method "run_shell"`)
 		}
 		return nil, nil
 	case "list":

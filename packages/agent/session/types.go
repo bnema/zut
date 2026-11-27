@@ -27,6 +27,13 @@ type InputOrigin string
 // SubmitMode identifies a session contract value.
 type SubmitMode string
 
+// ShellResult is the bounded terminal log of a shell escape.
+type ShellResult struct {
+	Output    string `json:"output"`
+	IsError   bool   `json:"is_error"`
+	Cancelled bool   `json:"cancelled"`
+}
+
 // Info is a terminal-free session contract payload.
 type Info struct {
 	ID              string            `json:"id"`

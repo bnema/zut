@@ -696,11 +696,21 @@ func (p *RemotePort) SetTitle(ctx context.Context, title string) error {
 	}{title}, nil)
 }
 
-// AppendShellContext implements session.Port.
-func (p *RemotePort) AppendShellContext(ctx context.Context, text string) error {
-	return p.port(ctx, "append_shell_context", struct {
-		Text string `json:"text"`
-	}{text}, nil)
+// RunShell implements session.Port. Only this RPC opts into remote cancellation.
+func (p *RemotePort) RunShell(ctx context.Context, command string) (session.ShellResult, error) {
+	var out session.ShellResult
+	conn, err := p.c.conn(ctx)
+	if err != nil {
+		return out, err
+	}
+	params := struct {
+		Command string `json:"command"`
+	}{command}
+	err = mapErr(conn.CallCancellable(ctx, portFrame{Type: "port", Session: p.id, Method: "run_shell", Params: params}, &out))
+	if isUnsupportedPortMethod(err) {
+		return out, fmt.Errorf("%w: %w", session.ErrUnknownRequest, err)
+	}
+	return out, err
 }
 
 // ToggleSkillPin implements session.Port.

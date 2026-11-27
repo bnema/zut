@@ -12,7 +12,6 @@ import (
 	"github.com/bnema/zut/packages/agent/extproto"
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
-	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
@@ -124,7 +123,6 @@ func newConfirmationInputInteractive(t *testing.T) *Interactive {
 		Terminal: tui.NewProcTerm(),
 		Port:     sessionmocks.NewMockPort(t),
 		Client:   client,
-		Sandbox:  tools.NewSandbox("."),
 	})
 	i.portInfo.SessionPath = filepath.Join(t.TempDir(), "s.jsonl")
 	return i

@@ -680,3 +680,16 @@ func TestLoadSessionClosesReplacedAgentLSP(t *testing.T) {
 	require.NotSame(t, old, next)
 	waitFakeLSPExit(t, conn)
 }
+
+func TestSessionShellHonorsJailAndBashPermissions(t *testing.T) {
+	sandbox := tools.NewSandbox(t.TempDir())
+	a := &sessionAssembly{sandbox: sandbox, args: Args{CWD: sandbox.Root, Env: []string{}}}
+	runner := sessionShellRunner{a}
+	sandbox.Lock()
+	_, err := runner.RunShell(context.Background(), "cd ..", nil)
+	require.Error(t, err)
+	sandbox.Unlock()
+	sandbox.SetPermissions(&tools.PermissionSet{})
+	_, err = runner.RunShell(context.Background(), "echo hi", nil)
+	require.ErrorContains(t, err, "no bash permission")
+}

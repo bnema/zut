@@ -1,6 +1,7 @@
 package session_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/provider/providermocks"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -307,35 +309,52 @@ func TestApplySettingsRejectsUnsupportedThreshold(t *testing.T) {
 	}
 }
 
-func TestAppendShellContextAppendsTaggedUserContext(t *testing.T) {
+func TestRunShellStreamsAndAppendsBoundedContext(t *testing.T) {
 	store := opsStore(t)
 	store.EXPECT().FlushSession().Once()
 	ag := opsAgent(t, "m")
-	h := session.NewLane9Harness(t, session.Deps{SessionStore: store}, ag)
+	runner := sessionmocks.NewMockShellRunner(t)
+	release := make(chan struct{})
+	runner.EXPECT().RunShell(mock.Anything, "ls", mock.Anything).RunAndReturn(func(ctx context.Context, _ string, progress func(string)) (core.ToolResult, error) {
+		progress("file")
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: strings.Repeat("x", session.MaxShellContextBytes) + "TAIL"}}}, nil
+	}).Once()
+	h := session.NewLane9Harness(t, session.Deps{SessionStore: store, ShellRunner: runner}, ag)
 	events, err := h.C.Subscribe(h.Ctx, 0)
 	require.NoError(t, err)
-	require.NoError(t, h.C.AppendShellContext(h.Ctx, "$ ls\n\nfile"))
-	msgs := ag.Messages()
-	last := msgs[len(msgs)-1]
-	require.Equal(t, provider.RoleUser, last.Role)
-	require.Equal(t, "true", last.Meta[session.ShellEscapeMetaKey])
-	require.Equal(t, []provider.Content{provider.TextBlock{Text: "$ ls\n\nfile"}}, last.Content)
-	for {
-		select {
-		case ev := <-events:
-			if um, ok := ev.Agent.(core.EvUserMessage); ok && ev.Kind == session.EvAgent {
-				require.Equal(t, "true", um.Message.Meta[session.ShellEscapeMetaKey])
-				return
-			}
-		case <-h.Ctx.Done():
-			t.Fatal(h.Ctx.Err())
-		}
+	type result struct {
+		out session.ShellResult
+		err error
 	}
-}
-
-func TestAppendShellContextRejectsOversizedText(t *testing.T) {
-	h := session.NewLane9Harness(t, session.Deps{}, opsAgent(t, "m"))
-	require.ErrorContains(t, h.C.AppendShellContext(h.Ctx, strings.Repeat("x", session.MaxShellContextBytes+1)), "limit")
+	done := make(chan result, 1)
+	go func() { out, err := h.C.RunShell(h.Ctx, "ls"); done <- result{out, err} }()
+	waitInfo(t, h, events)
+	select {
+	case ev := <-events:
+		require.Equal(t, session.ShellOutputEvent{Chunk: "file"}, ev.Data)
+	case <-h.Ctx.Done():
+		t.Fatal(h.Ctx.Err())
+	}
+	_, err = h.C.RunShell(h.Ctx, "second")
+	require.ErrorIs(t, err, session.ErrBusy)
+	close(release)
+	select {
+	case got := <-done:
+		require.NoError(t, got.err)
+		require.Len(t, got.out.Output, session.MaxShellContextBytes)
+		require.True(t, strings.HasSuffix(got.out.Output, "TAIL"))
+		msgs := ag.Messages()
+		last := msgs[len(msgs)-1]
+		require.Equal(t, provider.RoleUser, last.Role)
+		require.Equal(t, "true", last.Meta[session.ShellEscapeMetaKey])
+		require.Equal(t, []provider.Content{provider.TextBlock{Text: got.out.Output}}, last.Content)
+	case <-h.Ctx.Done():
+		t.Fatal(h.Ctx.Err())
+	}
 }
 
 func TestApplySettingsWebSearchPersistFailureKeepsSettingAndTools(t *testing.T) {

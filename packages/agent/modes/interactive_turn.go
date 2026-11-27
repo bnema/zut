@@ -2,14 +2,10 @@ package modes
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"os"
 	"strings"
-	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/provider"
 )
 
@@ -59,72 +55,36 @@ func (i *Interactive) startShellEscape(parent context.Context, cmd string) {
 	i.parkedTurn = 0
 	i.parkedTotal = 0
 	i.helpBlock = nil
-	sandbox := i.cfg.Sandbox
-	cwd := i.cfg.CWD
 	i.mu.Unlock()
 	i.invalidate()
 
 	go func() {
 		defer cancel()
-		raw, _ := json.Marshal(map[string]any{
-			"command": cmd,
-			"timeout": ShellEscapeTimeoutSeconds,
-		})
-		bash := &tools.BashTool{CWD: cwd, Env: os.Environ(), Sandbox: sandbox}
-		progress := func(chunk string) {
-			i.mu.Lock()
-			i.shellLive += chunk
-			i.mu.Unlock()
-			i.invalidate()
-		}
-		res, err := bash.Execute(ctx, raw, progress)
-
-		var out string
-		if err != nil {
-			out = "$ " + cmd + "\n\n" + err.Error() + "\n\n[error]"
-		} else {
-			for _, c := range res.Content {
-				if tb, ok := c.(provider.TextBlock); ok {
-					out += tb.Text
-				}
-			}
-		}
-		cancelled := ctx.Err() != nil
-		failed := err != nil || res.IsError || cancelled
-		if cancelled {
-			out += "\n\n[cancelled]"
-		}
-
-		var contextErr error
+		var res session.ShellResult
+		err := errors.New("no session attached")
 		if port := i.SessionPort(); port != nil {
-			// The daemon owns the transcript: send the output so the next
-			// prompt sees it.
-			contextErr = appendPortShellContext(port, out)
-		} else {
-			contextErr = errors.New("no session attached")
+			res, err = port.RunShell(ctx, cmd)
 		}
 
 		i.mu.Lock()
 		i.shellRunning = false
 		i.shellLive = ""
-		i.busy = false
+		i.busy = i.portInfo.Run == session.RunStateRunning || i.portInfo.Run == session.RunStateCompacting
 		i.cancelTurn = nil
 		i.drainChatArchiveLocked()
 		pendingIdleWork := i.takePendingIdleWorkLocked()
-		if failed {
-			if cancelled {
-				i.statusErr = "shell command cancelled"
-			} else {
-				i.statusErr = "shell command failed"
-			}
-			i.statusOK = ""
-		} else {
+		switch {
+		case errors.Is(err, session.ErrUnknownRequest):
+			i.statusErr = "daemon too old for !commands; restart the daemon"
+		case res.Cancelled || ctx.Err() != nil:
+			i.statusErr = "shell command cancelled"
+		case err != nil:
+			i.statusErr = "shell command failed: " + err.Error()
+		case res.IsError:
+			i.statusErr = "shell command failed"
+		default:
 			i.statusOK = "shell command finished"
 			i.statusErr = ""
-		}
-		if contextErr != nil {
-			i.statusOK = ""
-			i.statusErr = "shell output not added to the session: " + contextErr.Error()
 		}
 		i.mu.Unlock()
 		runPendingIdleWork(pendingIdleWork)
@@ -169,17 +129,3 @@ func ShouldAutoCompact(inputTokens, contextWindow, thresholdPercent int) bool {
 	}
 	return float64(inputTokens)/float64(contextWindow) >= float64(thresholdPercent)/100
 }
-
-// appendPortShellContext sends shell-escape output to the daemon session,
-// keeping the tail within the session's size limit.
-func appendPortShellContext(port session.Port, out string) error {
-	if len(out) > session.MaxShellContextBytes {
-		const marker = "[shell output truncated]\n"
-		out = marker + strings.ToValidUTF8(out[len(out)-(session.MaxShellContextBytes-len(marker)):], "")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), shellContextTimeout)
-	defer cancel()
-	return port.AppendShellContext(ctx, out)
-}
-
-const shellContextTimeout = 30 * time.Second

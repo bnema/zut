@@ -12,7 +12,8 @@ type EventKind string
 
 const (
 	// EvAgent carries a core.AgentEvent in Event.Agent.
-	EvAgent EventKind = "agent"
+	EvAgent       EventKind = "agent"
+	EvShellOutput EventKind = "shell_output"
 	// EvInfo carries InfoEvent in Event.Data.
 	EvInfo EventKind = "info"
 	// EvQueue carries QueueEvent in Event.Data.
@@ -70,6 +71,11 @@ type Event struct {
 	Kind         EventKind       `json:"kind"`
 	Agent        core.AgentEvent `json:"agent"`
 	Data         any             `json:"data"`
+}
+
+// ShellOutputEvent carries a chunk of live shell output.
+type ShellOutputEvent struct {
+	Chunk string `json:"chunk"`
 }
 
 // InfoEvent is a terminal-free session contract payload.

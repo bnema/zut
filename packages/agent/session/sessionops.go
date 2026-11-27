@@ -90,6 +90,9 @@ func (c *Controller) closeOnActor() {
 	if c.turn.cancel != nil {
 		c.turn.cancel()
 	}
+	if c.shellCancel != nil {
+		c.shellCancel()
+	}
 	c.abortCompaction()
 	c.waitBackground(turnStopTimeout)
 	c.publish(EvClosed, ClosedEvent{Reason: reason})
@@ -103,7 +106,7 @@ func (c *Controller) closeOnActor() {
 func (c *Controller) waitBackground(limit time.Duration) {
 	t := time.NewTimer(limit)
 	defer t.Stop()
-	for name, done := range map[string]chan struct{}{"turn": c.turnDone, "compaction": c.compactDone} {
+	for name, done := range map[string]chan struct{}{"turn": c.turnDone, "shell": c.shellDone, "compaction": c.compactDone} {
 		if done == nil {
 			continue
 		}

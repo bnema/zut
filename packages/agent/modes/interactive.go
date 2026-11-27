@@ -264,9 +264,6 @@ type InteractiveConfig struct {
 	// chat. Nil channel = no banner, no startup cost.
 	UpdateInfoChan <-chan UpdateInfo
 
-	// Sandbox is the shared sandbox pointer. Toggled by /jail and /unjail.
-	Sandbox *tools.Sandbox
-
 	// Extensions, if non-nil, lets users invoke extension-registered
 	// slash commands. Commands declared by extensions are looked up
 	// AFTER the built-in catalog so a built-in name always wins.
@@ -1580,20 +1577,6 @@ const modalBackdropDimPercent = 50
 // surrounding whitespace) stripped. A bare "!" with no command is
 // treated as not an escape so it falls through to the normal prompt
 // path rather than running an empty shell.
-
-// ShellEscapeCommand reports whether text is a "!command" shell
-// escape and, if so, returns the command with the leading '!' (and
-// surrounding whitespace) stripped. A bare "!" with no command is
-// treated as not an escape so it falls through to the normal prompt
-// path rather than running an empty shell.
-const ShellEscapeTimeoutSeconds = 600
-
-// startShellEscape runs a "!command" in the same shell the bash tool
-// uses, in the session working directory, honoring the /jail sandbox.
-// It shares the busy/cancel state with the agent: esc cancels it, and
-// it refuses to start while a turn or another shell escape is already
-// in flight. Its terminal-log output is appended to the transcript as
-// user context without automatically starting a model turn.
 
 // autoCompactNoteLine returns a styled chat-area note for the
 // inline auto-compact heads-up. Lives in extNotes so it survives
