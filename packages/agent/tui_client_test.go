@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -457,4 +458,69 @@ func TestTUIClientConfigSessionNamespace(t *testing.T) {
 
 	cfg = tuiClientConfig(&bytes.Buffer{}, &session.CreateSpec{Zutfile: &session.ZutfileSpec{Name: "helper"}})
 	require.Equal(t, agentSessionsRoot(config.ZutHome(), Args{AgentName: "helper"}), cfg.SessionsRoot)
+}
+
+func TestTUIClientConfigWiresStartupInputAndModelRefresh(t *testing.T) {
+	t.Setenv("ZUT_HOME", t.TempDir())
+	t.Setenv("ZUT_THEME", "dark")
+	cfg := tuiClientConfig(&bytes.Buffer{}, &session.CreateSpec{Args: []string{"fix", "the", "parser"}})
+	t.Cleanup(cfg.AuthManager.Close)
+	require.Equal(t, "fix the parser", cfg.InitialInput, "a created session pre-fills the launch prompt")
+	require.NotNil(t, cfg.LlamaCPPConfig)
+	require.NotNil(t, cfg.RefreshLlamaCPPModels)
+	require.NotNil(t, cfg.RefreshCustomProviderModels)
+	require.NotNil(t, cfg.CustomDiscoveryConfigured)
+
+	cfg = tuiClientConfig(&bytes.Buffer{}, nil)
+	t.Cleanup(cfg.AuthManager.Close)
+	require.Empty(t, cfg.InitialInput, "zut attach never pre-fills input")
+	require.NotNil(t, cfg.LlamaCPPConfig, "attach still refreshes the /model catalog")
+	require.NotNil(t, cfg.RefreshLlamaCPPModels)
+	require.NotNil(t, cfg.RefreshCustomProviderModels)
+	require.NotNil(t, cfg.CustomDiscoveryConfigured)
+}
+
+// An unknown version (zut attach) or a development build starts no update or
+// changelog work and writes no config.
+func TestTUIStartupChecksSkipUnknownAndDevVersions(t *testing.T) {
+	t.Setenv("ZUT_HOME", t.TempDir())
+	for _, version := range []string{"", "0.0.0-dev"} {
+		updates, changelog, dismiss := tuiStartupChecks(version)
+		require.Nil(t, updates, version)
+		require.Nil(t, changelog, version)
+		require.Nil(t, dismiss, version)
+	}
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	require.Empty(t, cfg.LastChangelogShown)
+}
+
+// A release build checks for updates, seeds the changelog marker on the
+// first launch without showing notes, and records dismissal.
+func TestTUIStartupChecksReleaseVersion(t *testing.T) {
+	t.Setenv("ZUT_HOME", t.TempDir())
+	transport := &countingRoundTripper{}
+	previous := http.DefaultTransport
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+
+	updates, changelog, dismiss := tuiStartupChecks("1.2.3")
+	require.NotNil(t, updates)
+	require.NotNil(t, changelog)
+	require.NotNil(t, dismiss)
+	info, ok := <-updates
+	require.True(t, ok, "the update check reports once")
+	require.False(t, info.Available, "an offline check offers nothing")
+	_, ok = <-changelog
+	require.False(t, ok, "first launch shows no release notes")
+	require.NotZero(t, transport.calls, "the update check ran")
+	cfg, err := config.Load()
+	require.NoError(t, err)
+	require.Equal(t, "1.2.3", cfg.LastChangelogShown, "first launch seeds the marker")
+
+	require.NoError(t, config.Update(func(c *config.Config) error { c.LastChangelogShown = "1.0.0"; return nil }))
+	dismiss()
+	cfg, err = config.Load()
+	require.NoError(t, err)
+	require.Equal(t, "1.2.3", cfg.LastChangelogShown, "dismiss records this version")
 }

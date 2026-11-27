@@ -60,7 +60,8 @@ func TestFinderSlashOpens(t *testing.T) {
 }
 
 func TestFinderOpenRejectedWithoutSessionsOrSources(t *testing.T) {
-	i := NewInteractive(InteractiveConfig{SessionsDisabled: true})
+	i := NewInteractive(InteractiveConfig{})
+	i.portInfo.SessionsDisabled = true
 	i.runSlash(context.Background(), "/find")
 	require.False(t, i.finder.Active())
 	require.Equal(t, "sessions are disabled by --no-session", i.statusErr)

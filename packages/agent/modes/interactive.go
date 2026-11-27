@@ -62,14 +62,13 @@ type InteractiveConfig struct {
 	// Client manages session lifecycle (clear/close/list/create/attach).
 	Client SessionClient
 
-	Dictation  DictationConfig
-	Terminal   tui.Terminal
-	Theme      tui.Theme
-	Model      string
-	Provider   string
-	AuthMethod string // "apikey" | "oauth" — distinguishes API charges from subscription estimates
-	Reasoning  string
-	CWD        string
+	Dictation DictationConfig
+	Terminal  tui.Terminal
+	Theme     tui.Theme
+	Model     string
+	Provider  string
+	Reasoning string
+	CWD       string
 
 	// Startup resource fields are loaded inputs available to list before the
 	// transcript. They are never sent to the provider or persisted by the view.
@@ -247,9 +246,6 @@ type InteractiveConfig struct {
 	// from ZutHome for Zutfile agents, whose sessions are isolated by agent
 	// name. Empty falls back to ZutHome for embedders and tests.
 	SessionsRoot string
-	// SessionsDisabled is true for --no-session invocations. The Finder must
-	// fail closed instead of offering stale or non-persisted state.
-	SessionsDisabled bool
 
 	// Version is the binary's current version (from main.version).
 	// Used only for display; the update check itself is done outside
@@ -284,12 +280,6 @@ type InteractiveConfig struct {
 	// MarkChangelogShown call so the same version doesn't show
 	// again on the next launch.
 	OnChangelogDismiss func()
-
-	// NoYolo is true when --no-yolo was passed. Interactive opens
-	// a confirmation dialog before every tool call and blocks the
-	// tool until the user picks yes / always-this-tool /
-	// always-all / no. When false (default), tools run freely.
-	NoYolo bool
 }
 
 // ChangelogPayload mirrors agent.ChangelogInfo without the import

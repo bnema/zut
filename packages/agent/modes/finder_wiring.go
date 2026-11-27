@@ -30,7 +30,10 @@ func (i *Interactive) openFinderShortcut(ctx context.Context) {
 
 // openFinder opens the finder on its first tab and starts the initial search.
 func (i *Interactive) openFinder(ctx context.Context) {
-	if i.cfg.SessionsDisabled {
+	i.mu.Lock()
+	disabled := i.portInfo.SessionsDisabled
+	i.mu.Unlock()
+	if disabled {
 		i.setFinderStatusErr("sessions are disabled by --no-session")
 		return
 	}
