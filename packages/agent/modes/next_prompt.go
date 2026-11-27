@@ -34,7 +34,7 @@ func (i *Interactive) invalidateNextPromptLocked() {
 	}
 }
 
-// dismissNextPromptLocked invalidates the request and hides the ghost. The
+// dismissNextPromptLocked invalidates the request and clears the stored ghost. The
 // caller holds i.mu on the Run loop.
 func (i *Interactive) dismissNextPromptLocked() {
 	i.invalidateNextPromptLocked()
@@ -43,7 +43,7 @@ func (i *Interactive) dismissNextPromptLocked() {
 	}
 }
 
-// clearNextPromptSuggestion invalidates any request and removes the shown
+// clearNextPromptSuggestion invalidates any request and removes the stored
 // ghost text. Run loop only; the caller must not hold i.mu.
 func (i *Interactive) clearNextPromptSuggestion() {
 	i.mu.Lock()
@@ -60,8 +60,9 @@ func nextPromptTurnEndedCleanly(end *core.EvTurnEnd) bool {
 	return end.Stop != provider.StopAborted && end.Stop != provider.StopLength
 }
 
-// nextPromptEligibleLocked reports whether a suggestion may be requested or
-// shown now. The caller holds i.mu on the Run loop.
+// nextPromptEligibleLocked reports whether the UI can receive a suggestion,
+// independently of whether the input buffer is empty. The caller holds i.mu
+// on the Run loop.
 func (i *Interactive) nextPromptEligibleLocked() bool {
 	return nextPromptSuggestionsEnabled(i.cfg.NextPromptSuggestionsEnabled) &&
 		i.port != nil &&
@@ -73,8 +74,7 @@ func (i *Interactive) nextPromptEligibleLocked() bool {
 		len(i.portQueue) == 0 &&
 		len(i.portPending) == 0 &&
 		!i.confirmDialog.Active() &&
-		!i.confirmChildActiveLocked() &&
-		i.ed.IsEmpty()
+		!i.confirmChildActiveLocked()
 }
 
 // maybeRequestNextPromptLocked starts a prediction after a clean turn end
@@ -82,7 +82,7 @@ func (i *Interactive) nextPromptEligibleLocked() bool {
 // Run loop. Errors are ignored: suggestions are best effort.
 func (i *Interactive) maybeRequestNextPromptLocked(end *core.EvTurnEnd) {
 	i.invalidateNextPromptLocked()
-	if !nextPromptTurnEndedCleanly(end) || !i.nextPromptEligibleLocked() {
+	if !nextPromptTurnEndedCleanly(end) || !i.nextPromptEligibleLocked() || !i.ed.IsEmpty() {
 		return
 	}
 	parent := i.runCtx
@@ -111,8 +111,9 @@ func (i *Interactive) maybeRequestNextPromptLocked(end *core.EvTurnEnd) {
 	}()
 }
 
-// applyNextPrompt shows text when it still belongs to the current request
-// and the UI is still eligible. Run loop only.
+// applyNextPrompt stores text when it still belongs to the current request
+// and the UI is still eligible. The editor hides it while input is non-empty.
+// Run loop only.
 func (i *Interactive) applyNextPrompt(version uint64, text string) {
 	i.mu.Lock()
 	if version != i.nextPromptVersion {
@@ -128,32 +129,6 @@ func (i *Interactive) applyNextPrompt(version uint64, text string) {
 	if ok {
 		i.invalidate()
 	}
-}
-
-// isNextPromptViewKey reports pure view keys (scrolling, tool expansion)
-// that keep both a shown ghost and an in-flight request.
-func isNextPromptViewKey(k tui.Key) bool {
-	switch k.Kind {
-	case tui.KeyPageUp, tui.KeyPageDown, tui.KeyMouseWheelUp, tui.KeyMouseWheelDown, tui.KeyCtrlO:
-		return true
-	}
-	return false
-}
-
-// noteNextPromptKey runs for every key before routing. Any key other than a
-// view key invalidates an in-flight request; keys other than a bare Tab or
-// Escape also dismiss the shown ghost, which those two handle in
-// handleNextPromptKey.
-func (i *Interactive) noteNextPromptKey(k tui.Key) {
-	if isNextPromptViewKey(k) {
-		return
-	}
-	i.mu.Lock()
-	i.invalidateNextPromptLocked()
-	if i.ed != nil && !isNextPromptAcceptKey(k) && !isUnmodifiedEscape(k) {
-		i.ed.SetGhost("")
-	}
-	i.mu.Unlock()
 }
 
 func isNextPromptAcceptKey(k tui.Key) bool {
@@ -172,13 +147,10 @@ func (i *Interactive) handleNextPromptKey(k tui.Key) bool {
 	case isNextPromptAcceptKey(k):
 		i.ed.AcceptGhost()
 	case isUnmodifiedEscape(k):
-		i.ed.SetGhost("")
 		i.mu.Lock()
+		i.dismissNextPromptLocked()
 		i.doubleEscape.Reset()
 		i.mu.Unlock()
-	case k.Kind == tui.KeyMouseWheelUp || k.Kind == tui.KeyMouseWheelDown:
-		// The editor ignores the wheel but would drop the ghost.
-		return true
 	default:
 		return false
 	}

@@ -110,7 +110,6 @@ func (i *Interactive) handleKey(ctx context.Context, k tui.Key) (done bool) {
 	if k, ok = i.prepareInputKey(k); !ok {
 		return false
 	}
-	i.noteNextPromptKey(k)
 	if i.handleDictationKey(ctx, k) {
 		return false
 	}
@@ -892,6 +891,7 @@ func (i *Interactive) handleSlashSuggestKey(ctx context.Context, k tui.Key) (han
 			// clear the editor so the command doesn't linger after the
 			// dialog opens/closes.
 			if name := i.suggest.Selection(i.ed.Value()); name != "" {
+				i.clearNextPromptSuggestion()
 				i.ed.Clear()
 				i.suggest.Reset()
 				return true, i.runSlash(ctx, name)
@@ -972,6 +972,7 @@ func (i *Interactive) handleSubmit(ctx context.Context) (done bool) {
 		return false
 	}
 	clearSubmittedInput := func() {
+		i.clearNextPromptSuggestion()
 		i.clipboardImages = nil
 		i.ed.Clear()
 		i.inputHistoryIndex = -1

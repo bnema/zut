@@ -109,36 +109,42 @@ func TestAcceptGhost(t *testing.T) {
 	if !e.AcceptGhost() {
 		t.Fatal("accept failed")
 	}
-	if e.Value() != "do it" || e.CursorC != 5 || e.Ghost() != "" || e.ghost != "" {
+	if e.Value() != "do it" || e.CursorC != 5 || e.Ghost() != "" {
 		t.Fatalf("value=%q cursor=%d ghost=%q", e.Value(), e.CursorC, e.ghost)
 	}
-	e.SetGhost("other")
 	if e.AcceptGhost() {
 		t.Fatal("accept with non-empty buffer")
 	}
+	for range "do it" {
+		e.HandleKey(Key{Kind: KeyBackspace})
+	}
+	if e.Ghost() != "do it" {
+		t.Fatal("erasing accepted text should reveal the suggestion")
+	}
 }
 
-func TestGhostClearedByKeysAndEdits(t *testing.T) {
-	e := NewEditor("> ")
-	e.SetGhost("s")
-	e.HandleKey(Key{Kind: KeyRune, Rune: 'a'})
-	if e.ghost != "" || e.Value() != "a" {
-		t.Fatalf("ghost=%q value=%q", e.ghost, e.Value())
-	}
-	e.Clear()
-	e.SetGhost("s")
-	// Enter reports submit; callers ignore it for an empty value.
-	e.HandleKey(Key{Kind: KeyEnter})
-	if e.ghost != "" || e.SubmitValue() != "" {
-		t.Fatalf("ghost=%q submit=%q", e.ghost, e.SubmitValue())
-	}
-	for _, f := range []func(){func() { e.Insert("x") }, func() { e.SetValue("y") }, e.Clear} {
-		e.SetValue("")
-		e.SetGhost("s")
-		f()
-		if e.ghost != "" {
-			t.Fatal("edit did not clear ghost")
-		}
+func TestGhostPreservedByKeysAndEdits(t *testing.T) {
+	for name, edit := range map[string]func(*Editor){
+		"key":       func(e *Editor) { e.HandleKey(Key{Kind: KeyRune, Rune: 'a'}) },
+		"insert":    func(e *Editor) { e.Insert("x") },
+		"set value": func(e *Editor) { e.SetValue("y") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := NewEditor("> ")
+			e.SetGhost("s")
+			edit(e)
+			if e.Ghost() != "" || e.IsEmpty() {
+				t.Fatalf("ghost=%q value=%q", e.Ghost(), e.Value())
+			}
+			e.Clear()
+			if e.Ghost() != "s" {
+				t.Fatal("clearing the buffer should reveal the suggestion")
+			}
+			e.HandleKey(Key{Kind: KeyEnter})
+			if e.Ghost() != "s" || e.SubmitValue() != "" {
+				t.Fatalf("ghost=%q submit=%q", e.Ghost(), e.SubmitValue())
+			}
+		})
 	}
 }
 

@@ -1186,6 +1186,7 @@ func (i *Interactive) applySessionSelection(path string) {
 		i.invalidate()
 		return
 	}
+	i.dismissNextPromptLocked()
 	i.sessionLoading = true
 	i.statusOK = "resuming session: " + path
 	i.statusErr = ""

@@ -168,19 +168,28 @@ func waitClosed(t *testing.T, ch chan struct{}, what string) {
 	}
 }
 
-func TestNextPromptStaleAfterKeypress(t *testing.T) {
+func TestNextPromptResultSurvivesKeypress(t *testing.T) {
 	i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
-	cancelled := blockingPrediction(port)
+	release := make(chan struct{})
+	port.EXPECT().PredictNextPrompt(mock.Anything).RunAndReturn(func(ctx context.Context) (string, error) {
+		select {
+		case <-release:
+			return "late", ctx.Err()
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}).Once()
 	var seq uint64 = 1
 	runNextPromptTurn(ctx, i, &seq, nil, core.EvTurnEnd{Stop: provider.StopEnd})
-	i.mu.Lock()
-	version := i.nextPromptVersion
-	i.mu.Unlock()
+	version := startedNextPrompt(t, i)
 	i.handleKey(ctx, tui.Key{Kind: tui.KeyRune, Rune: 'x'})
-	waitClosed(t, cancelled, "request cancellation")
-	i.ed.Clear()
-	i.applyNextPrompt(version, "late")
-	require.Empty(t, i.ed.Ghost(), "a result from before the keypress must be dropped")
+	require.Equal(t, version, startedNextPrompt(t, i))
+	close(release)
+	drainLoopCall(t, i)
+	require.Equal(t, "x", i.ed.Value())
+	require.Empty(t, i.ed.Ghost())
+	i.handleKey(ctx, tui.Key{Kind: tui.KeyBackspace})
+	require.Equal(t, "late", i.ed.Ghost())
 }
 
 func TestNextPromptStaleAfterSubmit(t *testing.T) {
@@ -193,7 +202,11 @@ func TestNextPromptStaleAfterSubmit(t *testing.T) {
 	i.mu.Lock()
 	version := i.nextPromptVersion
 	i.mu.Unlock()
-	i.portSubmit(ctx, "hello", nil)
+	i.ed.SetGhost("shown")
+	i.ed.SetValue("hello")
+	i.handleKey(ctx, tui.Key{Kind: tui.KeyEnter})
+	require.True(t, i.ed.IsEmpty())
+	require.Empty(t, i.ed.Ghost(), "submission clears the ghost before any busy event")
 	waitClosed(t, cancelled, "request cancellation")
 	waitClosed(t, submitted, "submit")
 	i.applyNextPrompt(version, "late")
@@ -223,13 +236,17 @@ func TestNextPromptTabAcceptsWithoutSubmitting(t *testing.T) {
 	profKey(i, tui.Key{Kind: tui.KeyTab})
 	require.Equal(t, "run the tests", i.ed.Value())
 	require.Empty(t, i.ed.Ghost())
+	for range "run the tests" {
+		profKey(i, tui.Key{Kind: tui.KeyBackspace})
+	}
+	require.Equal(t, "run the tests", i.ed.Ghost())
 }
 
 func TestNextPromptTabWithoutShownGhostCyclesProfile(t *testing.T) {
 	i, port := newPortProfileInteractive(t, profileInfo(1, map[int]session.QuickModelShortcut{1: profSol, 2: profGPT5}))
 	called := profExpectApply(port, 2, nil)
 	i.ed.SetGhost("run the tests")
-	// Typing drops the ghost.
+	// Typed text hides the ghost.
 	i.ed.Insert("hello")
 	require.Empty(t, i.ed.Ghost())
 	profKey(i, tui.Key{Kind: tui.KeyTab})
@@ -249,12 +266,25 @@ func TestNextPromptEscDismissesWithoutArmingTree(t *testing.T) {
 	require.False(t, i.doubleEscape.armed, "the dismissing Escape must not arm the session-tree gesture")
 }
 
+func TestNextPromptEscapeDismissDropsLateResult(t *testing.T) {
+	i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
+	cancelled := blockingPrediction(port)
+	var seq uint64 = 1
+	runNextPromptTurn(ctx, i, &seq, nil, core.EvTurnEnd{Stop: provider.StopEnd})
+	version := startedNextPrompt(t, i)
+	i.ed.SetGhost("shown")
+	i.handleKey(ctx, tui.Key{Kind: tui.KeyEsc})
+	waitClosed(t, cancelled, "request cancellation")
+	i.applyNextPrompt(version, "late")
+	require.Empty(t, i.ed.Ghost())
+}
+
 func TestNextPromptEnterDoesNotSubmitGhost(t *testing.T) {
 	// No Submit expectation: Enter on the empty input must not send.
 	i, _ := newPortProfileInteractive(t, profileInfo(1, nil))
 	i.ed.SetGhost("run the tests")
 	profKey(i, tui.Key{Kind: tui.KeyEnter})
-	require.Empty(t, i.ed.Ghost())
+	require.Equal(t, "run the tests", i.ed.Ghost())
 	require.True(t, i.ed.IsEmpty())
 }
 
@@ -285,20 +315,27 @@ func TestNextPromptViewKeysKeepGhostAndRequest(t *testing.T) {
 }
 
 func TestNextPromptNewTurnDismissesGhost(t *testing.T) {
-	i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
-	cancelled := blockingPrediction(port)
-	var seq uint64 = 1
-	runNextPromptTurn(ctx, i, &seq, nil, core.EvTurnEnd{Stop: provider.StopEnd})
-	version := startedNextPrompt(t, i)
-	i.ed.SetGhost("shown")
-	seq++
-	i.handleSessionEvent(ctx, session.Event{Seq: seq, Kind: session.EvInfo, Data: session.InfoEvent{Info: session.Info{ID: "np", Run: session.RunStateRunning}}})
-	waitClosed(t, cancelled, "request cancellation")
-	require.Empty(t, i.ed.Ghost())
-	require.False(t, nextPromptInFlight(i))
-	i.mu.Lock()
-	require.NotEqual(t, version, i.nextPromptVersion)
-	i.mu.Unlock()
+	for name, event := range map[string]session.Event{
+		"turn start": {Kind: session.EvAgent, Agent: core.EvTurnStart{}},
+		"busy info":  {Kind: session.EvInfo, Data: session.InfoEvent{Info: session.Info{ID: "np", Run: session.RunStateRunning}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
+			cancelled := blockingPrediction(port)
+			var seq uint64 = 1
+			runNextPromptTurn(ctx, i, &seq, nil, core.EvTurnEnd{Stop: provider.StopEnd})
+			version := startedNextPrompt(t, i)
+			i.ed.SetGhost("shown")
+			i.ed.SetValue("draft")
+			event.Seq = seq + 1
+			i.handleSessionEvent(ctx, event)
+			waitClosed(t, cancelled, "request cancellation")
+			i.ed.Clear()
+			i.applyNextPrompt(version, "late")
+			require.Empty(t, i.ed.Ghost())
+			require.False(t, nextPromptInFlight(i))
+		})
+	}
 }
 
 func TestNextPromptSettingOffDropsLateResult(t *testing.T) {
@@ -307,7 +344,10 @@ func TestNextPromptSettingOffDropsLateResult(t *testing.T) {
 	var seq uint64 = 1
 	runNextPromptTurn(ctx, i, &seq, nil, core.EvTurnEnd{Stop: provider.StopEnd})
 	version := startedNextPrompt(t, i)
+	i.ed.SetGhost("shown")
+	i.ed.SetValue("draft")
 	i.applySettingToggle("next_prompt_suggestions_enabled", false)
+	i.ed.Clear()
 	waitClosed(t, cancelled, "request cancellation")
 	i.applyNextPrompt(version, "late")
 	require.Empty(t, i.ed.Ghost())
@@ -346,4 +386,85 @@ func TestNextPromptGhostRendersMuted(t *testing.T) {
 	i.publishEditorView()
 	i.redraw()
 	require.Contains(t, out.String(), tui.Dark.FGColor(tui.Dark.Muted, "run the tests"))
+}
+
+func TestNextPromptRestoredAfterErasingDraft(t *testing.T) {
+	i, _, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
+	i.ed.SetGhost("shown")
+	i.handleKey(ctx, tui.Key{Kind: tui.KeyRune, Rune: 'x'})
+	require.Empty(t, i.ed.Ghost())
+	i.handleKey(ctx, tui.Key{Kind: tui.KeyBackspace})
+	require.Equal(t, "shown", i.ed.Ghost())
+}
+
+func TestNextPromptEscapeClearsDraftThenDismissesBeforeTreeGesture(t *testing.T) {
+	i, _, _, _ := newTreePortInteractive(t, t.TempDir(), "/workspace/next-prompt-esc-draft", []provider.Message{{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "message"}}}})
+	i.ed.SetGhost("shown")
+	ctx := context.Background()
+	esc := tui.Key{Kind: tui.KeyEsc}
+	i.handleKey(ctx, tui.Key{Kind: tui.KeyRune, Rune: 'x'})
+	i.handleKey(ctx, esc)
+	require.True(t, i.ed.IsEmpty())
+	require.Equal(t, "shown", i.ed.Ghost())
+	require.False(t, i.doubleEscape.armed)
+	i.handleKey(ctx, esc)
+	require.Empty(t, i.ed.Ghost())
+	require.False(t, i.doubleEscape.armed, "dismissing Escape must not count toward the tree gesture")
+	require.False(t, i.sessionTreeDialog.Active())
+	i.handleKey(ctx, esc)
+	require.True(t, i.doubleEscape.armed, "the next bare Escape starts a fresh gesture")
+}
+
+func TestNextPromptDismissedBySlashSubmit(t *testing.T) {
+	for _, text := range []string{"/he", "/unknown-next-prompt-command"} {
+		t.Run(text, func(t *testing.T) {
+			i, _, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
+			i.ed.SetGhost("shown")
+			i.ed.SetValue(text)
+			i.handleKey(ctx, tui.Key{Kind: tui.KeyEnter})
+			require.True(t, i.ed.IsEmpty())
+			require.Empty(t, i.ed.Ghost())
+		})
+	}
+}
+
+func TestNextPromptDismissedByShellSubmit(t *testing.T) {
+	i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
+	cancelled := blockingPrediction(port)
+	port.EXPECT().AppendShellContext(mock.Anything, mock.Anything).Return(nil).Once()
+	done := make(chan struct{})
+	var seq uint64 = 1
+	runNextPromptTurn(ctx, i, &seq, nil, core.EvTurnEnd{Stop: provider.StopEnd})
+	version := startedNextPrompt(t, i)
+	i.mu.Lock()
+	i.pendingIdleWork = append(i.pendingIdleWork, func() { close(done) })
+	i.mu.Unlock()
+	i.ed.SetGhost("shown")
+	i.ed.SetValue("!echo hello")
+	i.handleKey(ctx, tui.Key{Kind: tui.KeyEnter})
+	require.True(t, i.ed.IsEmpty())
+	require.Empty(t, i.ed.Ghost())
+	waitClosed(t, cancelled, "request cancellation")
+	waitClosed(t, done, "shell completion")
+	i.applyNextPrompt(version, "late")
+	require.Empty(t, i.ed.Ghost())
+}
+
+func TestNextPromptDismissedBySessionSwitch(t *testing.T) {
+	i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
+	cancelled := blockingPrediction(port)
+	var seq uint64 = 1
+	runNextPromptTurn(ctx, i, &seq, nil, core.EvTurnEnd{Stop: provider.StopEnd})
+	version := startedNextPrompt(t, i)
+	i.ed.SetGhost("shown")
+	i.ed.SetValue("draft")
+	i.applySessionResult(ctx, sessionResult{
+		kind: sessionResultSwitch, gen: i.sessionGen, port: port, id: "other",
+		snap: session.Snapshot{Info: session.Info{ID: "other", Run: session.RunStateIdle}},
+	})
+	waitClosed(t, cancelled, "request cancellation")
+	require.Equal(t, "draft", i.ed.Value())
+	i.ed.Clear()
+	i.applyNextPrompt(version, "late")
+	require.Empty(t, i.ed.Ghost())
 }

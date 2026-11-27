@@ -104,7 +104,7 @@ func (e *Editor) SubmitValue() string {
 
 // SetValue replaces the buffer and places the cursor at the end.
 // Also drops any stored pastes because the placeholders they back
-// are now gone from the visible text.
+// are now gone from the visible text. The stored ghost is unchanged.
 func (e *Editor) SetValue(s string) {
 	s = normalizeEditorText(s)
 	e.Lines = strings.Split(s, "\n")
@@ -119,7 +119,6 @@ func (e *Editor) SetValue(s string) {
 	e.fileSeq = 0
 	e.dirs = nil
 	e.dirSeq = 0
-	e.ghost = ""
 }
 
 // SetGhost stores a suggestion shown while the buffer is empty. ANSI
@@ -184,7 +183,7 @@ func (e *Editor) Ghost() string {
 }
 
 // AcceptGhost inserts the suggestion as typed text when the buffer is
-// empty and clears it. It reports whether a suggestion was inserted.
+// empty, retaining the stored suggestion. It reports whether text was inserted.
 func (e *Editor) AcceptGhost() bool {
 	g := e.Ghost()
 	if g == "" {
@@ -218,7 +217,7 @@ func cloneIntStringMap(m map[int]string) map[int]string {
 	return c
 }
 
-// Clear resets the buffer.
+// Clear resets the buffer without dismissing the stored ghost.
 func (e *Editor) Clear() { e.SetValue("") }
 
 // IsEmpty reports whether the buffer has no visible content.
@@ -230,9 +229,6 @@ func (e *Editor) IsEmpty() bool {
 // the user pressed enter and there is content to send; the caller
 // should read SubmitValue() and then Clear().
 func (e *Editor) HandleKey(k Key) (submit bool) {
-	// Any key reaching the editor dismisses the ghost; Enter on an
-	// empty buffer must never submit it.
-	e.ghost = ""
 	switch k.Kind {
 	case KeyRune:
 		if k.Alt && (k.Rune == '\r' || k.Rune == '\n') {
@@ -537,7 +533,6 @@ func singleQuote(s string) string {
 func (e *Editor) Insert(s string) { e.insert(s) }
 
 func (e *Editor) insert(s string) {
-	e.ghost = ""
 	s = normalizeEditorText(s)
 	line := e.Lines[e.CursorR]
 	pre := substringBefore(line, e.CursorC)

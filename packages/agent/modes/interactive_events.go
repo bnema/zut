@@ -857,6 +857,7 @@ func (i *Interactive) handleSessionEvent(ctx context.Context, ev session.Event) 
 		i.applyPortAgentTranscriptLocked(ev.Agent)
 		switch e := ev.Agent.(type) {
 		case core.EvTurnStart:
+			i.dismissNextPromptLocked()
 			i.portTurnEnd = nil
 		case core.EvTurnEnd:
 			i.portTurnEnd = &e

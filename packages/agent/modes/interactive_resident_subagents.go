@@ -705,6 +705,7 @@ func (i *Interactive) applySessionTreeTarget(target sessionTreeTarget, turnNo in
 	i.toolOrder = nil
 	i.stream.Reset()
 	i.extNotes = nil
+	i.dismissNextPromptLocked()
 	if selection.restoreDraft {
 		i.ed.SetValue(selection.draftText)
 		i.clipboardImages = selection.images

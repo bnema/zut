@@ -60,6 +60,7 @@ func (i *Interactive) applyStartupPreResult(result startupPreResult) {
 		return
 	}
 	if result.autoSubmit {
+		i.clearNextPromptSuggestion()
 		i.Submit(result.deferred)
 		return
 	}

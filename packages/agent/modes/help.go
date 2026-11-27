@@ -15,7 +15,7 @@ var helpKeyRows = [][2]string{
 	{"shift+enter / alt+enter", "insert a newline"},
 	{"tab", "insert the shown next prompt suggestion; complete the highlighted slash command; next model profile when idle"},
 	{"shift+tab", "previous model profile"},
-	{"esc", "cancel the current turn (while busy) - dismiss a shown next prompt suggestion - clear idle input; two bare Esc presses within 500ms open /session tree"},
+	{"esc", "cancel the current turn (while busy) - dismiss a visible next prompt suggestion - clear idle input and reveal a hidden suggestion; two bare Esc presses within 500ms open /session tree"},
 	{"ctrl+c", "exit (while idle) - cancel the current turn (while busy)"},
 	{"ctrl+w", "delete previous word"},
 	{"alt+backspace", "delete previous word (same as ctrl+w)"},
