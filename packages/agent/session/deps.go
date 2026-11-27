@@ -201,11 +201,9 @@ type Deps struct {
 	// completions use HeadlessCompletionInstruction without a still-running list.
 	HeadlessOrchestrate bool
 	// PreloadSkillPins arms pinned skills for the first genuine user prompt
-	// of this conversation. Ignored while FirstPromptTransform is set.
-	PreloadSkillPins bool
-	// FirstPromptTransform, when set, rewrites the text of the first user
-	// prompt once (headless pinned-skill preload on fresh sessions).
-	FirstPromptTransform                                                                            func(text string) string
+	// of this conversation (fresh sessions). Interactive sessions re-arm on a
+	// successful ChangeCWD.
+	PreloadSkillPins                                                                                bool
 	AutoCompactThreshold                                                                            *int
 	GoalMaxTokenBudget                                                                              *uint64
 	AutoSubagentsEnabled, WebSearchEnabled, LSPEnabled, SubagentLSPEnabled                          *bool

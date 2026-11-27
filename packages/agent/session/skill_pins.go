@@ -12,15 +12,21 @@ type skillPinsState struct {
 	view *SkillPinsInfo
 }
 
-// armSkillPins runs once at construction, before the actor goroutine starts,
-// like initAdvisor and initProfiles: it reads pin preferences and discovers
-// skills through SkillStore. FirstPromptTransform (headless preload) keeps
-// ownership of the first prompt when set, so the two paths never both apply.
+// armSkillPins arms the preload for the current CWD. It runs at construction,
+// before the actor goroutine starts (like initAdvisor and initProfiles), and
+// on the actor after a successful ChangeCWD. It reads pin preferences and
+// discovers skills through SkillStore.
 func (c *Controller) armSkillPins() {
-	if !c.deps.PreloadSkillPins || c.deps.SkillStore == nil || c.deps.FirstPromptTransform != nil {
+	if !c.deps.PreloadSkillPins || c.deps.SkillStore == nil {
 		return
 	}
 	c.pins.armed = true
+	c.refreshSkillPinsView()
+}
+
+// refreshSkillPinsView re-resolves the pending selection without changing
+// whether pins are armed.
+func (c *Controller) refreshSkillPinsView() {
 	c.pins.view = nil
 	pins, err := c.deps.SkillStore.LoadSkillPins(c.deps.CWD)
 	if err != nil {
@@ -56,18 +62,32 @@ func (c *Controller) skillPinsPending(in Input) bool {
 	return c.pins.armed && c.skillPinsEligible(in)
 }
 
+// skillPinsHoldSteer reports whether a busy steer of in must queue so pending
+// pins expand at its turn start. With nothing resolved to preload (no pins,
+// or only unavailable ones) steering is unaffected. Pins added after the last
+// refresh by another session are still applied at the next eligible turn.
+func (c *Controller) skillPinsHoldSteer(in Input) bool {
+	return c.skillPinsPending(in) && c.pins.view != nil && len(c.pins.view.Pending) > 0
+}
+
 // consumeSkillPins disarms the preload and returns text with the currently
 // pinned skills folded in. Pins are re-read because they may have changed
 // since arming. A load failure is reported as a warning note and leaves the
-// text raw, like the headless preload. Actor only.
+// text raw. Load failures and unavailable pins are also logged for headless
+// clients, which render no notes; per the session logging policy the log
+// carries only content-free data (an error category, a count). Actor only.
 func (c *Controller) consumeSkillPins(text string) string {
 	c.pins.armed = false
 	c.pins.view = nil
 	pins, err := c.deps.SkillStore.LoadSkillPins(c.deps.CWD)
 	if err != nil {
+		c.logger().Warn("pinned skills load failed", "error_category", errorCategory(err))
 		c.publish(EvNote, NoteEvent{Note: Note{Level: "warn", Text: "pinned skills not loaded: " + err.Error()}})
 		return text
 	}
-	selected, _ := pins.Resolve(c.deps.SkillStore.SkillSnapshot())
+	selected, warnings := pins.Resolve(c.deps.SkillStore.SkillSnapshot())
+	if len(warnings) > 0 {
+		c.logger().Warn("pinned skills unavailable", "count", len(warnings))
+	}
 	return skills.PreloadPrompt(selected, text)
 }

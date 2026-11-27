@@ -117,7 +117,7 @@ func (c *Controller) Submit(ctx context.Context, in Input) error {
 			steer := in.Mode == SubmitModeSteer || (human && (in.Mode == SubmitModeAuto || in.Mode == ""))
 			// Armed pins expand at turn start; steering would bypass it, so
 			// the first eligible prompt queues instead.
-			if steer && c.turn.busy && c.turn.agent != nil && len(in.Hidden) == 0 && !c.skillPinsPending(in) {
+			if steer && c.turn.busy && c.turn.agent != nil && len(in.Hidden) == 0 && !c.skillPinsHoldSteer(in) {
 				c.turn.next++
 				c.turn.agent.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: in.HostEvent, SubmissionSequence: c.turn.next})
 				c.publishQueue()
@@ -302,10 +302,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 	if !continuing {
 		ag.ResetRepetitionGuard()
 		c.applyScheduledGuard(ag, in.Origin)
-		if transform := c.deps.FirstPromptTransform; transform != nil && !in.HostEvent && in.Origin == InputOriginUser {
-			c.deps.FirstPromptTransform = nil
-			in.Text = transform(in.Text)
-		} else if transform == nil && c.skillPinsPending(in) {
+		if c.skillPinsPending(in) {
 			in.Text = c.consumeSkillPins(in.Text)
 		}
 	}

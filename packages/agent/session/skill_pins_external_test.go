@@ -13,6 +13,7 @@ import (
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/provider/providermocks"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -238,14 +239,128 @@ func TestSkillPinsDisabledNeverArms(t *testing.T) {
 	require.Nil(t, h.c.Info().SkillPins)
 }
 
-// FirstPromptTransform keeps the headless preload; the new path never doubles it.
-func TestSkillPinsDeferToFirstPromptTransform(t *testing.T) {
-	h := newPinHarness(t, session.Deps{
-		PreloadSkillPins:     true,
-		SkillStore:           sessionmocks.NewMockSkillStore(t),
-		FirstPromptTransform: func(text string) string { return "X:" + text },
+func pinSessionStore(t *testing.T, cwd string) *sessionmocks.MockSessionStore {
+	store := sessionmocks.NewMockSessionStore(t)
+	store.EXPECT().CurrentSessionPath().Return("").Maybe()
+	store.EXPECT().InitialPlanSnapshots().Return(nil).Maybe()
+	store.EXPECT().CurrentGoal().Return(nil).Maybe()
+	store.EXPECT().CurrentPlan().Return(nil).Maybe()
+	store.EXPECT().CurrentGoalHistory().Return(nil).Maybe()
+	store.EXPECT().FlushSession().Maybe()
+	store.EXPECT().ChangeCWD(cwd).Return(nil).Once()
+	return store
+}
+
+// /cd prepares the new directory's pins again in interactive sessions only.
+func TestSkillPinsChangeCWDRearms(t *testing.T) {
+	t.Run("interactive", func(t *testing.T) {
+		pins := sessionmocks.NewMockSkillStore(t)
+		pins.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{Project: []string{"go"}}, nil).Twice()
+		pins.EXPECT().LoadSkillPins("/proj/sub").Return(skills.Pins{Global: []string{"go"}}, nil).Twice()
+		pins.EXPECT().SkillSnapshot().Return([]*skills.Skill{pinnedGo}).Times(4)
+		h := newPinHarness(t, session.Deps{PreloadSkillPins: true, SkillStore: pins, SessionStore: pinSessionStore(t, "/proj/sub")})
+		h.run(t, session.Input{Text: "first", Origin: session.InputOriginUser})
+		require.Nil(t, h.c.Info().SkillPins)
+
+		snap, err := h.c.Snapshot(h.ctx)
+		require.NoError(t, err)
+		events, err := h.c.Subscribe(h.ctx, snap.Seq)
+		require.NoError(t, err)
+		require.NoError(t, h.c.ChangeCWD(h.ctx, "sub"))
+		want := &session.SkillPinsInfo{Pending: []session.PinnedSkill{{Name: "go", Global: true}}}
+		require.Equal(t, want, h.c.Info().SkillPins)
+		requireInfoPins(t, h.ctx, events, want)
+
+		require.Equal(t, skills.PreloadPrompt([]*skills.Skill{pinnedGo}, "next"), h.run(t, session.Input{Text: "next", Origin: session.InputOriginUser}))
 	})
+	t.Run("headless", func(t *testing.T) {
+		h := newPinHarness(t, session.Deps{PreloadSkillPins: true, Headless: true, SkillStore: pinStore(t, 2), SessionStore: pinSessionStore(t, "/proj/sub")})
+		h.run(t, session.Input{Text: "first", Origin: session.InputOriginUser})
+		require.NoError(t, h.c.ChangeCWD(h.ctx, "sub"))
+		require.Nil(t, h.c.Info().SkillPins)
+		require.Equal(t, "next", h.run(t, session.Input{Text: "next", Origin: session.InputOriginUser}))
+	})
+}
+
+// requireInfoPins waits for an EvInfo carrying want.
+func requireInfoPins(t *testing.T, ctx context.Context, events <-chan session.Event, want *session.SkillPinsInfo) {
+	t.Helper()
+	for {
+		select {
+		case ev := <-events:
+			if ev.Kind == session.EvInfo && assert.ObjectsAreEqual(want, ev.Data.(session.InfoEvent).Info.SkillPins) {
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal("no EvInfo with the expected pins")
+		}
+	}
+}
+
+// p/g toggles work while a turn runs and refresh the pending view.
+func TestSkillPinsToggleWhileBusyRefreshesInfo(t *testing.T) {
+	pins := sessionmocks.NewMockSkillStore(t)
+	pins.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{Project: []string{"go"}}, nil).Once()
+	pins.EXPECT().ToggleSkillPin("/proj", "go", true).Return(nil).Once()
+	pins.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{Project: []string{"go"}, Global: []string{"go"}}, nil).Twice()
+	pins.EXPECT().SkillSnapshot().Return([]*skills.Skill{pinnedGo}).Times(3)
+	pins.EXPECT().ToggleSkillPin("/proj", "bad", false).Return(errors.New("save failed")).Once()
+	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, SkillStore: pins})
+	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "generated", Origin: session.InputOriginUser, NoSkillPins: true}))
+	running := h.next(t)
+
+	snap, err := h.c.Snapshot(h.ctx)
+	require.NoError(t, err)
+	events, err := h.c.Subscribe(h.ctx, snap.Seq)
+	require.NoError(t, err)
+	require.NoError(t, h.c.ToggleSkillPin(h.ctx, "go", true))
+	want := &session.SkillPinsInfo{Pending: []session.PinnedSkill{{Name: "go", Project: true, Global: true}}}
+	require.Equal(t, want, h.c.Info().SkillPins)
+	requireInfoPins(t, h.ctx, events, want)
+	require.EqualError(t, h.c.ToggleSkillPin(h.ctx, "bad", false), "save failed")
+	require.Equal(t, want, h.c.Info().SkillPins)
+
+	running.finish()
+	h.waitIdle(t)
+	require.Equal(t, skills.PreloadPrompt([]*skills.Skill{pinnedGo}, "hi"), h.run(t, session.Input{Text: "hi", Origin: session.InputOriginUser}))
+	// Disarmed: toggling only edits preferences, with no reload.
+	pins.EXPECT().ToggleSkillPin("/proj", "go", false).Return(nil).Once()
+	require.NoError(t, h.c.ToggleSkillPin(h.ctx, "go", false))
 	require.Nil(t, h.c.Info().SkillPins)
-	require.Equal(t, "X:hi", h.run(t, session.Input{Text: "hi", Origin: session.InputOriginUser}))
-	require.Equal(t, "again", h.run(t, session.Input{Text: "again", Origin: session.InputOriginUser}))
+}
+
+// A deferred action sent back to the agent is a generated prompt.
+func TestSkillPinsDeferredApprovalDoesNotConsume(t *testing.T) {
+	deferred := sessionmocks.NewMockDeferredStore(t)
+	deferred.EXPECT().List().Return([]session.DeferredAction{{ID: "retry", Tool: "bash", Summary: "ls"}}).Once()
+	deferred.EXPECT().Remove("retry").Return(nil).Once()
+	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, SkillStore: pinStore(t, 1), DeferredStore: deferred})
+	require.NoError(t, h.c.ResolveDeferred(h.ctx, "retry", "send_to_agent"))
+	s := h.next(t)
+	s.finish()
+	h.waitIdle(t)
+	require.NotContains(t, s.userText(t), "Pinned skills")
+	require.Contains(t, s.userText(t), "approves it: bash")
+	require.Equal(t, pendingGo, h.c.Info().SkillPins)
+}
+
+// Armed with nothing to preload (no pins configured), busy human input still
+// steers: the hold only applies when pinned skills are pending.
+func TestSkillPinsNothingPendingKeepsSteering(t *testing.T) {
+	pins := sessionmocks.NewMockSkillStore(t)
+	pins.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{}, nil).Once()
+	pins.EXPECT().SkillSnapshot().Return([]*skills.Skill{pinnedGo}).Once()
+	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, SkillStore: pins})
+	require.Nil(t, h.c.Info().SkillPins)
+	// A generated prompt keeps the (empty) preload armed during the turn.
+	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "first", Origin: session.InputOriginUser, NoSkillPins: true}))
+	first := h.next(t)
+	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "draft", Mode: session.SubmitModeAuto, Origin: session.InputOriginUser}))
+	snap, err := h.c.Snapshot(h.ctx)
+	require.NoError(t, err)
+	require.Len(t, snap.Queue, 1)
+	require.Empty(t, snap.Queue[0].ID, "steered into the agent")
+	first.finish()
+	h.next(t).finish()
+	h.waitIdle(t)
 }

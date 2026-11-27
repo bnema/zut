@@ -278,6 +278,10 @@ func (c *Controller) ChangeCWD(ctx context.Context, path string) error {
 			return err
 		}
 		c.deps.CWD = path
+		// Like /clear, a new directory prepares its own pins again.
+		if !c.deps.Headless {
+			c.armSkillPins()
+		}
 		if c.deps.ToolRefresher != nil {
 			return refreshApplied(c.deps.ToolRefresher.RefreshTools())
 		}
@@ -307,14 +311,29 @@ func (c *Controller) persistTitle(title string) error {
 	return nil
 }
 
-// ToggleSkillPin uses the session cwd captured by assembly.
+// ToggleSkillPin uses the session cwd captured by assembly. It only edits
+// preferences, so it is allowed while a turn or compaction runs; armed pins
+// refresh their pending view, which consumption re-reads anyway.
 func (c *Controller) ToggleSkillPin(ctx context.Context, name string, global bool) error {
-	return c.settingsCall(ctx, func() error {
+	var result error
+	err := c.call(ctx, func() {
 		if c.deps.SkillStore == nil {
-			return errors.New("skill store unavailable")
+			result = errors.New("skill store unavailable")
+			return
 		}
-		return c.deps.SkillStore.ToggleSkillPin(c.deps.CWD, name, global)
+		if result = c.deps.SkillStore.ToggleSkillPin(c.deps.CWD, name, global); result != nil {
+			return
+		}
+		if c.pins.armed {
+			c.refreshSkillPinsView()
+			c.updateInfo()
+			c.publish(EvInfo, InfoEvent{Info: c.Info()})
+		}
 	})
+	if err != nil {
+		return err
+	}
+	return result
 }
 
 // ReloadCredentials rebuilds through assembly, which owns credential

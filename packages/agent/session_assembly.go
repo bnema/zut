@@ -95,12 +95,10 @@ func newSessionDepsTimed(ctx context.Context, spec session.CreateSpec, version s
 	deps := a.deps()
 	deps.Headless = spec.Headless
 	deps.HeadlessOrchestrate = spec.Headless && args.Orchestrate
-	if spec.Headless && a.fresh {
-		pinArgs, bundled := a.args, a.extMgr.Skills()
-		deps.FirstPromptTransform = func(prompt string) string {
-			return preloadSkillPins(pinArgs, true, prompt, bundled, os.Stderr)
-		}
-	}
+	// Fresh conversations, headless or interactive, arm pinned skills for
+	// their first genuine user prompt; resumed and forked ones never do.
+	// --no-skill never arms (its SkillStore would load no pins anyway).
+	deps.PreloadSkillPins = a.fresh && !args.NoSkill
 	preOutput := a.preOutput
 	a.preOutput = "" // handed off; the assembly keeps no copy
 	return deps, a.cleanup, preOutput, nil
