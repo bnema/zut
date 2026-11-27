@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"unicode/utf8"
 
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
@@ -50,15 +52,19 @@ func (c *Controller) RunShell(ctx context.Context, command string) (ShellResult,
 	if rejected != nil {
 		return ShellResult{}, rejected
 	}
-	remaining := MaxShellContextBytes
+	stream := &shellStream{remaining: MaxShellContextBytes}
 	res, runErr := c.deps.ShellRunner.RunShell(runCtx, command, func(chunk string) {
-		if remaining == 0 || len(chunk) == 0 {
+		if !stream.add(chunk) {
 			return
 		}
-		chunk = chunk[:min(len(chunk), remaining)]
-		remaining -= len(chunk)
-		_ = c.post(runCtx, func() { c.publish(EvShellOutput, ShellOutputEvent{Chunk: chunk}) })
+		// At most one flush is outstanding. It posts asynchronously so the
+		// command keeps producing while it waits for the actor; everything
+		// buffered by then goes out as one event. A post that fails (run
+		// over) leaves the text for the final flush below, and a late one
+		// finds the buffer empty and publishes nothing.
+		go func() { _ = c.post(runCtx, func() { c.publishShellOutput(stream.drain()) }) }()
 	})
+	stream.finish()
 	close(done) // Close waits only for execution, not for the actor finalizer.
 	var output strings.Builder
 	if runErr != nil {
@@ -80,6 +86,8 @@ func (c *Controller) RunShell(ctx context.Context, command string) (ShellResult,
 		out.Output = marker + strings.ToValidUTF8(out.Output[len(out.Output)-MaxShellContextBytes+len(marker):], "")
 	}
 	err := c.call(context.WithoutCancel(ctx), func() {
+		// Live output always precedes the appended context message.
+		c.publishShellOutput(stream.drain())
 		c.shellCancel, c.shellDone = nil, nil
 		ag.AppendUserContext(out.Output, map[string]string{ShellEscapeMetaKey: "true"})
 		msgs := ag.Messages()
@@ -91,4 +99,92 @@ func (c *Controller) RunShell(ctx context.Context, command string) (ShellResult,
 		c.drainQueued()
 	})
 	return out, err
+}
+
+func (c *Controller) publishShellOutput(text string) {
+	if text != "" {
+		c.publish(EvShellOutput, ShellOutputEvent{Chunk: text})
+	}
+}
+
+// shellStream buffers live shell output between actor flushes. Chunks are
+// cut on rune boundaries: an incomplete trailing rune is held back for the
+// next chunk, and the MaxShellContextBytes budget never splits a rune.
+type shellStream struct {
+	mu        sync.Mutex
+	pending   strings.Builder
+	carry     string // incomplete trailing rune of the previous chunk
+	remaining int    // live output budget left, in bytes
+	posted    bool   // a flush is queued and has not drained yet
+}
+
+// add buffers chunk and reports whether the caller must queue a flush.
+func (s *shellStream) add(chunk string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.remaining == 0 || chunk == "" {
+		return false
+	}
+	text := s.carry + chunk
+	s.carry = ""
+	if cut := incompleteRuneStart(text); cut < len(text) {
+		text, s.carry = text[:cut], text[cut:]
+	}
+	s.appendLocked(text)
+	if s.pending.Len() == 0 || s.posted {
+		return false
+	}
+	s.posted = true
+	return true
+}
+
+// finish flushes a held-back partial rune once the command has ended. It
+// can never complete, so it goes out as U+FFFD rather than invalid UTF-8.
+func (s *shellStream) finish() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.carry != "" && s.remaining > 0 {
+		s.appendLocked(strings.ToValidUTF8(s.carry, string(utf8.RuneError)))
+	}
+	s.carry = ""
+}
+
+// appendLocked appends text within the budget, cutting at a rune boundary.
+func (s *shellStream) appendLocked(text string) {
+	if len(text) > s.remaining {
+		n := s.remaining
+		for n > 0 && !utf8.RuneStart(text[n]) {
+			n--
+		}
+		text = text[:n]
+		s.remaining = 0
+	} else {
+		s.remaining -= len(text)
+	}
+	s.pending.WriteString(text)
+}
+
+// drain returns and clears the buffered text, allowing the next flush.
+func (s *shellStream) drain() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	text := s.pending.String()
+	s.pending.Reset()
+	s.posted = false
+	return text
+}
+
+// incompleteRuneStart returns the start of a trailing incomplete UTF-8
+// sequence in text, or len(text) when text ends on a complete rune (or on
+// bytes that can never become valid, which pass through unchanged).
+func incompleteRuneStart(text string) int {
+	for i := len(text) - 1; i >= 0 && i >= len(text)-utf8.UTFMax+1; i-- {
+		if utf8.RuneStart(text[i]) {
+			if !utf8.FullRuneInString(text[i:]) {
+				return i
+			}
+			break
+		}
+	}
+	return len(text)
 }

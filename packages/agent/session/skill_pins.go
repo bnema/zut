@@ -54,34 +54,33 @@ func (c *Controller) refreshSkillPinsView() {
 
 // SkillList lists the user-visible skills (built-ins excluded) with the pin
 // preferences for the session cwd. It is read-only, so it runs while a turn
-// or compaction is active. A pin load failure is reported as a warning so the
-// skills are still listed.
+// or compaction is active. Only the cwd and store are read on the actor;
+// skill discovery and the pin file read run off it so a slow filesystem
+// never stalls the session. A pin load failure is reported as a warning so
+// the skills are still listed.
 func (c *Controller) SkillList(ctx context.Context) (SkillList, error) {
-	var out SkillList
-	var result error
-	err := c.call(ctx, func() {
-		if c.deps.SkillStore == nil {
-			result = errors.New("skill store unavailable")
-			return
-		}
-		out.Skills = []SkillEntry{}
-		for _, s := range skills.VisibleSkills(c.deps.SkillStore.SkillSnapshot()) {
-			out.Skills = append(out.Skills, SkillEntry{
-				Name: s.Name, Aliases: append([]string(nil), s.Aliases...), Description: s.Description,
-				Body: s.Body, Path: s.Path, Source: s.Source, DisableModelInvocation: s.DisableModelInvocation,
-			})
-		}
-		pins, err := c.deps.SkillStore.LoadSkillPins(c.deps.CWD)
-		if err != nil {
-			out.Warnings = []string{"load pinned skills: " + err.Error()}
-			return
-		}
-		out.Pins = pins
-	})
-	if err != nil {
+	var store SkillStore
+	var cwd string
+	if err := c.call(ctx, func() { store, cwd = c.deps.SkillStore, c.deps.CWD }); err != nil {
 		return SkillList{}, err
 	}
-	return out, result
+	if store == nil {
+		return SkillList{}, errors.New("skill store unavailable")
+	}
+	out := SkillList{Skills: []SkillEntry{}}
+	for _, s := range skills.VisibleSkills(store.SkillSnapshot()) {
+		out.Skills = append(out.Skills, SkillEntry{
+			Name: s.Name, Aliases: append([]string(nil), s.Aliases...), Description: s.Description,
+			Body: s.Body, Path: s.Path, Source: s.Source, DisableModelInvocation: s.DisableModelInvocation,
+		})
+	}
+	pins, err := store.LoadSkillPins(cwd)
+	if err != nil {
+		out.Warnings = []string{"load pinned skills: " + err.Error()}
+		return out, nil
+	}
+	out.Pins = pins
+	return out, nil
 }
 
 // skillPinsEligible reports whether in is a genuine user prompt that may

@@ -490,3 +490,25 @@ func checkFinderPickDuringCheckout(t *testing.T, i *Interactive, other string) {
 		}
 	}
 }
+
+// A picker resume carries the current session's live jail; an unknown jail
+// (older daemon) leaves the new session on its configured default.
+func TestFinderPortResumeKeepsLiveJail(t *testing.T) {
+	for _, jailed := range []*bool{nil, ptrBool(true), ptrBool(false)} {
+		cwd := t.TempDir()
+		i, client, root := newFinderExecPort(t, cwd)
+		i.mu.Lock()
+		i.portInfo.Jailed = jailed
+		i.mu.Unlock()
+		path := newTreeTestSession(t, root, cwd, finderExecMessages())
+		specs := expectPortCreate(t, client, path)
+		i.portResumeSession(path, cwd)
+		spec := <-specs
+		require.Equal(t, jailed, spec.Jail)
+		res := awaitResumeResult(t, i)
+		require.Error(t, res.err)
+		i.applySessionResult(context.Background(), res)
+	}
+}
+
+func ptrBool(v bool) *bool { return &v }

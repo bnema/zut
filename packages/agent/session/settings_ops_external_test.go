@@ -3,9 +3,11 @@ package session_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
@@ -366,4 +368,79 @@ func TestApplySettingsWebSearchPersistFailureKeepsSettingAndTools(t *testing.T) 
 	off := false
 	require.ErrorContains(t, h.C.ApplySettings(h.Ctx, session.SettingsPatch{WebSearchEnabled: &off}), "disk full")
 	require.True(t, web)
+}
+
+// shellEvents runs one RunShell whose runner emits chunks, then returns the
+// live output events published before the shell context message.
+func shellEvents(t *testing.T, chunks []string) (session.ShellResult, []string) {
+	t.Helper()
+	store := opsStore(t)
+	store.EXPECT().FlushSession().Once()
+	runner := sessionmocks.NewMockShellRunner(t)
+	runner.EXPECT().RunShell(mock.Anything, "cmd", mock.Anything).RunAndReturn(func(_ context.Context, _ string, progress func(string)) (core.ToolResult, error) {
+		for _, c := range chunks {
+			progress(c)
+		}
+		return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: "done"}}}, nil
+	}).Once()
+	h := session.NewLane9Harness(t, session.Deps{SessionStore: store, ShellRunner: runner}, opsAgent(t, "m"))
+	events, err := h.C.Subscribe(h.Ctx, 0)
+	require.NoError(t, err)
+	out, err := h.C.RunShell(h.Ctx, "cmd")
+	require.NoError(t, err)
+	var got []string
+	for {
+		select {
+		case ev, ok := <-events:
+			require.True(t, ok, "subscription closed (slow consumer)")
+			switch ev.Kind {
+			case session.EvShellOutput:
+				got = append(got, ev.Data.(session.ShellOutputEvent).Chunk)
+			case session.EvAgent:
+				// The appended shell context follows all live output.
+				return out, got
+			}
+		case <-h.Ctx.Done():
+			t.Fatal(h.Ctx.Err())
+		}
+	}
+}
+
+// A multibyte rune split across progress calls is never published as
+// invalid UTF-8, and nothing is lost.
+func TestRunShellKeepsRunesWhole(t *testing.T) {
+	euro := "€" // 3 bytes
+	_, got := shellEvents(t, []string{"a" + euro[:1], euro[1:2], euro[2:] + "b", "c" + euro[:2], euro[2:]})
+	for _, chunk := range got {
+		require.True(t, utf8.ValidString(chunk), "chunk %q", chunk)
+	}
+	require.Equal(t, "a"+euro+"bc"+euro, strings.Join(got, ""))
+
+	_, got = shellEvents(t, []string{"z" + euro[:2]})
+	require.Equal(t, "z\uFFFD", strings.Join(got, ""), "a dangling partial rune ends as U+FFFD")
+}
+
+// Many tiny chunks arrive as the same text in order, all published before
+// RunShell returns, without overflowing the subscriber buffer.
+// (shell_stream_test.go covers the coalescing rule deterministically.)
+func TestRunShellCoalescesLiveOutput(t *testing.T) {
+	var chunks []string
+	var want strings.Builder
+	for n := range 500 {
+		line := fmt.Sprintf("line %d\n", n)
+		chunks = append(chunks, line)
+		want.WriteString(line)
+	}
+	_, got := shellEvents(t, chunks)
+	require.LessOrEqual(t, len(got), len(chunks))
+	require.Equal(t, want.String(), strings.Join(got, ""))
+}
+
+// The live output budget never splits a rune.
+func TestRunShellLiveBudgetCutsAtRuneBoundary(t *testing.T) {
+	big := strings.Repeat("x", session.MaxShellContextBytes-1) + "€tail"
+	_, got := shellEvents(t, []string{big})
+	joined := strings.Join(got, "")
+	require.True(t, utf8.ValidString(joined))
+	require.Equal(t, strings.Repeat("x", session.MaxShellContextBytes-1), joined)
 }

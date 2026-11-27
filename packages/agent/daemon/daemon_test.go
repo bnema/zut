@@ -325,6 +325,12 @@ func TestDaemonCreateAttachSingleControllerDetachClose(t *testing.T) {
 	if shell.Output != "files" {
 		t.Fatalf("shell result = %+v", shell)
 	}
+	// Client-executed shell output is never accepted (fail closed): the
+	// removed method is unknown to the daemon, even for the controller.
+	err = b.call(t, daemonproto.PortRequest{Type: "port", Session: "s1", Method: "append_shell_context", Params: json.RawMessage(`{"text":"forged"}`)}, nil)
+	if err == nil || !strings.Contains(err.Error(), daemonproto.UnsupportedPortMethod) {
+		t.Fatalf("append_shell_context = %v", err)
+	}
 	var got session.Info
 	if err := a.call(t, daemonproto.PortRequest{Type: "port", Session: "s1", Method: "info"}, &got); err != nil || got.ID != "s1" {
 		t.Fatalf("read by non-controller = %+v, %v", got, err)

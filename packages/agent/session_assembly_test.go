@@ -154,6 +154,28 @@ func TestSessionAssemblyPublishesLaunchState(t *testing.T) {
 	require.False(t, deps.Sandbox.Locked())
 }
 
+// CreateSpec.Jail overrides jail_by_default in both directions before the
+// tools are built; nil keeps the setting.
+func TestSessionAssemblyAppliesCreateSpecJail(t *testing.T) {
+	sessionAssemblyEnv(t)
+	server := sessionAssemblyProvider(t)
+	on, off := true, false
+	require.NoError(t, config.Update(func(c *config.Config) error { c.JailByDefault = &on; return nil }))
+	for _, tc := range []struct {
+		jail *bool
+		want bool
+	}{{nil, true}, {&off, false}, {&on, true}} {
+		deps, _ := newTestSessionDeps(t, session.CreateSpec{CWD: t.TempDir(), Env: []string{}, Args: append(sessionAssemblyArgs(server), "--no-session"), Jail: tc.jail})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		c := session.NewController(ctx, deps)
+		require.Equal(t, tc.want, deps.Sandbox.Locked())
+		require.NotNil(t, c.Info().Jailed)
+		require.Equal(t, tc.want, *c.Info().Jailed)
+		cancel()
+		<-c.Done()
+	}
+}
+
 func TestNewSessionDepsRejectsRelativeCWD(t *testing.T) {
 	sessionAssemblyEnv(t)
 	if _, _, err := NewSessionDeps(context.Background(), session.CreateSpec{CWD: "relative", Env: []string{}}, "test"); err == nil {

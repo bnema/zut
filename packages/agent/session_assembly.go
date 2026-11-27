@@ -223,6 +223,15 @@ func (a *sessionAssembly) build(ctx context.Context, spec session.CreateSpec) er
 	}
 	a.authMgr = auth.NewManager(AuthStoreFor())
 	a.sandbox = a.r.Sandbox
+	// A successor inherits its predecessor's live jail; the tools share
+	// this sandbox pointer, so this precedes any agent build.
+	if spec.Jail != nil && a.sandbox != nil {
+		if *spec.Jail {
+			a.sandbox.Lock()
+		} else {
+			a.sandbox.Unlock()
+		}
+	}
 	a.provider, a.model = a.r.Provider, a.r.Model
 	timer.phase("auth manager")
 
@@ -739,10 +748,17 @@ func (a *sessionAssembly) deps() session.Deps {
 type sessionShellRunner struct{ a *sessionAssembly }
 
 func (s sessionShellRunner) RunShell(ctx context.Context, command string, progress func(string)) (core.ToolResult, error) {
-	if s.a.sandbox == nil {
+	// The controller's busy reservation already excludes ChangeCWD and
+	// session loads for the whole run; the read lock makes the snapshot of
+	// the workspace race-free on its own. It is released before executing so
+	// a long command never holds up a transition's writer.
+	s.a.transition.RLock()
+	cwd, env, sandbox := s.a.args.CWD, s.a.args.Env, s.a.sandbox
+	s.a.transition.RUnlock()
+	if sandbox == nil {
 		return core.ToolResult{}, errors.New("session sandbox unavailable")
 	}
-	bash := tools.BashTool{CWD: s.a.args.CWD, Env: s.a.args.Env, Sandbox: s.a.sandbox}
+	bash := tools.BashTool{CWD: cwd, Env: env, Sandbox: sandbox}
 	raw, err := json.Marshal(struct {
 		Command string `json:"command"`
 		Timeout int    `json:"timeout"`
@@ -1184,8 +1200,13 @@ func (b sessionResidentBuilder) ResolveSubagent(name string) (*subagents.Profile
 // sessionSkillStore implements session.SkillStore.
 type sessionSkillStore struct{ a *sessionAssembly }
 
+// SkillSnapshot may run off the session actor (skill_list), so it reads the
+// workspace under the transition read lock that ChangeCWD writes under.
 func (s sessionSkillStore) SkillSnapshot() []*skills.Skill {
-	return userSkillSnapshot(s.a.args, s.a.args.CWD, s.a.extMgr.Skills())
+	s.a.transition.RLock()
+	args := s.a.args
+	s.a.transition.RUnlock()
+	return userSkillSnapshot(args, args.CWD, s.a.extMgr.Skills())
 }
 
 func (s sessionSkillStore) LoadSkillPins(cwd string) (skills.Pins, error) {

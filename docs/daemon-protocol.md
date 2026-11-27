@@ -143,6 +143,15 @@ is omitted until the session builds its agent, or when no advisor applies.
 `CreateSpec.no_advisor` (create and fork) disables the advisor for that
 session; `/btw` side chats set it, and forks inherit it.
 
+`CreateSpec.jail` (optional boolean) sets the new session's live sandbox
+lock: `true` locks, `false` unlocks, omitted keeps the `jail_by_default`
+setting. Successors keep the live state of the session they replace: the
+daemon sets it from the predecessor's `Info.jailed` on `clear` and on every
+fork (ignoring any client value, like the rest of the fork's launch policy),
+falling back to the predecessor's own creation value when `jailed` is
+unknown. Clients resuming a file from a picker pass the current session's
+`jailed` when known. Older daemons ignore the field.
+
 `Info.profiles` lists the nine model profile slots as `QuickModelShortcut`
 objects (`provider`, `model`, optional `reasoning` and `fast_mode`, matching
 config.json); an entry with empty `provider` and `model` is unassigned. Older
@@ -225,6 +234,16 @@ and live bash policy (jail and permission rules). It is refused while busy and
 has a 600-second timeout. The daemon streams `shell_output` chunks and appends
 the final terminal log as user context marked `shell_escape` (at most 64 KiB).
 Clients must not fall back to local execution if the daemon lacks `run_shell`.
+Live `shell_output` chunks are valid UTF-8: a multibyte character split across
+writes is held until it completes (an unfinishable one ends as U+FFFD), and the
+64 KiB live budget is cut on a character boundary. Output arriving faster than
+the session publishes is coalesced, so one event can carry several lines; all
+of it is published before the shell context message and the `run_shell` reply.
+
+`append_shell_context` was removed: the daemon now runs `!command` itself.
+Older TUIs that ran `!command` locally and sent the output with it get an
+`unsupported port method` error and must be upgraded; the daemon never
+accepts client-executed shell output into the transcript.
 
 The client marks `run_shell` requests with `"cancellable":true`. On context
 cancellation it sends a `{"type":"cancel_request","request_id":"…"}`

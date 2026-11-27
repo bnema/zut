@@ -396,6 +396,11 @@ type CreateSpec struct {
 	// chats, which must not forward their transcript). Absent for older
 	// clients.
 	NoAdvisor bool `json:"no_advisor,omitempty"`
+	// Jail sets the new session's live sandbox lock: true locks, false
+	// unlocks, nil keeps the jail_by_default setting. Successors (clear,
+	// fork, picker resume) pass the predecessor's live state so /jail and
+	// /unjail survive them. Absent for older clients.
+	Jail *bool `json:"jail,omitempty"`
 }
 
 // ZutfileSpec is the packaged-agent part of a CreateSpec. Permissions is the

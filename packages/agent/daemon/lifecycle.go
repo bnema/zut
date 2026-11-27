@@ -334,7 +334,7 @@ func (d *Daemon) createHandleLocked(spec session.CreateSpec) (session.Handle, er
 	if cwd == "" {
 		cwd = info.CWD
 	}
-	if err := d.register(h, session.CreateSpec{CWD: cwd, Env: spec.Env, Args: spec.Args, Headless: spec.Headless, Zutfile: spec.Zutfile.WithoutPre(), NoAdvisor: spec.NoAdvisor}, lock); err != nil {
+	if err := d.register(h, session.CreateSpec{CWD: cwd, Env: spec.Env, Args: spec.Args, Headless: spec.Headless, Zutfile: spec.Zutfile.WithoutPre(), NoAdvisor: spec.NoAdvisor, Jail: spec.Jail}, lock); err != nil {
 		return nil, err
 	}
 	return h, nil
@@ -551,7 +551,7 @@ func (d *Daemon) clear(c *client, id session.ID) (session.Info, error) {
 	if cwd == "" {
 		cwd = e.spec.CWD
 	}
-	spec := session.CreateSpec{CWD: cwd, Env: e.spec.Env, Args: clearArgs(e.spec.Args, old), Headless: e.spec.Headless, Zutfile: e.spec.Zutfile.WithoutPre(), NoAdvisor: e.spec.NoAdvisor}
+	spec := session.CreateSpec{CWD: cwd, Env: e.spec.Env, Args: clearArgs(e.spec.Args, old), Headless: e.spec.Headless, Zutfile: e.spec.Zutfile.WithoutPre(), NoAdvisor: e.spec.NoAdvisor, Jail: liveJail(old, e.spec.Jail)}
 	info, err := d.createLocked(spec)
 	if err != nil {
 		return session.Info{}, err
@@ -615,7 +615,24 @@ func (d *Daemon) forkSpec(spec session.CreateSpec) (session.CreateSpec, error) {
 	// NoAdvisor only narrows: a fork keeps the client's opt-out and the
 	// parent's.
 	spec.NoAdvisor = spec.NoAdvisor || parent.spec.NoAdvisor
+	// Like the other launch policy, the jail comes from the parent's live
+	// state, not from the client.
+	spec.Jail = liveJail(info, parent.spec.Jail)
 	return spec, nil
+}
+
+// liveJail is a successor's jail: the predecessor's live sandbox lock, else
+// (older session without Info.Jailed) the jail it was created with.
+func liveJail(info session.Info, created *bool) *bool {
+	src := info.Jailed
+	if src == nil {
+		src = created
+	}
+	if src == nil {
+		return nil
+	}
+	v := *src
+	return &v
 }
 
 // normParentPath resolves symlinks when the path exists and always cleans it.

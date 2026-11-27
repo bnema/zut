@@ -1014,6 +1014,8 @@ func (i *Interactive) portResumeSession(path, cwd string) {
 	if cwd == "" {
 		cwd = i.SessionInfo().CWD
 	}
+	// A resumed session keeps the jail the user set on the current one.
+	jail := i.SessionInfo().Jailed
 	i.portSwitchAsync("resume", func(ctx context.Context, client SessionClient) (session.ID, error) {
 		// Resolve against the daemon, not the possibly empty or stale picker.
 		infos, err := client.List(ctx)
@@ -1028,7 +1030,7 @@ func (i *Interactive) portResumeSession(path, cwd string) {
 				}
 			}
 		}
-		info, err := client.Create(ctx, session.CreateSpec{CWD: cwd, ResumePath: path})
+		info, err := client.Create(ctx, session.CreateSpec{CWD: cwd, ResumePath: path, Jail: jail})
 		return session.ID(info.ID), err
 	})
 }
