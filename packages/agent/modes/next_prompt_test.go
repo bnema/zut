@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -502,7 +503,7 @@ func TestNextPromptNotRequestedAfterToolCancellation(t *testing.T) {
 }
 
 func TestNextPromptFinderDismissesBeforeAttach(t *testing.T) {
-	i, _, _ := newPortNextPromptInteractive(t, &nextPromptOn)
+	i, _, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
 	client := newMockSessionClient(t)
 	i.client = client
 	entered := make(chan struct{})
@@ -525,12 +526,23 @@ func TestNextPromptFinderDismissesBeforeAttach(t *testing.T) {
 	require.Equal(t, "shown", i.ed.Ghost())
 	i.openFinderResume(plan)
 	i.handleFinderResumeKey(tui.Key{Kind: tui.KeyEnter})
+	require.Equal(t, "shown", i.ed.Ghost(), "keep the stored ghost until the target is resolved")
+	require.False(t, i.handleNextPromptKey(tui.Key{Kind: tui.KeyTab}))
+	require.Empty(t, i.ed.Value())
 	drainLoopCall(t, i)
 	waitClosed(t, entered, "attach started")
 	require.Empty(t, i.ed.Ghost())
 	require.Equal(t, session.ID("np"), i.SessionID())
+	i.handleKey(ctx, tui.Key{Kind: tui.KeyTab})
+	require.Empty(t, i.ed.Value())
+	var seq uint64 = 1
+	runNextPromptTurn(ctx, i, &seq, nil, core.EvTurnEnd{Stop: provider.StopEnd})
+	require.False(t, nextPromptInFlight(i), "old session must not start a prediction during attach")
 	close(release)
-	require.ErrorContains(t, awaitResumeResult(t, i).err, "attach failed")
+	res := awaitResumeResult(t, i)
+	require.ErrorContains(t, res.err, "attach failed")
+	i.applySessionResult(ctx, res)
+	require.False(t, i.sessionLoading)
 }
 
 func TestNextPromptProgrammaticSubmitDismissesOnLoop(t *testing.T) {
@@ -549,4 +561,57 @@ func TestNextPromptProgrammaticSubmitDismissesOnLoop(t *testing.T) {
 	i.flushNextPromptDismissal()
 	require.Empty(t, i.ed.Ghost())
 	require.Empty(t, i.edView.Ghost(), "a queued render must not see the old ghost")
+}
+
+func TestNextPromptPendingDismissalPreventsTabAcceptance(t *testing.T) {
+	i, _, _ := newPortNextPromptInteractive(t, &nextPromptOn)
+	i.ed.SetGhost("shown")
+	i.flushNextPromptDismissal()
+	// Model a submit arriving after the early handleKey flush.
+	i.requestNextPromptDismissal()
+	require.False(t, i.handleNextPromptKey(tui.Key{Kind: tui.KeyTab}))
+	require.Empty(t, i.ed.Value())
+	require.Empty(t, i.ed.Ghost())
+}
+
+func TestNextPromptRedrawSuppressesHiddenGhost(t *testing.T) {
+	for _, reason := range []string{"dismiss pending", "switch pending"} {
+		t.Run(reason, func(t *testing.T) {
+			var out bytes.Buffer
+			i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}})
+			i.rend = tui.NewRenderer(&out)
+			i.rend.Resize(80, 24)
+			i.ed.SetGhost("ghost should not render")
+			i.publishEditorView()
+			if reason == "dismiss pending" {
+				i.requestNextPromptDismissal()
+			} else {
+				i.sessionLoading = true
+			}
+			i.redraw()
+			require.NotEmpty(t, out.String())
+			require.NotContains(t, out.String(), "ghost should not render")
+			require.Equal(t, "ghost should not render", i.edView.Ghost(), "redraw must not mutate the published editor")
+		})
+	}
+}
+
+func TestNextPromptResumeResolutionKeepsGhostOnFailureOrSameSession(t *testing.T) {
+	for _, listErr := range []error{nil, errors.New("list failed")} {
+		i, _, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
+		client := newMockSessionClient(t)
+		i.client = client
+		path := filepath.Join(i.cfg.CWD, "current.jsonl")
+		client.EXPECT().List(mock.Anything).Return([]session.Info{{ID: "np", SessionPath: path}}, listErr).Once()
+		i.ed.SetGhost("shown")
+		i.portResumeSession(path, "")
+		require.False(t, i.handleNextPromptKey(tui.Key{Kind: tui.KeyTab}))
+		res := awaitResumeResult(t, i)
+		require.ErrorIs(t, res.err, listErr)
+		i.applySessionResult(ctx, res)
+		require.False(t, i.sessionLoading)
+		require.Equal(t, "shown", i.ed.Ghost())
+		require.True(t, i.handleNextPromptKey(tui.Key{Kind: tui.KeyTab}))
+		require.Equal(t, "shown", i.ed.Value())
+	}
 }

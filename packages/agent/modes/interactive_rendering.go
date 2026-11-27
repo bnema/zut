@@ -820,6 +820,10 @@ func (i *Interactive) redraw() {
 		i.applyEditorPrompt(i.ed)
 		ed = i.ed
 	}
+	if (i.nextPromptDismissPending || i.sessionLoading) && ed.Ghost() != "" {
+		ed = ed.Clone()
+		ed.SetGhost("")
+	}
 	edLines, curR, curC := ed.Render(mainCols)
 	// Floating independent views no longer replace the main bottom band: the
 	// underlying chat, status, and editor keep updating behind the pane.

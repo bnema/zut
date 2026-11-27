@@ -826,10 +826,10 @@ func (i *Interactive) applySettingToggle(key string, value bool) {
 		val := value
 		i.mu.Lock()
 		i.cfg.NextPromptSuggestionsEnabled = &val
-		i.mu.Unlock()
 		if !value {
-			i.clearNextPromptSuggestion()
+			i.dismissNextPromptLocked()
 		}
+		i.mu.Unlock()
 		if store, ok := i.cfg.SettingsStore.(nextPromptSettingsStore); ok {
 			if err := store.SetNextPromptSuggestionsEnabled(value); err != nil {
 				i.mu.Lock()

@@ -1133,12 +1133,12 @@ func (i *Interactive) reattachSuccessor(ctx context.Context, successor session.I
 // that Run must end (successor reattach failed).
 func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult) (done bool) {
 	i.mu.Lock()
+	if res.kind == sessionResultSwitch || res.kind == sessionResultKeepCurrent {
+		i.sessionLoading = false
+	}
 	if res.gen != i.sessionGen {
-		// A successor or takeover can invalidate an in-flight tree checkout.
-		// Discard its draft and subscription, but release the input gate.
-		if (res.kind == sessionResultSwitch || res.kind == sessionResultKeepCurrent) && res.treeSelection != nil {
-			i.sessionLoading = false
-		}
+		// A successor or takeover can invalidate an in-flight checkout.
+		// Discard its draft and subscription.
 		i.mu.Unlock()
 		if res.cancel != nil {
 			res.cancel()
@@ -1175,9 +1175,6 @@ func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult)
 		i.statusErr, i.statusOK = "", ""
 		i.hydrateLocked(res.snap)
 	case sessionResultKeepCurrent:
-		if res.treeSelection != nil {
-			i.sessionLoading = false
-		}
 		i.statusErr, i.statusOK = "", ""
 		i.mu.Unlock()
 		// Already in the target session: jump without a switch.
@@ -1185,9 +1182,6 @@ func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult)
 		i.invalidate()
 		return false
 	case sessionResultSwitch:
-		if res.treeSelection != nil {
-			i.sessionLoading = false
-		}
 		if res.err != nil {
 			i.statusErr, i.statusOK = res.err.Error(), ""
 			orphan := i.failPendingFinderJumpLocked()

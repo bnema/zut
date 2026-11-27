@@ -1590,10 +1590,13 @@ func (i *Interactive) portSwitchWithTreeSelection(label string, resolve func(con
 		ctx = context.Background()
 	}
 	i.mu.Lock()
-	gen := i.sessionGen
-	if selection != nil {
-		i.sessionLoading = true
+	if i.sessionLoading {
+		i.mu.Unlock()
+		i.ReportError(errors.New("already switching sessions"))
+		return
 	}
+	i.sessionLoading = true
+	gen := i.sessionGen
 	currentID := i.sessionID
 	i.statusOK, i.statusErr = label+": switching session…", ""
 	i.mu.Unlock()

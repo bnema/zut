@@ -171,19 +171,23 @@ func isNextPromptAcceptKey(k tui.Key) bool {
 // handleNextPromptKey lets the main input accept (Tab) or dismiss (Escape)
 // a shown ghost. It reports whether it consumed the key. Run loop only.
 func (i *Interactive) handleNextPromptKey(k tui.Key) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.nextPromptDismissPending {
+		i.clearNextPromptGhostLocked()
+		return false
+	}
 	// Ghost() is empty once text is typed, so slash and @ popups, which
 	// need typed text, always keep Tab.
-	if i.ed == nil || i.ed.Ghost() == "" {
+	if i.sessionLoading || i.ed == nil || i.ed.Ghost() == "" {
 		return false
 	}
 	switch {
 	case isNextPromptAcceptKey(k):
 		i.ed.AcceptGhost()
 	case isUnmodifiedEscape(k):
-		i.mu.Lock()
 		i.dismissNextPromptLocked()
 		i.doubleEscape.Reset()
-		i.mu.Unlock()
 	default:
 		return false
 	}
