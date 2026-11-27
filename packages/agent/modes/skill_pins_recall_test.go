@@ -2,7 +2,6 @@ package modes
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"testing"
 
@@ -15,55 +14,24 @@ import (
 	"github.com/stretchr/testify/mock"
 )
 
-func newPinnedRecallInteractive(t *testing.T) *Interactive {
-	t.Helper()
-	return NewInteractive(InteractiveConfig{
-		Agent: core.NewAgent(nil, "test-model", "", nil), CWD: t.TempDir(),
-		LoadSkillPins: func(string) (skills.Pins, error) { return skills.Pins{Global: []string{"review"}}, nil },
-		SkillSnapshot: reviewSnapshot, PreloadPinnedSkills: true,
-	})
-}
-
-// newPinnedRecallPortInteractive is newPinnedRecallInteractive on a session
-// port. The pinned expansion of "user draft" reaches the transcript the way
-// the daemon publishes it: as an EvUserMessage.
-func newPinnedRecallPortInteractive(t *testing.T) (*Interactive, string) {
-	t.Helper()
-	i := newHistoryPortInteractive(t, nil, InteractiveConfig{
-		CWD:           t.TempDir(),
-		LoadSkillPins: func(string) (skills.Pins, error) { return skills.Pins{Global: []string{"review"}}, nil },
-		SkillSnapshot: reviewSnapshot, PreloadPinnedSkills: true,
-	})
-	expanded := i.consumePinnedSkills("user draft")
-	i.mu.Lock()
-	i.applyPortAgentTranscriptLocked(core.EvUserMessage{Message: provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: expanded}}}})
-	i.mu.Unlock()
-	return i, expanded
-}
-
-func TestPinnedQueuedDraftRecallKeepsEditorRawAndRearms(t *testing.T) {
+func TestQueuedDraftRecallWithPinsConfigured(t *testing.T) {
 	for name, key := range map[string]tui.Key{"alt-up": {Kind: tui.KeyUp, Alt: true}, "escape": {Kind: tui.KeyEsc}} {
 		t.Run(name, func(t *testing.T) {
-			// The expansion is what the daemon queued and returns on slide-back.
-			expanded := newPinnedRecallInteractive(t).consumePinnedSkills("user draft")
+			const draft = "user draft"
 			port := sessionmocks.NewMockPort(t)
-			port.EXPECT().SlideBackQueued(mock.Anything).Return(session.Input{Text: expanded}, nil).Once()
+			port.EXPECT().SlideBackQueued(mock.Anything).Return(session.Input{Text: draft}, nil).Once()
 			aborted := make(chan struct{})
 			if key.Kind == tui.KeyEsc {
 				port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(aborted); return nil }).Once()
 			}
 			i := newQueuePortInteractive(t, port, session.Snapshot{
 				Info:  session.Info{Run: session.RunStateRunning},
-				Queue: []session.QueuedInput{{Input: session.Input{Text: expanded}}},
+				Queue: []session.QueuedInput{{Input: session.Input{Text: draft}}},
 			}, InteractiveConfig{
 				CWD:           t.TempDir(),
 				LoadSkillPins: func(string) (skills.Pins, error) { return skills.Pins{Global: []string{"review"}}, nil },
 				SkillSnapshot: reviewSnapshot, PreloadPinnedSkills: true,
 			})
-			// The prompt was consumed locally before submission.
-			if got := i.consumePinnedSkills("user draft"); got != expanded {
-				t.Fatalf("fixture expansion differs: %q vs %q", got, expanded)
-			}
 			i.handleKey(context.Background(), key)
 			runLoopCall(t, i)
 			if key.Kind == tui.KeyEsc {
@@ -72,15 +40,12 @@ func TestPinnedQueuedDraftRecallKeepsEditorRawAndRearms(t *testing.T) {
 			if text := i.ed.Value(); text != "user draft" {
 				t.Fatalf("recalled editor text=%q, want raw draft", text)
 			}
-			if next := i.consumePinnedSkills(i.ed.Value()); strings.Count(next, "Inspect carefully.") != 1 {
-				t.Fatalf("recall lost or doubled pins: %q", next)
-			}
 		})
 	}
 }
 
 func TestPinnedRecallAndHistorySynchronizeWithHostArming(t *testing.T) {
-	i, expanded := newPinnedRecallPortInteractive(t)
+	i := newPinnedHistoryInteractive(t, "user draft")
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -90,18 +55,25 @@ func TestPinnedRecallAndHistorySynchronizeWithHostArming(t *testing.T) {
 		}
 	}()
 	for range 100 {
-		i.restoreQueuedMessageToEditor(core.QueuedMessage{Text: expanded})
+		i.restoreQueuedMessageToEditor(core.QueuedMessage{Text: "user draft"})
 		i.inputHistory()
 	}
 	wg.Wait()
 }
 
-func TestPinnedInputHistoryShowsRawUserText(t *testing.T) {
-	i, _ := newPinnedRecallPortInteractive(t)
-	if history := i.inputHistory(); len(history) != 1 || history[0] != "user draft" {
-		t.Fatalf("input history contains injected bodies: %#v", history)
+func TestPinnedInputHistoryPreservesUserText(t *testing.T) {
+	const draft = "Pinned skills for this conversation.\nuser-written text"
+	i := newPinnedHistoryInteractive(t, draft)
+	if history := i.inputHistory(); len(history) != 1 || history[0] != draft {
+		t.Fatalf("input history changed user text: %#v", history)
 	}
-	if got := i.skillPins.rawPrompt("Pinned skills for this conversation.\nuser-written text"); !strings.Contains(got, "user-written text") {
-		t.Fatal("stripped unrelated user-written preamble")
-	}
+}
+
+func newPinnedHistoryInteractive(t *testing.T, draft string) *Interactive {
+	t.Helper()
+	return newHistoryPortInteractive(t, []provider.Message{{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: draft}}}}, InteractiveConfig{
+		CWD:           t.TempDir(),
+		LoadSkillPins: func(string) (skills.Pins, error) { return skills.Pins{Global: []string{"review"}}, nil },
+		SkillSnapshot: reviewSnapshot, PreloadPinnedSkills: true,
+	})
 }

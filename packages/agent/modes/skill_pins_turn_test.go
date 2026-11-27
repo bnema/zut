@@ -47,29 +47,19 @@ func TestSkillsPickerPinKeysUseHostCallbacksAndDedupeWarnings(t *testing.T) {
 	}
 }
 
-// Pin selection and its notice are client presentation state; persistence and
-// provider delivery belong to the session, not to a local turn executor.
-func TestPinnedSkillsJoinFirstPromptOnceThroughPort(t *testing.T) {
+// The interactive client forwards the user draft as-is, even with pins configured.
+func TestSubmitWithPinnedSkillsForwardsRawPrompt(t *testing.T) {
 	port := sessionmocks.NewMockPort(t)
 	called := make(chan session.Input, 2)
 	port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error { called <- in; return nil }).Twice()
 	i := newQueuePortInteractive(t, port, session.Snapshot{}, InteractiveConfig{CWD: t.TempDir(), SkillSnapshot: reviewSnapshot, LoadSkillPins: func(string) (skills.Pins, error) { return skills.Pins{Global: []string{"review"}}, nil }, PreloadPinnedSkills: true})
 	for _, text := range []string{"first request", "second request"} {
-		i.Submit(i.consumePinnedSkills(text))
+		i.Submit(text)
 		select {
 		case in := <-called:
-			if text == "first request" {
-				require.Equal(t, 1, strings.Count(in.Text, "Inspect carefully."))
-				require.True(t, strings.HasSuffix(in.Text, text))
-			} else {
-				require.Equal(t, text, in.Text)
-			}
+			require.Equal(t, text, in.Text)
 		case <-time.After(time.Second):
 			t.Fatal("Submit was not called")
 		}
 	}
-	i.mu.Lock()
-	notice := i.skillPins.notice(i.cfg.Theme, 80)
-	i.mu.Unlock()
-	require.Empty(t, notice)
 }

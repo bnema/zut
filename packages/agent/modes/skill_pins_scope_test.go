@@ -19,7 +19,7 @@ func TestSkillPinStateReadOnlyWithoutLoader(t *testing.T) {
 	}
 }
 
-func TestSkillPinAliasesShowScopesAndPreloadOnce(t *testing.T) {
+func TestSkillPinAliasesShowScopesOnce(t *testing.T) {
 	skill := &skills.Skill{Name: "review", Aliases: []string{"group/review"}, Body: "Inspect carefully."}
 	pins := skills.Pins{Project: []string{"group/review"}, Global: []string{"review"}}
 	state := newSkillPinState(func(string) (skills.Pins, error) { return pins, nil }, func(string, string, bool) error { return nil }, func() []*skills.Skill { return []*skills.Skill{skill} })
@@ -33,7 +33,7 @@ func TestSkillPinAliasesShowScopesAndPreloadOnce(t *testing.T) {
 	if !strings.Contains(notice, "review (project + global)") {
 		t.Fatalf("alias scope missing from notice: %q", notice)
 	}
-	if prompt := state.consume("question"); strings.Count(prompt, "Inspect carefully.") != 1 {
-		t.Fatalf("alias pin included body twice: %q", prompt)
+	if strings.Count(notice, "review") != 1 {
+		t.Fatalf("alias pin appeared twice: %q", notice)
 	}
 }

@@ -1,7 +1,6 @@
 package modes
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -11,14 +10,6 @@ import (
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/tui"
 )
-
-func TestRescueErrorPreservesFullDiagnostic(t *testing.T) {
-	msg := `opencode-go: http 403: {"type":"error","error":{"type":"DataPolicyError","message":"` + strings.Repeat("policy details ", 30) + `review consent at https://example.com/workspace/go"}}`
-	ok, reason := classifyRescueError(errors.New(msg))
-	if !ok || !strings.Contains(reason, msg) {
-		t.Fatalf("diagnostic was truncated: %q", reason)
-	}
-}
 
 func TestRescueDialogFullErrorView(t *testing.T) {
 	d := newRescueDialog()

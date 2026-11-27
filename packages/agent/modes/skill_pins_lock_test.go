@@ -113,31 +113,31 @@ func TestSkillPinCallbacksRunOutsideInteractiveMutex(t *testing.T) {
 		if p.count("load") != 1 || p.count("snapshot") != 1 {
 			t.Fatalf("arm callbacks: %v", p.calls)
 		}
-		if !strings.Contains(i.consumePinnedSkills("x"), "Inspect carefully.") {
+		if len(i.skillPins.notice(tui.Theme{}, 80)) == 0 {
 			t.Fatal("arm lost selection")
 		}
 	})
 	t.Run("clear", func(t *testing.T) {
 		i, p := newProbedInteractive(t, true)
-		i.consumePinnedSkills("first")
+		i.SetPinnedSkillsPending(false)
 		p.reset()
 		i.runSlash(context.Background(), "/clear")
 		if p.count("load") != 1 || p.count("snapshot") != 1 {
 			t.Fatalf("clear callbacks: %v", p.calls)
 		}
-		if !strings.Contains(i.consumePinnedSkills("x"), "Inspect carefully.") {
+		if len(i.skillPins.notice(tui.Theme{}, 80)) == 0 {
 			t.Fatal("/clear did not re-arm")
 		}
 	})
 	t.Run("cd", func(t *testing.T) {
 		i, p := newProbedInteractive(t, true)
-		i.consumePinnedSkills("first")
+		i.SetPinnedSkillsPending(false)
 		p.reset()
 		i.ApplyChangedCWD(core.NewAgent(nil, "test-model", "", nil), "p", "m", t.TempDir())
 		if p.count("load") != 1 || p.count("snapshot") != 1 {
 			t.Fatalf("cd callbacks: %v", p.calls)
 		}
-		if !strings.Contains(i.consumePinnedSkills("x"), "Inspect carefully.") {
+		if len(i.skillPins.notice(tui.Theme{}, 80)) == 0 {
 			t.Fatal("/cd did not re-arm")
 		}
 	})
@@ -169,11 +169,11 @@ func TestSkillPinCallbacksRunOutsideInteractiveMutex(t *testing.T) {
 		if p.count("load") != 1 || p.count("snapshot") != 1 {
 			t.Fatalf("startup callbacks: %v", p.calls)
 		}
-		i.consumePinnedSkills("first")
+		i.SetPinnedSkillsPending(false)
 		p.reset()
 		i.applyStartupPreResult(startupPreResult{})
 		if len(p.calls) != 0 {
-			t.Fatalf("consumed pins were refreshed: %v", p.calls)
+			t.Fatalf("disarmed pins were refreshed: %v", p.calls)
 		}
 	})
 	t.Run("disarm", func(t *testing.T) {
@@ -184,38 +184,6 @@ func TestSkillPinCallbacksRunOutsideInteractiveMutex(t *testing.T) {
 			t.Fatalf("disarm did IO: %v", p.calls)
 		}
 	})
-}
-
-func TestSkillPinRecallDoesNoIOAndRestoresExactSelection(t *testing.T) {
-	i, p := newProbedInteractive(t, true)
-	expanded := i.consumePinnedSkills("draft")
-	p.reset()
-	// Preferences and discovery change after consumption; recall must still
-	// restore exactly what was consumed, without reading either again.
-	i.mu.Lock()
-	i.skillPins.load = func(string) (skills.Pins, error) { t.Error("recall loaded pins"); return skills.Pins{}, nil }
-	i.skillPins.snapshot = func() []*skills.Skill { t.Error("recall walked discovery"); return nil }
-	i.mu.Unlock()
-
-	if !i.restoreQueuedMessageToEditor(core.QueuedMessage{Text: expanded}) {
-		t.Fatal("restore failed")
-	}
-	if i.ed.Value() != "draft" {
-		t.Fatalf("editor = %q", i.ed.Value())
-	}
-	i.mu.Lock()
-	notice := stripANSIBytes(strings.Join(i.skillPins.notice(tui.Theme{}, 80), ""))
-	i.mu.Unlock()
-	if !strings.Contains(notice, "review (global)") {
-		t.Fatalf("scope marker lost: %q", notice)
-	}
-	if next := i.consumePinnedSkills("draft"); next != expanded {
-		t.Fatalf("recalled selection differs:\n%q\n%q", next, expanded)
-	}
-
-	if len(p.calls) != 0 {
-		t.Fatalf("recall did IO: %v", p.calls)
-	}
 }
 
 func TestSkillPinNoPendingWithEmptySelectionPublished(t *testing.T) {
@@ -258,7 +226,6 @@ type blockingSnapshot struct {
 	entered chan struct{}
 	release chan struct{}
 	block   bool
-	empty   bool // discovery finds nothing once released
 }
 
 func (b *blockingSnapshot) snapshot() []*skills.Skill {
@@ -266,9 +233,6 @@ func (b *blockingSnapshot) snapshot() []*skills.Skill {
 		b.block = false
 		b.entered <- struct{}{}
 		<-b.release
-		if b.empty {
-			return nil
-		}
 	}
 	return reviewSnapshot()
 }
@@ -297,38 +261,10 @@ func TestStaleSkillPinArmDroppedAfterDisarm(t *testing.T) {
 			}
 			close(b.release)
 			<-done
-			if got := i.consumePinnedSkills("hello"); got != "hello" {
-				t.Fatalf("stale arm published pins: %q", got)
+			if i.skillPins.pending || len(i.skillPins.selected) != 0 {
+				t.Fatal("stale arm published pins")
 			}
 		})
-	}
-}
-
-func TestStaleSkillPinRefreshDroppedAfterConsumeAndRecall(t *testing.T) {
-	b := &blockingSnapshot{entered: make(chan struct{}, 1), release: make(chan struct{})}
-	i := NewInteractive(InteractiveConfig{
-		Agent: core.NewAgent(nil, "test-model", "", nil), CWD: t.TempDir(),
-		LoadSkillPins: func(string) (skills.Pins, error) { return skills.Pins{Global: []string{"review"}}, nil },
-		SkillSnapshot: b.snapshot, PreloadPinnedSkills: true,
-	})
-	// Startup refresh blocked in discovery while the user submits, then the
-	// queued prompt is recalled. The exactly restored selection must survive
-	// the (now stale) refresh, which would otherwise resolve to nothing.
-	b.block = true
-	done := make(chan struct{})
-	go func() { i.refreshPendingSkillPins(); close(done) }()
-	<-b.entered
-	expanded := i.consumePinnedSkills("draft")
-	i.mu.Lock()
-	i.skillPins.recall(expanded)
-	i.mu.Unlock()
-	// The blocked discovery finds nothing: a published stale result would
-	// empty the restored selection.
-	b.empty = true
-	close(b.release)
-	<-done
-	if got := i.consumePinnedSkills("draft"); got != expanded {
-		t.Fatalf("stale refresh replaced restored selection: %q", got)
 	}
 }
 
@@ -363,27 +299,6 @@ func TestEmptySkillPinsSkipDiscovery(t *testing.T) {
 	i.applyChangedCWD(core.NewAgent(nil, "test-model", "", nil), "p", "m", t.TempDir(), nil)
 	if loads < 4 {
 		t.Fatalf("pin preferences not refreshed at lifecycle boundaries: %d loads", loads)
-	}
-}
-
-func TestStaleSkillPinArmDroppedAfterConsumption(t *testing.T) {
-	b := &blockingSnapshot{entered: make(chan struct{}, 1), release: make(chan struct{})}
-	i := NewInteractive(InteractiveConfig{
-		Agent: core.NewAgent(nil, "test-model", "", nil), CWD: t.TempDir(), PreloadPinnedSkills: true,
-		LoadSkillPins: func(string) (skills.Pins, error) { return skills.Pins{Global: []string{"review"}}, nil },
-		SkillSnapshot: b.snapshot,
-	})
-	b.block = true
-	done := make(chan struct{})
-	go func() { i.SetPinnedSkillsPending(true); close(done) }()
-	<-b.entered
-	if got := i.consumePinnedSkills("first"); !strings.Contains(got, "Inspect carefully.") {
-		t.Fatalf("initial selection not consumed: %q", got)
-	}
-	close(b.release)
-	<-done
-	if got := i.consumePinnedSkills("second"); got != "second" {
-		t.Fatalf("stale rearm duplicated preload: %q", got)
 	}
 }
 

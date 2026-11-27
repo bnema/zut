@@ -17,44 +17,27 @@ func reviewSnapshot() []*skills.Skill {
 
 func pinKey(r rune) tui.Key { return tui.Key{Kind: tui.KeyRune, Rune: r} }
 
-func TestSkillPinStateConsumesOnceAndRearms(t *testing.T) {
+func TestSkillPinStateArmAndDisarmNotice(t *testing.T) {
 	load := func(string) (skills.Pins, error) { return skills.Pins{Global: []string{"review"}}, nil }
 	s := newSkillPinState(load, nil, reviewSnapshot)
-	s.arm(true, "/w", nil)
+	s.armFetched(s.fetch("/w", true), nil)
 	if got := stripANSIBytes(strings.Join(s.notice(tui.Theme{}, 80), "")); !strings.Contains(got, "review (global)") {
 		t.Fatalf("notice = %q", got)
 	}
-	first := s.consume("first")
-	if !strings.Contains(first, "Inspect carefully.") || !strings.HasSuffix(first, "first") {
-		t.Fatal(first)
-	}
-	if got := s.consume("second"); got != "second" {
-		t.Fatal(got)
-	}
-	if len(s.notice(tui.Theme{}, 80)) != 0 {
-		t.Fatal("notice survived consumption")
+	s.disarm()
+	s.applyRefresh(s.mark("/w"), "/w", s.fetch("/w", true), nil)
+	if s.pending || len(s.notice(tui.Theme{}, 80)) != 0 {
+		t.Fatal("refresh re-armed disarmed pins")
 	}
 	// /clear and /cd re-arm.
-	s.arm(true, "/w", nil)
-	if !strings.Contains(s.consume("after clear"), "Inspect carefully.") {
+	s.armFetched(s.fetch("/w", true), nil)
+	if !s.pending || len(s.selected) != 1 || len(s.notice(tui.Theme{}, 80)) == 0 {
 		t.Fatal("re-arm did not restore pins")
 	}
-	// Resume/import/fork disarm even after arming.
-	s.arm(true, "/w", nil)
-	s.arm(false, "/w", nil)
-	if got := s.consume("resumed"); got != "resumed" {
-		t.Fatal("resume reinjected pins")
-	}
-	// Refresh (model swap, /skills) never re-arms a consumed state.
-	s.refresh("/w", nil)
-	if got := s.consume("later"); got != "later" {
-		t.Fatal("refresh re-armed pins")
-	}
-	// No loader means nothing is ever pending.
 	none := newSkillPinState(nil, nil, reviewSnapshot)
-	none.arm(true, "/w", nil)
-	if got := none.consume("x"); got != "x" {
-		t.Fatal(got)
+	none.armFetched(none.fetch("/w", true), nil)
+	if none.pending {
+		t.Fatal("pins pending without a loader")
 	}
 }
 
