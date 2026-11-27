@@ -143,6 +143,21 @@ func TestPredictNextPromptSkipsCancelledTurn(t *testing.T) {
 	require.Empty(t, text)
 }
 
+func TestPredictNextPromptSkipsExtensionBlockedTurn(t *testing.T) {
+	c, ctx, goal, _ := rescueController(t)
+	goal.EXPECT().goalAfterTurn(mock.MatchedBy(func(end core.EvTurnEnd) bool {
+		return end.Stop == provider.StopError && end.Err != nil && end.Err.Error() == "blocked by guard"
+	})).Return().Once()
+	ag := predictAgentWithoutCalls(t)
+	ag.BeforeTurn = func(int) (bool, string) { return false, "blocked by guard" }
+	require.NoError(t, c.call(ctx, func() { c.turn.agent = ag }))
+	require.NoError(t, c.Submit(ctx, Input{Text: "go"}))
+	waitIdle(t, c, ctx)
+	text, err := c.PredictNextPrompt(ctx)
+	require.NoError(t, err)
+	require.Empty(t, text)
+}
+
 // blockingPredictAgent returns an agent whose first Stream signals started
 // and blocks until its ctx ends; later Streams answer reply.
 func blockingPredictAgent(t *testing.T, started chan<- struct{}, reply string) (*core.Agent, *providermocks.MockClient) {

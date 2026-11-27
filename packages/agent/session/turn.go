@@ -26,7 +26,8 @@ type turnState struct {
 	next       uint64
 	projection turnInfoProjection
 	end        core.EvTurnEnd
-	// lastFailed records the run outcome, which can differ from the last step end.
+	endSeen    bool
+	// lastFailed accounts for both the run result and the final step.
 	lastFailed bool
 	// input is the fresh prompt of the running turn, kept for rescue retries.
 	input *Input
@@ -310,6 +311,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 	c.turn.lastFailed = false
 	c.turn.live = LiveTurn{Origin: in.Origin}
 	c.turn.end = core.EvTurnEnd{}
+	c.turn.endSeen = false
 	c.turn.started = c.deps.Clock()
 	c.logger().Info("turn started", "origin", logOrigin(in.Origin), "continuing", continuing)
 	c.turn.input = nil
@@ -354,11 +356,15 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 func (c *Controller) finishTurn(ctx context.Context, err error) {
 	origin := c.turn.live.Origin
 	duration := c.deps.Clock().Sub(c.turn.started)
-	c.turn.lastFailed = err != nil || ctx.Err() != nil
+	c.turn.lastFailed = err != nil || ctx.Err() != nil ||
+		(c.turn.endSeen && (c.turn.end.Err != nil || c.turn.end.Stop != provider.StopEnd))
 	if c.turn.lastFailed {
 		cause := err
 		if cause == nil {
 			cause = ctx.Err()
+		}
+		if cause == nil {
+			cause = c.turn.end.Err
 		}
 		c.logger().Warn("turn failed", "origin", logOrigin(origin), "duration", duration, "error_category", errorCategory(cause))
 	} else {
@@ -540,6 +546,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 		c.publishQueue()
 	case core.EvTurnEnd:
 		c.turn.end = e
+		c.turn.endSeen = true
 	case core.EvTurnStart:
 		c.turn.live.TurnID = e.TurnID
 	case core.EvAssistantStart:

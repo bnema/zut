@@ -362,3 +362,75 @@ func TestDeclinedTurnRescueAloneReportsOriginalError(t *testing.T) {
 	waitIdle(t, c, ctx)
 	require.Empty(t, reported)
 }
+
+func TestPredictNextPromptRescueLifecycle(t *testing.T) {
+	for _, outcome := range []string{"success", "declined", "failed retry"} {
+		t.Run(outcome, func(t *testing.T) {
+			c, ctx, goal, confirm := rescueController(t)
+			goal.EXPECT().goalAfterTurn(mock.MatchedBy(func(end core.EvTurnEnd) bool {
+				return (end.Err == nil) == (outcome == "success")
+			})).Return().Once()
+			asked, answer := make(chan struct{}), make(chan struct{})
+			confirm.EXPECT().awaitPending(mock.Anything, mock.MatchedBy(func(r PendingRequest) bool { return r.Kind == "rescue" })).
+				RunAndReturn(func(rescueCtx context.Context, _ PendingRequest) ([]tools.QuestionAnswer, error) {
+					close(asked)
+					select {
+					case <-answer:
+					case <-rescueCtx.Done():
+						return nil, rescueCtx.Err()
+					}
+					if outcome == "declined" {
+						return nil, tools.ErrQuestionsDeclined
+					}
+					return []tools.QuestionAnswer{{Custom: "openai/new"}}, nil
+				}).Once()
+			builder := newMockAgentBuilderLocal(t)
+			started, release := make(chan struct{}), make(chan struct{})
+			client := providermocks.NewMockClient(t)
+			if outcome != "declined" {
+				client.EXPECT().Name().Return("openai").Maybe()
+				client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(turnCtx context.Context, _ provider.Request) (<-chan provider.Event, error) {
+					close(started)
+					select {
+					case <-release:
+					case <-turnCtx.Done():
+						return nil, turnCtx.Err()
+					}
+					if outcome == "failed retry" {
+						return nil, errors.New("retry failed")
+					}
+					return reply("turn reply"), nil
+				}).Once()
+				ag := core.NewAgent(client, "new", "", nil)
+				ag.MaxRetries = 0
+				builder.EXPECT().BuildAgentForRescue("openai", "new").Return(ag, "openai", "new", nil).Once()
+			}
+			old := rateLimitedAgent(t)
+			require.NoError(t, c.call(ctx, func() { c.turn.agent, c.deps.AgentBuilder = old, builder }))
+			require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
+			waitStarted(t, ctx, asked)
+			assertSkipped := func() {
+				t.Helper()
+				text, err := c.PredictNextPrompt(ctx)
+				require.NoError(t, err)
+				require.Empty(t, text)
+			}
+			assertSkipped() // Waiting for the rescue model choice.
+			close(answer)
+			if outcome != "declined" {
+				waitStarted(t, ctx, started)
+				assertSkipped() // The retry is still running.
+				close(release)
+			}
+			waitIdle(t, c, ctx)
+			if outcome != "success" {
+				assertSkipped()
+				return
+			}
+			client.EXPECT().Stream(mock.Anything, mock.Anything).Return(reply("run the tests"), nil).Once()
+			text, err := c.PredictNextPrompt(ctx)
+			require.NoError(t, err)
+			require.Equal(t, "run the tests", text)
+		})
+	}
+}
