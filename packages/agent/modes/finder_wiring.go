@@ -176,7 +176,7 @@ func (i *Interactive) handleFinderResumeKey(k tui.Key) {
 	}
 	i.mu.Unlock()
 	if choice == resumeChoiceCancel {
-		i.dropPendingFinderJump()
+		i.finderExecuteResume(resumePlan{}, choice)
 	} else if choice != resumeChoiceNone {
 		i.finderExecuteResume(confirm.plan, choice)
 	}

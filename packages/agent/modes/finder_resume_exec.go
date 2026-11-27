@@ -25,6 +25,12 @@ type pendingFinderJump struct {
 func (i *Interactive) finderOpenItem(item finderItem, hit int) {
 	jump := &pendingFinderJump{path: item.Key}
 	i.mu.Lock()
+	if i.sessionLoading {
+		i.mu.Unlock()
+		i.closeFinder()
+		i.setFinderStatusErr(finderSessionLoadingMsg)
+		return
+	}
 	if i.finder != nil {
 		jump.terms, _ = sessionindex.ParseQuery(i.finder.Query())
 	}
@@ -124,8 +130,19 @@ func (i *Interactive) finderJumpHere(jump *pendingFinderJump) {
 
 // finderExecuteResume runs the chosen way to open plan.
 func (i *Interactive) finderExecuteResume(plan resumePlan, choice resumeChoice) {
+	i.mu.Lock()
+	loading := i.sessionLoading
 	if choice == resumeChoiceCancel || choice == resumeChoiceNone {
-		i.dropPendingFinderJump()
+		// An in-flight checkout owns the jump until its result is applied.
+		if !loading {
+			i.pendingFinderJump = nil
+		}
+		i.mu.Unlock()
+		return
+	}
+	i.mu.Unlock()
+	if loading {
+		i.setFinderStatusErr(finderSessionLoadingMsg)
 		return
 	}
 	port := i.portMode.Load()
@@ -297,6 +314,8 @@ func joinStatus(a, b string) string {
 	}
 	return a + " · " + b
 }
+
+const finderSessionLoadingMsg = "already switching sessions"
 
 const finderResumeBusyMsg = "wait for the active work to finish before resuming a session"
 

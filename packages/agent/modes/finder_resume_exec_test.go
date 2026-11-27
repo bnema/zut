@@ -292,12 +292,15 @@ func TestFinderPortSwitchRunsJumpAfterHydrate(t *testing.T) {
 		Messages: finderExecMessages(),
 	}, nil).Once()
 	expectPortSubscribe(target, make(chan session.Event), nil)
-	client.EXPECT().Attach(mock.Anything, session.ID("target")).Return(target, nil).Once()
+	entered, release := expectHeldFinderAttach(client, target, nil)
 
 	i.finderOpenItem(finderExecItem(path), 0)
 	runLoopCall(t, i)
 	i.handleFinderResumeKey(tui.Key{Kind: tui.KeyRune, Rune: 'y'})
 	runLoopCall(t, i)
+	waitClosed(t, entered, "Finder attach started")
+	checkFinderPickDuringCheckout(t, i, other)
+	close(release)
 	res := awaitResumeResult(t, i)
 	require.NoError(t, res.err)
 	require.False(t, i.applySessionResult(context.Background(), res))
@@ -446,19 +449,67 @@ func TestFinderPortForkFailureRemovesOrphan(t *testing.T) {
 	cwd, other := t.TempDir(), t.TempDir()
 	i, client, root := newFinderExecPort(t, cwd)
 	path := newTreeTestSession(t, root, other, finderExecMessages())
-	specs := expectPortCreate(t, client, path)
+	client.EXPECT().List(mock.Anything).Return(nil, nil).Once()
+	client.EXPECT().Create(mock.Anything, mock.Anything).Return(session.Info{ID: "target"}, nil).Once()
+	entered, release := expectHeldFinderAttach(client, nil, context.Canceled)
 	i.finderOpenItem(finderExecItem(path), 0)
 	runLoopCall(t, i)
 	i.handleFinderResumeKey(tui.Key{Kind: tui.KeyRune, Rune: 'n'})
 	runLoopCall(t, i)
-	spec := <-specs
-	_, err := os.Stat(spec.ResumePath)
+	runLoopCall(t, i)
+	waitClosed(t, entered, "Finder fork attach started")
+	fork := i.pendingFinderJump.forkPath
+	_, err := os.Stat(fork)
 	require.NoError(t, err, "fork written before resume")
+	checkFinderPickDuringCheckout(t, i, other)
+	close(release)
 	res := awaitResumeResult(t, i)
 	require.Error(t, res.err)
 	i.applySessionResult(context.Background(), res)
-	_, err = os.Stat(spec.ResumePath)
+	_, err = os.Stat(fork)
 	require.True(t, os.IsNotExist(err), "orphan fork removed")
 	_, err = os.Stat(path)
 	require.NoError(t, err, "original kept")
+}
+
+func expectHeldFinderAttach(client *mockSessionClient, target session.Port, err error) (entered, release chan struct{}) {
+	entered, release = make(chan struct{}), make(chan struct{})
+	client.EXPECT().Attach(mock.Anything, session.ID("target")).RunAndReturn(func(ctx context.Context, _ session.ID) (session.Port, error) {
+		close(entered)
+		select {
+		case <-release:
+			return target, err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}).Once()
+	return entered, release
+}
+
+func checkFinderPickDuringCheckout(t *testing.T, i *Interactive, other string) {
+	t.Helper()
+	require.True(t, i.sessionLoading)
+	jump := i.pendingFinderJump
+	require.NotNil(t, jump)
+	item := finderExecItem(filepath.Join(other, "second.jsonl"))
+	item.Live, item.LiveID, item.LiveCWD = true, "second", other
+	finderSearchQuery(t, i, "second") // Reopen Finder while the attach is held.
+	i.finderOpenItem(item, 0)
+	require.Same(t, jump, i.pendingFinderJump, "a new pick must not replace the in-flight jump")
+	require.False(t, i.finderResume.Active())
+	require.Contains(t, i.statusErr, "already switching sessions")
+
+	// Exercise the confirmation handler with a dialog that was already staged.
+	plan := resumePlan{Path: item.Key, Live: true, LiveID: item.LiveID, TargetCWD: other, CurrentCWD: i.cfg.CWD}
+	for _, key := range []tui.Key{{Kind: tui.KeyRune, Rune: 'y'}, {Kind: tui.KeyEsc}} {
+		i.statusErr = ""
+		i.openFinderResume(plan)
+		require.True(t, i.finderResume.Active())
+		i.handleFinderResumeKey(key)
+		require.False(t, i.finderResume.Active())
+		require.Same(t, jump, i.pendingFinderJump)
+		if key.Kind == tui.KeyRune {
+			require.Contains(t, i.statusErr, "already switching sessions")
+		}
+	}
 }
