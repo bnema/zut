@@ -522,7 +522,7 @@ TUI and messaging commands ignore name case, not argument case. Type `/` in the 
 - `/logout openai-codex` clears ChatGPT/Codex subscription auth but preserves a public OpenAI API key. `/logout kimi` also disables fallback to the official Kimi Code CLI token until you log in to Kimi through zut again.
 - `/llama` appears after llama.cpp login is configured. Connect to the router, load/unload/remove cached models, or search/download Hugging Face GGUFs with live progress.
 - `/study` runs "Read and understand everything in the current directory." before targeted questions. Supply a typed, drag-dropped, or `@`-selected path to narrow it: `/study [dir:packages/]`, `/study cmd/zut/main.go`.
-- `/telegram [connect|disconnect|status]` opens a picker without an argument. When connected, paired-user DMs become prompts in the running session; assistant replies are mirrored to Telegram.
+- `/telegram [connect|disconnect]` opens a picker without an argument. When connected, paired-user DMs become prompts in the running session; assistant replies are mirrored to Telegram.
 
 Extension commands appear below a divider in autocomplete, sorted by name.
 
@@ -1439,7 +1439,7 @@ Both modes run in the daemon: bridge the current TUI session, or run a separate 
 
 ### From inside the TUI
 
-`/telegram` opens **connect**, **disconnect**, **status**. Direct commands: `/telegram connect`, `/telegram disconnect`, `/telegram status` (alias `/tg`).
+`/telegram` opens **connect**, **disconnect**. Direct commands: `/telegram connect`, `/telegram disconnect` (alias `/tg`).
 
 When connected:
 - Paired-user DMs prompt the same session; switch between phone and terminal.

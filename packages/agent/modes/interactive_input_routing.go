@@ -10,7 +10,6 @@ import (
 
 	"github.com/bnema/zut/packages/agent/extproto"
 	sessionpkg "github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 )
@@ -637,7 +636,7 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 			i.armCtrlCExit()
 			return true, false
 		}
-		if i.port != nil && (i.busy || portClear || (i.ed.IsEmpty() && len(i.queued) == 0)) {
+		if i.port != nil && (i.busy || portClear || i.ed.IsEmpty()) {
 			i.mu.Lock()
 			i.daemonExitMenu = true
 			i.statusOK, i.statusErr = daemonExitPrompt, ""
@@ -741,21 +740,13 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 			}
 			break
 		}
+		// A running !command (or a session not yet attached) cancels its
+		// own context; daemon-queued input stays queued.
 		i.mu.Lock()
 		busyCancel := i.busy && i.cancelTurn != nil
 		cancelTurn := i.cancelTurn
-		var restoreQueued core.QueuedMessage
-		var hasRestoreQueued bool
-		if busyCancel {
-			// Keep the most recently queued follow-up as an editable draft
-			// instead of losing it with the cancelled turn's stale queue.
-			restoreQueued, hasRestoreQueued = i.popQueuedUserMessageLocked()
-		}
 		i.mu.Unlock()
 		if busyCancel {
-			if hasRestoreQueued {
-				i.restoreQueuedMessageToEditor(restoreQueued)
-			}
 			cancelTurn()
 			// If a confirm dialog is pending, refuse it so the agent
 			// goroutine unblocks and the context cancellation can
@@ -816,15 +807,6 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 				i.mu.Unlock()
 				if hasQueued {
 					i.portSlideBackQueued(ctx, false)
-					return true, false
-				}
-			}
-			if i.port == nil {
-				i.mu.Lock()
-				message, ok := i.popQueuedUserMessageLocked()
-				i.mu.Unlock()
-				if ok && i.restoreQueuedMessageToEditor(message) {
-					i.invalidate()
 					return true, false
 				}
 			}

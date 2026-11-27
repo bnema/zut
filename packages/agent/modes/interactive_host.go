@@ -17,19 +17,12 @@ import (
 // to 30s for the extension, plus a margin for the round trip.
 const extensionCommandTimeout = 35 * time.Second
 
-// routeExtensionCommand handles a slash command that is not built in. With a
-// session catalog, unknown names fail locally without an RPC; without one
-// (older daemon, or none registered) the session decides. unknown is the
-// caller's status line for an unknown command.
+// routeExtensionCommand handles a slash command that is not built in. The
+// session decides: the Info catalog only feeds completion, since it can lag
+// an extension that registers after the last Info. A session refusal for an
+// unknown name becomes the caller's unknown status line.
 func (i *Interactive) routeExtensionCommand(head, args, unknown string) {
 	name := strings.TrimPrefix(head, "/")
-	i.mu.Lock()
-	catalog := i.portInfo.ExtensionCommands
-	i.mu.Unlock()
-	if catalog != nil && !hasExtensionCommand(catalog, name) {
-		i.ReportError(errors.New(unknown))
-		return
-	}
 	parent := i.runCtx
 	if parent == nil {
 		parent = context.Background()
@@ -45,21 +38,12 @@ func (i *Interactive) routeExtensionCommand(head, args, unknown string) {
 		err := port.InvokeExtensionCommand(ctx, name, args)
 		switch {
 		case err == nil:
-		case catalog == nil && unknownExtensionCommandErr(err):
+		case unknownExtensionCommandErr(err):
 			i.ReportError(errors.New(unknown))
 		default:
 			i.ReportError(fmt.Errorf("extension /%s: %w", name, err))
 		}
 	}()
-}
-
-func hasExtensionCommand(catalog []session.ExtensionCommand, name string) bool {
-	for _, c := range catalog {
-		if strings.EqualFold(c.Name, name) {
-			return true
-		}
-	}
-	return false
 }
 
 // unknownExtensionCommandErr reports the session's refusals for a name no
@@ -185,22 +169,6 @@ func (i *Interactive) submitOrQueueMessage(message core.QueuedMessage, userInput
 		origin = session.InputOriginUser
 	}
 	i.portSubmitInput(i.runCtx, session.Input{Text: message.Text, Images: message.Images, HostEvent: message.HostEvent, Mode: session.SubmitModeAuto, Origin: origin})
-}
-
-// popQueuedUserMessageLocked leaves host reports queued for the agent.
-// The caller must hold i.mu, as with the queue's enqueue and teardown paths.
-func (i *Interactive) popQueuedUserMessageLocked() (core.QueuedMessage, bool) {
-	for index := len(i.queued) - 1; index >= 0; index-- {
-		if i.queued[index].HostEvent {
-			continue
-		}
-		message := i.queued[index]
-		copy(i.queued[index:], i.queued[index+1:])
-		i.queued[len(i.queued)-1] = core.QueuedMessage{}
-		i.queued = i.queued[:len(i.queued)-1]
-		return message, true
-	}
-	return core.QueuedMessage{}, false
 }
 
 func (i *Interactive) ChangelogVersion() string {

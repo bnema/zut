@@ -39,8 +39,9 @@ func (i *Interactive) portSubmit(ctx context.Context, text string, images []prov
 	i.portSubmitInput(ctx, session.Input{Text: text, Images: images, Mode: session.SubmitModeAuto, Origin: session.InputOriginUser})
 }
 
-// portSubmitGenerated submits a client-generated prompt (/study, an extension
-// prompt action) that must not consume pinned skills.
+// portSubmitGenerated submits a client-generated prompt that must not consume
+// pinned skills; /study is the only caller (extension prompt actions are
+// submitted by the session).
 func (i *Interactive) portSubmitGenerated(ctx context.Context, text string) {
 	i.portSubmitInput(ctx, session.Input{Text: text, Mode: session.SubmitModeAuto, Origin: session.InputOriginUser, NoSkillPins: true})
 }

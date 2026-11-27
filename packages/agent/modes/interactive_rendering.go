@@ -826,7 +826,7 @@ func (i *Interactive) redraw() {
 	// in flight. Shown directly above the status bar so they're close
 	// to the editor but don't push the chat around.
 	var queue []string
-	queued := append([]core.QueuedMessage(nil), i.queued...)
+	var queued []core.QueuedMessage
 	for _, q := range i.portQueue {
 		queued = append(queued, core.QueuedMessage{Text: q.Input.Text, Images: q.Input.Images, HostEvent: q.Input.HostEvent})
 	}

@@ -46,19 +46,31 @@ func TestRunSlashExtensionCommandErrorToStatus(t *testing.T) {
 	waitFor(t, "status error", func() bool { return statusErrOf(i) == "extension /deploy: boom" })
 }
 
-// With a catalog, an unknown name fails locally without any RPC (the mock
-// has no InvokeExtensionCommand expectation).
-func TestUnknownCommandWithCatalogSkipsRPC(t *testing.T) {
+// A name missing from the catalog still reaches the session (an extension
+// may have registered after the last Info); the session's refusal becomes
+// the unknown-command status on both slash paths.
+func TestUnknownCommandWithCatalogAsksSession(t *testing.T) {
 	port := sessionmocks.NewMockPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: extCatalogInfo(session.ExtensionCommand{Name: "deploy"})}, InteractiveConfig{})
+	unknown := errors.New("zut daemon: unknown extension command: nope")
+	port.EXPECT().InvokeExtensionCommand(mock.Anything, "nope", "").Return(unknown).Once()
 	i.runSlash(context.Background(), "/nope")
-	require.Equal(t, "unknown command: /nope", statusErrOf(i))
+	waitFor(t, "runSlash unknown status", func() bool { return statusErrOf(i) == "unknown command: /nope" })
+
+	port.EXPECT().InvokeExtensionCommand(mock.Anything, "nope", "arg").Return(unknown).Once()
 	i.mu.Lock()
 	i.ed.SetValue("/nope arg")
 	i.mu.Unlock()
 	i.handleSubmit(context.Background())
-	require.Equal(t, "unknown command /nope — type /help to see the list", statusErrOf(i))
-	port.AssertNotCalled(t, "InvokeExtensionCommand", mock.Anything, mock.Anything, mock.Anything)
+	waitFor(t, "submit unknown status", func() bool {
+		return statusErrOf(i) == "unknown command /nope — type /help to see the list"
+	})
+
+	// A late-registered command runs even though the catalog lacks it.
+	called := make(chan struct{})
+	port.EXPECT().InvokeExtensionCommand(mock.Anything, "late", "").RunAndReturn(func(context.Context, string, string) error { close(called); return nil }).Once()
+	i.runSlash(context.Background(), "/late")
+	waitSignal(t, called, "InvokeExtensionCommand(late)")
 }
 
 // An older daemon sends no catalog: the client still tries the RPC and maps
@@ -137,4 +149,48 @@ func TestExtensionPanelCloseFailureClosesLocally(t *testing.T) {
 	runLoopCall(t, i)
 	require.False(t, i.extPanel.Active())
 	require.Equal(t, "extension panel todo: gone", statusErrOf(i))
+}
+
+// Panel keys reach the session in typing order: the second send waits for
+// the first to finish even while the first is blocked.
+func TestExtensionPanelKeysKeepOrder(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1"}}, InteractiveConfig{})
+	openTestPanel(i)
+	firstStarted, releaseFirst, firstDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	secondStarted := make(chan struct{})
+	var overtook bool
+	port.EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", extproto.PanelKeyFromHost{Type: "panel_key", PanelID: "todos", Key: "rune", Text: "a"}).
+		RunAndReturn(func(context.Context, string, string, extproto.PanelKeyFromHost) error {
+			close(firstStarted)
+			<-releaseFirst
+			close(firstDone)
+			return nil
+		}).Once()
+	port.EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", extproto.PanelKeyFromHost{Type: "panel_key", PanelID: "todos", Key: "rune", Text: "b"}).
+		RunAndReturn(func(context.Context, string, string, extproto.PanelKeyFromHost) error {
+			select {
+			case <-firstDone:
+			default:
+				overtook = true
+			}
+			close(secondStarted)
+			return nil
+		}).Once()
+	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyRune, Rune: 'a'})
+	waitSignal(t, firstStarted, "first ExtensionPanelInput")
+	// The second key is enqueued while the first send is still blocked.
+	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyRune, Rune: 'b'})
+	i.mu.Lock()
+	tail := i.panelInputTail
+	i.mu.Unlock()
+	select {
+	case <-secondStarted:
+		t.Fatal("second panel key was sent before the first finished")
+	default:
+	}
+	close(releaseFirst)
+	waitSignal(t, secondStarted, "second ExtensionPanelInput")
+	<-tail
+	require.False(t, overtook, "second panel key started before the first returned")
 }

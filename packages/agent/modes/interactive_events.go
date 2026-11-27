@@ -548,6 +548,11 @@ func toolResultText(r core.ToolResult) string {
 // applyInfoLocked projects session.Info onto the status-bar view state.
 func (i *Interactive) applyInfoLocked(info session.Info) {
 	previousResidents := i.portInfo.Residents
+	// Skills are discovered per workspace; a cwd change by any client
+	// makes the cached list stale.
+	if info.CWD != i.portInfo.CWD {
+		i.dropSkillListLocked()
+	}
 	i.portInfo = info
 	if info.SkillPins != nil {
 		i.addSkillPinWarningsLocked(info.SkillPins.Warnings)
@@ -1055,6 +1060,7 @@ func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult)
 			return true
 		}
 		i.sessionGen++
+		i.resetSkillPinsLocked()
 		i.closeSearchReaderLocked()
 		if i.subCancel != nil {
 			i.subCancel()
@@ -1081,6 +1087,7 @@ func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult)
 			return false
 		}
 		i.sessionGen++
+		i.resetSkillPinsLocked()
 		i.closeSearchReaderLocked()
 		// Cancelling the old controlling stream releases it (detach).
 		if i.subCancel != nil {
@@ -1134,6 +1141,7 @@ func (i *Interactive) SwitchSession(ctx context.Context, id session.ID, port ses
 	i.stopSubscription()
 	i.mu.Lock()
 	i.sessionGen++
+	i.resetSkillPinsLocked()
 	i.closeSearchReaderLocked()
 	i.port = port
 	i.sessionID = id

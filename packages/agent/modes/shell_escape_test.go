@@ -6,6 +6,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -79,4 +80,31 @@ func TestShellEscapeCommand(t *testing.T) {
 				c.in, cmd, ok, c.wantCmd, c.wantOK)
 		}
 	}
+}
+
+// Esc during a running !command cancels the RunShell context; it never
+// recalls queued input (no SlideBackQueued expectation on the mock), even
+// though the daemon reports the session as running.
+func TestShellEscapeEscCancelsRunShell(t *testing.T) {
+	i, port := newPortShellInteractive(t)
+	entered, cancelled := make(chan struct{}), make(chan struct{})
+	port.EXPECT().RunShell(mock.Anything, "sleep 100").RunAndReturn(func(ctx context.Context, _ string) (session.ShellResult, error) {
+		close(entered)
+		<-ctx.Done()
+		close(cancelled)
+		return session.ShellResult{Cancelled: true}, nil
+	}).Once()
+	i.startShellEscape(context.Background(), "sleep 100")
+	waitSignal(t, entered, "RunShell")
+	i.mu.Lock()
+	i.applyInfoLocked(session.Info{ID: "shell", Run: session.RunStateRunning})
+	i.mu.Unlock()
+	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyEsc})
+	waitSignal(t, cancelled, "RunShell context cancellation")
+	waitFor(t, "shell finished", func() bool {
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		return !i.shellRunning
+	})
+	port.AssertNotCalled(t, "SlideBackQueued", mock.Anything)
 }

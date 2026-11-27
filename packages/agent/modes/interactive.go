@@ -423,11 +423,10 @@ type Interactive struct {
 	rend            *tui.Renderer
 
 	mu sync.Mutex
-	// --- L16 SHIM: DOMAIN fields from the R1 table (queued, runCtx,
-	// pending*, autoCompacting, goalStatus, cumUsage, activity,
-	// lastCtxInput, busy, cancelTurn). In Port mode they are either unused
-	// or written only as view projections of session.Info (busy, cumUsage,
-	// lastCtxInput, goalStatus, activity label).
+	// Turn state below (busy, autoCompacting, goalStatus, cumUsage,
+	// activity, lastCtxInput) is a view projection of session.Info and
+	// events; the daemon owns the turn and its queue (portQueue).
+	// cancelTurn only cancels a client-run call such as a !command.
 	// stream owns the paced live assistant text and decides how much of
 	// the transcript is visible while that text is on screen.
 	stream       streamPresenter
@@ -512,14 +511,9 @@ type Interactive struct {
 	// pendingFinderJump runs after a finder resume (finder_resume_exec.go).
 	pendingFinderJump *pendingFinderJump
 
-	// Messages typed while a turn is in flight. Each is delivered as
-	// steering input at the next safe model/tool boundary. Rendered
-	// above the status bar as "sliding in: ..." chips.
-	queued []core.QueuedMessage
-
-	// runCtx is the top-level context passed to Run(). Follow-up turns
-	// drained from `queued` are started against this context so they
-	// survive past the ctx of the key event that enqueued them.
+	// runCtx is the top-level context passed to Run(). Asynchronous
+	// session calls started from key handlers use it so they survive past
+	// the ctx of the key event.
 	runCtx context.Context
 
 	// autoCompacting is true while a model-triggered compaction is in

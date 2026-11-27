@@ -19,13 +19,17 @@ import (
 // them instead of their expansion. Guarded by i.mu.
 //
 // The list is fetched on /skills, on every new /skill: autocomplete, after a
-// pin toggle and when /skill:<name> misses it; /cd, /reload-ext and session
-// switches drop it. Between fetches it may be stale, for example after a
+// pin toggle and when /skill:<name> misses it; a session cwd change (Info,
+// from any client), /reload-ext and session switches drop it. Drafts belong
+// to the attached session and are cleared on a switch. Between fetches it may be stale, for example after a
 // SKILL.md edit, until the next of those refreshes.
 type skillPinState struct {
 	list   []*skills.Skill
 	gen    uint64 // sessionGen the list belongs to
 	listOK bool
+	// drops counts dropSkillListLocked calls, so a list fetched before a
+	// drop is not cached after it.
+	drops  uint64
 	drafts []string
 }
 
@@ -46,6 +50,14 @@ func (i *Interactive) cachedSkillsLocked() ([]*skills.Skill, bool) {
 // dropSkillListLocked forgets the cached list (cwd or extension changes).
 func (i *Interactive) dropSkillListLocked() {
 	i.skillPins.list, i.skillPins.listOK = nil, false
+	i.skillPins.drops++
+}
+
+// resetSkillPinsLocked forgets the list and drafts of the previous session
+// on a session switch. The caller holds i.mu.
+func (i *Interactive) resetSkillPinsLocked() {
+	i.dropSkillListLocked()
+	i.skillPins.drafts = nil
 }
 
 // startSkillListLocked lists the session's skills off the render loop and
@@ -53,7 +65,7 @@ func (i *Interactive) dropSkillListLocked() {
 // meanwhile. A successful result refreshes the cache first. The caller holds
 // i.mu.
 func (i *Interactive) startSkillListLocked(apply func(list []*skills.Skill, res session.SkillList, err error)) {
-	gen, port, parent := i.sessionGen, i.port, i.runCtx
+	gen, drops, port, parent := i.sessionGen, i.skillPins.drops, i.port, i.runCtx
 	if port == nil {
 		return
 	}
@@ -75,7 +87,9 @@ func (i *Interactive) startSkillListLocked(apply func(list []*skills.Skill, res 
 			var list []*skills.Skill
 			if err == nil {
 				list = skillsFromEntries(res.Skills)
-				i.skillPins.list, i.skillPins.gen, i.skillPins.listOK = list, gen, true
+				if drops == i.skillPins.drops {
+					i.skillPins.list, i.skillPins.gen, i.skillPins.listOK = list, gen, true
+				}
 			}
 			i.mu.Unlock()
 			apply(list, res, err)

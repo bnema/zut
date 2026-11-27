@@ -177,13 +177,10 @@ func (i *Interactive) canCommitSessionTreeSelection() bool {
 	return i.currentSessionPath() != ""
 }
 
-// hasQueuedInputLocked reports queued input of the attached session, or of
-// the client-side queue before one is attached. Callers hold i.mu.
+// hasQueuedInputLocked reports queued input of the attached session; the
+// daemon owns the queue. Callers hold i.mu.
 func (i *Interactive) hasQueuedInputLocked() bool {
-	if i.port != nil {
-		return len(i.portQueue) != 0
-	}
-	return len(i.queued) != 0
+	return len(i.portQueue) != 0
 }
 
 // sessionTreeBackendReady reports whether the attached daemon session is idle.

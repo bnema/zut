@@ -193,3 +193,55 @@ func TestInputHistoryShowsRawPinnedDraft(t *testing.T) {
 	history := i.inputHistory()
 	require.Equal(t, []string{"user draft", lookalike, skills.PreloadPrompt(selected, "unrecorded")}, history)
 }
+
+// A session cwd change (from this or another client) drops the cached skill
+// list; an Info with the same cwd keeps it.
+func TestSkillListCacheDroppedOnCWDChange(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	port.EXPECT().SkillList(mock.Anything).Return(reviewSkillList(), nil).Once()
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", CWD: "/a"}}, InteractiveConfig{})
+	i.openSkillsDialog()
+	runLoopCall(t, i)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	_, ok := i.cachedSkillsLocked()
+	require.True(t, ok)
+	i.applyInfoLocked(session.Info{ID: "s1", CWD: "/a", Run: session.RunStateRunning})
+	_, ok = i.cachedSkillsLocked()
+	require.True(t, ok, "same cwd keeps the list")
+	i.applyInfoLocked(session.Info{ID: "s1", CWD: "/b"})
+	_, ok = i.cachedSkillsLocked()
+	require.False(t, ok, "a cwd change drops the list")
+}
+
+// A list fetched before a drop is shown to its caller but not cached.
+func TestSkillListFetchedBeforeDropIsNotCached(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	port.EXPECT().SkillList(mock.Anything).Return(reviewSkillList(), nil).Once()
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", CWD: "/a"}}, InteractiveConfig{})
+	i.openSkillsDialog()
+	i.mu.Lock()
+	i.applyInfoLocked(session.Info{ID: "s1", CWD: "/b"})
+	i.mu.Unlock()
+	runLoopCall(t, i)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	_, ok := i.cachedSkillsLocked()
+	require.False(t, ok)
+}
+
+// Pinned drafts belong to the attached session and go with it.
+func TestPinnedDraftsClearedOnSessionSwitch(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: pinnedInfo(session.PinnedSkill{Name: "review"})}, InteractiveConfig{})
+	i.mu.Lock()
+	i.recordPinnedDraftLocked(session.Input{Text: "draft", Origin: session.InputOriginUser})
+	require.Equal(t, []string{"draft"}, i.skillPins.drafts)
+	i.mu.Unlock()
+	next := sessionmocks.NewMockPort(t)
+	i.applySessionResult(context.Background(), sessionResult{kind: sessionResultSwitch, gen: i.sessionGen, id: "next", port: next, events: make(chan session.Event), cancel: func() {},
+		snap: session.Snapshot{Info: session.Info{ID: "next"}}})
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	require.Empty(t, i.skillPins.drafts)
+}
