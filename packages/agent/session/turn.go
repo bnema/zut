@@ -115,7 +115,9 @@ func (c *Controller) Submit(ctx context.Context, in Input) error {
 		if c.isBusy() {
 			human := !in.HostEvent && (in.Origin == InputOriginUser || in.Origin == InputOriginTelegram)
 			steer := in.Mode == SubmitModeSteer || (human && (in.Mode == SubmitModeAuto || in.Mode == ""))
-			if steer && c.turn.busy && c.turn.agent != nil && len(in.Hidden) == 0 {
+			// Armed pins expand at turn start; steering would bypass it, so
+			// the first eligible prompt queues instead.
+			if steer && c.turn.busy && c.turn.agent != nil && len(in.Hidden) == 0 && !c.skillPinsPending(in) {
 				c.turn.next++
 				c.turn.agent.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: in.HostEvent, SubmissionSequence: c.turn.next})
 				c.publishQueue()
@@ -303,6 +305,8 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 		if transform := c.deps.FirstPromptTransform; transform != nil && !in.HostEvent && in.Origin == InputOriginUser {
 			c.deps.FirstPromptTransform = nil
 			in.Text = transform(in.Text)
+		} else if transform == nil && c.skillPinsPending(in) {
+			in.Text = c.consumeSkillPins(in.Text)
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -499,6 +503,8 @@ func mergeQueued(items []QueuedInput) Input {
 	texts := make([]string, 0, len(items))
 	merged.Images = nil
 	for _, q := range items {
+		// The batch opts out of pinned skills only when every item does.
+		merged.NoSkillPins = merged.NoSkillPins && q.Input.NoSkillPins
 		if t := strings.TrimSpace(q.Input.Text); t != "" {
 			texts = append(texts, t)
 		}

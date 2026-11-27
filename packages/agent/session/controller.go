@@ -104,6 +104,7 @@ type Controller struct {
 	predict       predictState
 	settings      settingsState
 	inter         interState
+	pins          skillPinsState
 	turnSeam      turnSeam
 	confirmSeam   confirmSeam
 	goalSeam      goalSeam
@@ -170,6 +171,7 @@ func NewControllerWithOptions(ctx context.Context, deps Deps, opts Options) *Con
 	c.initConfirm()
 	c.initProfiles()
 	c.initAdvisor()
+	c.armSkillPins()
 	c.updateInfo()
 	go func() {
 		defer close(c.done)
@@ -335,6 +337,7 @@ func (c *Controller) updateInfo() {
 		info.SessionPath = c.deps.SessionStore.CurrentSessionPath()
 	}
 	info.Goal, info.PlanStep = c.goalProjection()
+	info.SkillPins = c.pins.view
 	c.info.Store(info)
 }
 
@@ -358,6 +361,10 @@ func (c *Controller) Info() Info {
 	if info.Limits != nil {
 		limits := *info.Limits
 		info.Limits = &limits
+	}
+	if info.SkillPins != nil {
+		pins := SkillPinsInfo{Pending: append([]PinnedSkill(nil), info.SkillPins.Pending...), Warnings: append([]string(nil), info.SkillPins.Warnings...)}
+		info.SkillPins = &pins
 	}
 	return info
 }

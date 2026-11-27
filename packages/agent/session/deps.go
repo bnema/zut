@@ -200,6 +200,9 @@ type Deps struct {
 	// HeadlessOrchestrate marks a headless --orchestrate session: resident
 	// completions use HeadlessCompletionInstruction without a still-running list.
 	HeadlessOrchestrate bool
+	// PreloadSkillPins arms pinned skills for the first genuine user prompt
+	// of this conversation. Ignored while FirstPromptTransform is set.
+	PreloadSkillPins bool
 	// FirstPromptTransform, when set, rewrites the text of the first user
 	// prompt once (headless pinned-skill preload on fresh sessions).
 	FirstPromptTransform                                                                            func(text string) string

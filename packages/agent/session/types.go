@@ -62,6 +62,24 @@ type Info struct {
 	// Limits is the account-wide subscription allowance last reported by the
 	// session's provider. Absent when the provider reports none.
 	Limits *provider.SubscriptionLimits `json:"limits,omitempty"`
+	// SkillPins lists pinned skills armed for the next genuine user prompt.
+	// Nil when nothing is pending, or from older daemons.
+	SkillPins *SkillPinsInfo `json:"skill_pins,omitempty"`
+}
+
+// SkillPinsInfo is the pinned-skill preload awaiting the first genuine user
+// prompt of the conversation.
+type SkillPinsInfo struct {
+	Pending []PinnedSkill `json:"pending,omitempty"`
+	// Warnings report pins that could not be resolved or loaded.
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// PinnedSkill is one pending pinned skill and the scopes that pin it.
+type PinnedSkill struct {
+	Name    string `json:"name"`
+	Project bool   `json:"project,omitempty"`
+	Global  bool   `json:"global,omitempty"`
 }
 
 // Advisor effective modes reported in AdvisorStatus.Effective.
@@ -194,6 +212,10 @@ type Input struct {
 	Mode      SubmitMode            `json:"mode"`
 	Origin    InputOrigin           `json:"origin"`
 	From      *Sender               `json:"from"`
+	// NoSkillPins is set by clients for generated prompts (/study, extension
+	// prompt actions) that must not consume pinned skills. The opt-out
+	// polarity keeps the default behavior for older clients.
+	NoSkillPins bool `json:"no_skill_pins,omitempty"`
 }
 
 // Sender is a terminal-free session contract payload.
