@@ -160,7 +160,7 @@ type Args struct {
 	Prompt string // concatenated positional args
 
 	// StartupPre is an optional zutfile entry.pre value. Interactive
-	// mode auto-submits it once at startup before InitialInput handling.
+	// sessions run it once in the daemon at session creation.
 	StartupPre string
 
 	// AgentName/AgentDataDir/PermissionSet are populated by `zut run`

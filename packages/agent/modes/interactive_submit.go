@@ -26,64 +26,6 @@ func (i *Interactive) Submit(text string) {
 	i.portSubmit(parent, text, nil)
 }
 
-// submitStartupPre runs zutfile entry.pre like a typed submit, except that a
-// prompt does not consume pinned skills: they stay pending for the user.
-func (i *Interactive) submitStartupPre(text string) {
-	if cmd, ok := shellEscapeCommand(text); ok {
-		i.startShellEscape(i.runCtx, cmd)
-		return
-	}
-	parent := i.runCtx
-	if parent == nil {
-		parent = context.Background()
-	}
-	i.portSubmitGenerated(parent, text)
-}
-
-// completeStartupPre applies deferred InitialInput after entry.pre finishes.
-// When AutoSubmitInitial was set, the deferred prompt is submitted; otherwise
-// it only pre-fills the editor (CLI-supplied prompts).
-func (i *Interactive) completeStartupPre() {
-	i.mu.Lock()
-	if !i.awaitingStartupPre {
-		i.mu.Unlock()
-		return
-	}
-	i.awaitingStartupPre = false
-	deferred := i.deferredInitialInput
-	auto := i.autoSubmitDeferred
-	i.deferredInitialInput = ""
-	i.autoSubmitDeferred = false
-	onDone := i.cfg.OnStartupPreDone
-	i.mu.Unlock()
-	if onDone != nil {
-		onDone()
-	}
-	i.startupPreDone <- startupPreResult{deferred: deferred, autoSubmit: auto}
-	i.invalidate()
-}
-
-// applyStartupPreResult runs on the TUI event loop so the editor remains
-// single-threaded. Input entered while resources were reloading wins over the
-// deferred prefill rather than being overwritten.
-func (i *Interactive) applyStartupPreResult(result startupPreResult) {
-	// entry.pre may have added or removed skills.
-	i.mu.Lock()
-	i.dropSkillListLocked()
-	i.mu.Unlock()
-	if result.deferred == "" {
-		return
-	}
-	if result.autoSubmit {
-		i.clearNextPromptSuggestion()
-		i.Submit(result.deferred)
-		return
-	}
-	if i.ed.IsEmpty() {
-		i.ed.SetValue(result.deferred)
-	}
-}
-
 // portRunning reports whether the attached session has cancellable work.
 func (i *Interactive) portRunning() bool {
 	i.mu.Lock()
@@ -98,7 +40,7 @@ func (i *Interactive) portSubmit(ctx context.Context, text string, images []prov
 }
 
 // portSubmitGenerated submits a client-generated prompt (/study, an extension
-// prompt action, zutfile entry.pre) that must not consume pinned skills.
+// prompt action) that must not consume pinned skills.
 func (i *Interactive) portSubmitGenerated(ctx context.Context, text string) {
 	i.portSubmitInput(ctx, session.Input{Text: text, Mode: session.SubmitModeAuto, Origin: session.InputOriginUser, NoSkillPins: true})
 }

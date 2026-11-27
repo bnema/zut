@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/tui"
 )
 
@@ -20,21 +19,5 @@ func TestRenderReloadErrorsPreservesMultilineAlignment(t *testing.T) {
 		if !strings.Contains(line, "  ") {
 			t.Fatalf("continuation line = %q, want indentation", line)
 		}
-	}
-}
-
-func TestStartupExtensionFailureAppearsInChatWithoutEnteringContext(t *testing.T) {
-	i := NewInteractive(InteractiveConfig{
-		Port:                   sessionmocks.NewMockPort(t),
-		Theme:                  tui.Theme{Error: tui.Color256(1)},
-		StartupExtensionErrors: []string{"startup failed: stderr log: /tmp/startup.log"},
-	})
-
-	chat := strings.Join(i.buildChatLocked(30), "\n")
-	if !strings.Contains(chat, "startup failed") || !strings.Contains(chat, "/tmp/startup.log") {
-		t.Fatalf("chat does not contain startup extension failure: %q", chat)
-	}
-	if got := len(i.portMsgs); got != 0 {
-		t.Fatalf("session transcript contains %d startup error message(s), want none", got)
 	}
 }

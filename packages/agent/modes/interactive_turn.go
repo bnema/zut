@@ -111,7 +111,6 @@ func (i *Interactive) startShellEscape(parent context.Context, cmd string) {
 		i.cancelTurn = nil
 		i.drainChatArchiveLocked()
 		pendingIdleWork := i.takePendingIdleWorkLocked()
-		awaitingPre := i.awaitingStartupPre
 		if failed {
 			if cancelled {
 				i.statusErr = "shell command cancelled"
@@ -130,14 +129,11 @@ func (i *Interactive) startShellEscape(parent context.Context, cmd string) {
 		i.mu.Unlock()
 		runPendingIdleWork(pendingIdleWork)
 		i.invalidate()
-		if awaitingPre {
-			i.completeStartupPre()
-		}
 	}()
 }
 
-func mainAlertReason(ctx context.Context, err, turnErr error, stop provider.StopReason, awaitingPre, hasNext, rescue, recovering, autoCompacting bool) alertReason {
-	if awaitingPre || ctx.Err() != nil || hasNext || recovering || autoCompacting {
+func mainAlertReason(ctx context.Context, err, turnErr error, stop provider.StopReason, hasNext, rescue, recovering, autoCompacting bool) alertReason {
+	if ctx.Err() != nil || hasNext || recovering || autoCompacting {
 		return ""
 	}
 	if rescue {

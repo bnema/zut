@@ -941,8 +941,7 @@ func (i *Interactive) installResolvedTheme(resolution tui.ThemeResolution) {
 	i.view.Theme = th
 	i.view.InvalidateRenderCache()
 	i.invalidateChatArchiveRenderLocked()
-	i.chatCacheValid = false
-	i.stableChatCacheValid = false
+	i.chatCache.invalidate()
 	i.ed.Prompt = th.AccentBar(th.Accent)
 	i.ed.GhostStyle = nextPromptGhostStyle(th)
 	i.mu.Unlock()

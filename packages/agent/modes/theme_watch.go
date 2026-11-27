@@ -31,11 +31,7 @@ func (i *Interactive) restartThemeWatch() {
 	}
 	ctx, cancel := context.WithCancel(i.runCtx)
 	i.themeWatchCancel = cancel
-	interval := i.cfg.ThemeWatchInterval
-	if interval <= 0 {
-		interval = themeWatchInterval
-	}
-	go watchThemeSource(ctx, i.cfg.ZutHome, i.cfg.EffectiveThemeName, i.activeThemeSource, interval, i.themeWatchEvents)
+	go watchThemeSource(ctx, i.cfg.ZutHome, i.cfg.EffectiveThemeName, i.activeThemeSource, themeWatchInterval, i.themeWatchEvents)
 }
 
 func (i *Interactive) stopThemeWatch() {

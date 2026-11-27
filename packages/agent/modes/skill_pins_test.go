@@ -76,12 +76,12 @@ func submitted(t *testing.T, ch <-chan session.Input) session.Input {
 	}
 }
 
-// Generated prompts (/study, extension prompt actions, entry.pre) opt out
+// Generated prompts (/study, extension prompt actions) opt out
 // of pinned skills; typed input keeps the default.
 func TestGeneratedPromptsSubmitWithoutSkillPins(t *testing.T) {
 	port := sessionmocks.NewMockPort(t)
 	called := make(chan session.Input, 4)
-	port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error { called <- in; return nil }).Times(4)
+	port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error { called <- in; return nil }).Times(3)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: pinnedInfo(session.PinnedSkill{Name: "review"})}, InteractiveConfig{CWD: t.TempDir()})
 
 	i.runSlash(context.Background(), "/study")
@@ -90,8 +90,6 @@ func TestGeneratedPromptsSubmitWithoutSkillPins(t *testing.T) {
 	in := submitted(t, called)
 	require.True(t, in.NoSkillPins, "extension prompt")
 	require.Equal(t, "do it", in.Text)
-	i.submitStartupPre("prepare")
-	require.True(t, submitted(t, called).NoSkillPins, "entry.pre")
 	i.Submit("typed request")
 	in = submitted(t, called)
 	require.False(t, in.NoSkillPins, "editor submit")

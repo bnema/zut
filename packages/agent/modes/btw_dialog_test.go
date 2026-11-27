@@ -3,69 +3,99 @@ package modes
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/bnema/zut/packages/agent/session"
+	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
-type btwToolTestClient struct {
-	mu       sync.Mutex
-	requests []provider.Request
-	done     chan struct{}
+// btwFork is the mocked forked daemon session behind a /btw dialog.
+type btwFork struct {
+	port      *sessionmocks.MockPort
+	events    chan session.Event
+	submitted chan session.Input
+	released  chan struct{}
 }
 
-func (c *btwToolTestClient) Name() string { return "btw-test" }
+// openBtwFork opens d on a mocked fork and waits until it is attached. A
+// non-empty seed must reach the fork's Submit. Cleanup closes the dialog and
+// waits for the fork to be released.
+func openBtwFork(t *testing.T, d *btwDialog, seed string, invalidate func()) *btwFork {
+	t.Helper()
+	client := newMockSessionClient(t)
+	f := &btwFork{
+		port:      sessionmocks.NewMockPort(t),
+		events:    make(chan session.Event, 16),
+		submitted: make(chan session.Input, 1),
+		released:  make(chan struct{}),
+	}
+	spec := session.CreateSpec{CWD: "/w", Headless: true, NoAdvisor: true}
+	client.EXPECT().Create(mock.Anything, spec).Return(session.Info{ID: "b1"}, nil).Once()
+	client.EXPECT().Attach(mock.Anything, session.ID("b1")).Return(f.port, nil).Once()
+	f.port.EXPECT().Subscribe(mock.Anything, mock.Anything).Return((<-chan session.Event)(f.events), nil).Once()
+	if seed != "" {
+		f.port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error {
+			f.submitted <- in
+			return nil
+		}).Once()
+	}
+	client.EXPECT().Close(mock.Anything, session.ID("b1"), btwRemoteCloseReason).RunAndReturn(func(context.Context, session.ID, string) error {
+		close(f.released)
+		return nil
+	}).Once()
+	t.Cleanup(func() {
+		d.Close()
+		waitSignal(t, f.released, "Close(forked session)")
+	})
 
-func (c *btwToolTestClient) Stream(_ context.Context, req provider.Request) (<-chan provider.Event, error) {
-	c.mu.Lock()
-	c.requests = append(c.requests, req)
-	call := len(c.requests)
-	c.mu.Unlock()
-
-	out := make(chan provider.Event, 4)
-	go func() {
-		defer close(out)
-		if call == 1 {
-			out <- provider.EventToolStart{ID: "tool-1", Name: "echo"}
-			out <- provider.EventToolArgs{ID: "tool-1", Delta: `{"text":"hello"}`}
-			out <- provider.EventToolEnd{ID: "tool-1"}
-			out <- provider.EventDone{Stop: provider.StopToolUse, Message: provider.Message{
-				Role: provider.RoleAssistant,
-				Content: []provider.Content{provider.ToolCallBlock{
-					ID: "tool-1", Name: "echo", Arguments: json.RawMessage(`{"text":"hello"}`),
-				}},
-			}}
-			return
+	d.OpenPort(tui.Dark, client, spec, 5*time.Second, t.TempDir(), seed, true, invalidate)
+	require.Eventually(t, func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.remote != nil && d.remote.port != nil
+	}, 5*time.Second, time.Millisecond)
+	if seed != "" {
+		select {
+		case in := <-f.submitted:
+			require.Equal(t, seed, in.Text)
+		case <-time.After(5 * time.Second):
+			t.Fatal("seed was not submitted to the forked session")
 		}
-		out <- provider.EventTextDelta{Delta: "tool finished"}
-		out <- provider.EventDone{Stop: provider.StopEnd, Message: provider.Message{
-			Role: provider.RoleAssistant,
-			Content: []provider.Content{
-				provider.TextBlock{Text: "tool finished"},
-			},
-		}}
-		close(c.done)
-	}()
-	return out, nil
+	}
+	return f
 }
 
-type btwEchoTool struct {
-	runs atomic.Int32
+// agent sends one agent event on the fork's stream.
+func (f *btwFork) agent(ev core.AgentEvent) {
+	f.events <- session.Event{Kind: session.EvAgent, Agent: ev}
 }
 
-func (t *btwEchoTool) Name() string            { return "echo" }
-func (t *btwEchoTool) Description() string     { return "echo text" }
-func (t *btwEchoTool) Schema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
-func (t *btwEchoTool) Execute(context.Context, json.RawMessage, func(string)) (core.ToolResult, error) {
-	t.runs.Add(1)
-	return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: "hello"}}}, nil
+// echoToolTurn streams one completed echo tool call followed by a reply.
+func (f *btwFork) echoToolTurn(result core.ToolResult) {
+	args := json.RawMessage(`{"text":"hello"}`)
+	f.agent(core.EvToolUseStart{ID: "tool-1", Name: "echo"})
+	f.agent(core.EvToolUseArgs{ID: "tool-1", Delta: string(args)})
+	f.agent(core.EvToolUseEnd{ID: "tool-1"})
+	f.agent(core.EvToolCall{ID: "tool-1", Name: "echo", Args: args})
+	f.agent(core.EvToolResult{ID: "tool-1", Result: result})
+	f.agent(core.EvTextDelta{Delta: "tool finished"})
+	f.agent(core.EvDone{})
+}
+
+func waitBtwIdle(t *testing.T, d *btwDialog) {
+	t.Helper()
+	require.Eventually(t, func() bool { return !d.Loading() }, 5*time.Second, time.Millisecond, "/btw remained loading after the fork turn completed")
+}
+
+func echoResult() core.ToolResult {
+	return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: "hello"}}}
 }
 
 func TestBtwToolExpansionUsesSideChatView(t *testing.T) {
@@ -120,60 +150,11 @@ func TestBtwCtrlOTogglesSideViewDuringConfirmation(t *testing.T) {
 	}
 }
 
-func TestBtwDialogRunsToolsWithMainAgentPolicyInIsolatedTranscript(t *testing.T) {
-	client := &btwToolTestClient{done: make(chan struct{})}
-	tool := &btwEchoTool{}
-	main := core.NewAgent(client, "main-model", "main-system", core.Registry{"echo": tool})
-	main.SetMessages([]provider.Message{{
-		Role:    provider.RoleUser,
-		Content: []provider.Content{provider.TextBlock{Text: "frozen context"}},
-	}})
-	var policyCalls atomic.Int32
-	var policyOrigin string
-	main.BeforeToolExecute = func(call provider.ToolCallBlock) (bool, string, json.RawMessage) {
-		policyCalls.Add(1)
-		policyOrigin = call.Origin
-		return true, "", nil
-	}
-
+func TestBtwDialogRendersForkToolTurn(t *testing.T) {
 	d := newBtwDialog()
-	d.Open(tui.Theme{}, main, main.System, main.Model, t.TempDir(), "use the echo tool", true, nil)
-
-	select {
-	case <-client.done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for /btw tool turn")
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for d.Loading() && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if d.Loading() {
-		t.Fatal("/btw remained loading after the agent turn completed")
-	}
-
-	if got := tool.runs.Load(); got != 1 {
-		t.Fatalf("tool executions = %d, want 1", got)
-	}
-	if got := policyCalls.Load(); got != 1 {
-		t.Fatalf("main agent tool-policy calls = %d, want 1", got)
-	}
-	if policyOrigin != btwOrigin(1) {
-		t.Fatalf("side-chat tool policy origin = %q, want %q", policyOrigin, btwOrigin(1))
-	}
-
-	client.mu.Lock()
-	requests := append([]provider.Request(nil), client.requests...)
-	client.mu.Unlock()
-	if len(requests) != 2 {
-		t.Fatalf("provider requests = %d, want 2", len(requests))
-	}
-	if len(requests[0].Tools) != 1 || requests[0].Tools[0].Name != "echo" {
-		t.Fatalf("first /btw request tools = %#v, want echo", requests[0].Tools)
-	}
-	if got := len(main.Messages()); got != 1 {
-		t.Fatalf("main transcript messages = %d, want frozen length 1", got)
-	}
+	fork := openBtwFork(t, d, "use the echo tool", nil)
+	fork.echoToolTurn(echoResult())
+	waitBtwIdle(t, d)
 
 	d.mu.Lock()
 	if len(d.turns) != 1 {
@@ -189,7 +170,7 @@ func TestBtwDialogRunsToolsWithMainAgentPolicyInIsolatedTranscript(t *testing.T)
 	d.mu.Unlock()
 
 	const paneWidth = 62
-	rows := d.Render(tui.Theme{}, paneWidth)
+	rows := d.Render(tui.Dark, paneWidth)
 	rendered := strings.Join(rows, "\n")
 	plain := stripANSIBytes(rendered)
 	if !strings.Contains(plain, "▌ echo") || strings.ContainsAny(plain, "┌└│") {
@@ -253,69 +234,54 @@ func TestBtwDialogIgnoresCallbacksFromPreviousGeneration(t *testing.T) {
 	}
 }
 
-func TestBtwToolConfirmationRoutesThroughSideAgent(t *testing.T) {
-	client := &btwToolTestClient{done: make(chan struct{})}
-	tool := &btwEchoTool{}
-	main := core.NewAgent(client, "main-model", "main-system", core.Registry{"echo": tool})
-	d := newBtwDialog()
-	i := &Interactive{
-		btwDialog:     d,
-		confirmDialog: newConfirmDialog(),
-		dirty:         make(chan struct{}, 1),
-	}
-	gate := core.NewConfirmGate(i)
+func TestBtwForkConfirmationTakesPriorityAndAnswersThroughFork(t *testing.T) {
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
+	d := i.btwDialog
 	mainResp := make(chan core.ConfirmDecision, 1)
 	i.confirmDialog.Enqueue(&confirmRequest{toolName: "main", resp: mainResp})
 	i.confirmDialog.Blur()
-	main.BeforeToolExecute = func(call provider.ToolCallBlock) (bool, string, json.RawMessage) {
-		return gate.CheckToolCall(core.ToolCallConfirmation{
-			ID:      call.ID,
-			Name:    call.Name,
-			Summary: "hello",
-			Origin:  call.Origin,
-		})
-	}
+	fork := openBtwFork(t, d, "use the echo tool", i.invalidate)
+	answered := make(chan core.ConfirmDecision, 1)
+	fork.port.EXPECT().AnswerConfirmation(mock.Anything, "c1", mock.Anything).RunAndReturn(func(_ context.Context, _ string, dec core.ConfirmDecision) error {
+		answered <- dec
+		return nil
+	}).Once()
 
-	d.Open(tui.Dark, main, main.System, main.Model, t.TempDir(), "use the echo tool", true, nil)
+	fork.agent(core.EvToolUseStart{ID: "tool-1", Name: "echo"})
+	fork.events <- session.Event{Kind: session.EvPending, Data: session.PendingEvent{Pending: session.PendingRequest{
+		ID: "c1", Kind: "confirm", Confirm: &core.ToolCallConfirmation{ID: "tool-1", Name: "echo", Summary: "hello"},
+	}}}
 	sideConfirmationFirst := func() bool {
 		i.confirmDialog.mu.Lock()
 		defer i.confirmDialog.mu.Unlock()
 		return len(i.confirmDialog.pending) > 0 && i.confirmDialog.pending[0].toolName == "echo"
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for !sideConfirmationFirst() && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if !sideConfirmationFirst() {
-		t.Fatal("side-agent tool confirmation did not reach the front of the interactive confirmation queue")
-	}
+	require.Eventually(t, sideConfirmationFirst, 5*time.Second, time.Millisecond, "fork tool confirmation did not reach the front of the interactive confirmation queue")
 	if !i.confirmDialog.Focused() {
-		t.Fatal("side-agent confirmation did not focus the prioritized dialog")
+		t.Fatal("fork confirmation did not focus the prioritized dialog")
 	}
 
 	d.mu.Lock()
 	if len(d.turns) != 1 || len(d.turns[0].Tools) != 1 {
 		d.mu.Unlock()
-		t.Fatalf("side-agent tool state = %#v, want one live tool", d.turns)
+		t.Fatalf("side-chat tool state = %#v, want one live tool", d.turns)
 	}
 	if got, want := d.turns[0].Tools[0].Args, "hello"; got != want {
 		d.mu.Unlock()
-		t.Fatalf("side-agent confirmation summary = %q, want %q", got, want)
+		t.Fatalf("side-chat confirmation summary = %q, want %q", got, want)
 	}
 	if got, want := d.activity.label(), "Waiting for approval: echo"; got != want {
 		d.mu.Unlock()
-		t.Fatalf("side-agent activity = %q, want %q", got, want)
+		t.Fatalf("side-chat activity = %q, want %q", got, want)
 	}
 	d.mu.Unlock()
 
 	i.confirmDialog.HandleKey(tui.Key{Kind: tui.KeyEnter})
 	select {
-	case <-client.done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("side-agent did not continue after confirmation")
-	}
-	if got := tool.runs.Load(); got != 1 {
-		t.Fatalf("tool executions = %d, want 1 after confirmation", got)
+	case dec := <-answered:
+		require.True(t, dec.Allow)
+	case <-time.After(5 * time.Second):
+		t.Fatal("fork confirmation was not answered through the fork's port")
 	}
 	if i.confirmDialog.Focused() {
 		t.Fatal("main confirmation regained focus instead of returning input to /btw")
@@ -326,29 +292,6 @@ func TestBtwToolConfirmationRoutesThroughSideAgent(t *testing.T) {
 	default:
 		t.Fatal("main confirmation was not retained after resolving the side-chat call")
 	}
-}
-
-// TestNewBtwAgentCarriesMainPlan guards GO-003: the /btw side agent shares the
-// main registry (which contains plan) and the main transcript, so it must also
-// carry the main plan. Otherwise `show` answers empty and an indexed update
-// fails on a checklist the side transcript displays.
-func TestNewBtwAgentCarriesMainPlan(t *testing.T) {
-	main := core.NewAgent(nil, "model", "system", nil)
-	want := []core.PlanStep{
-		{Step: "one", Status: core.PlanPending},
-		{Step: "two", Status: core.PlanInProgress},
-	}
-	main.SetPlan(want)
-
-	side := newBtwAgent(main, "system", "model", "btw")
-	if got := side.CurrentPlan(); !slices.Equal(got, want) {
-		t.Fatalf("side agent plan = %#v, want %#v", got, want)
-	}
-
-	// The side plan must be an independent copy.
-	got := side.CurrentPlan()
-	got[0].Step = "mutated"
-	if again := main.CurrentPlan(); again[0].Step != "one" {
-		t.Fatalf("side plan aliases the main plan: %#v", again)
-	}
+	fork.agent(core.EvDone{})
+	waitBtwIdle(t, d)
 }

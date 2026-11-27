@@ -807,8 +807,8 @@ func (i *Interactive) cancelAndWaitForIdle() {
 	if cancel != nil {
 		cancel()
 	}
-	// ConfirmToolCall waits on its response channel rather than the turn
-	// context, so cancellation must also resolve every pending prompt.
+	// Pending prompts are answered through the session port, not the turn
+	// context, so cancellation must also resolve every open prompt.
 	i.confirmDialog.CancelAll("turn cancelled")
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
@@ -888,7 +888,7 @@ func (i *Interactive) applyJumpSelection(msgIdx, turnNo int) {
 		if i.view.TailLimit >= len(i.view.Messages) {
 			i.view.TailLimit = 0
 		}
-		i.chatCacheValid = false
+		i.chatCache.full.invalidate()
 	}
 	i.mu.Unlock()
 	chat, anchors := i.view.BuildWithAnchors(cols)

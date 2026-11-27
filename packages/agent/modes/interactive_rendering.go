@@ -36,22 +36,18 @@ func (i *Interactive) cachedChatLocked(cols int) []string {
 	if i.busy || i.stream.Active() {
 		return i.buildChatLocked(cols)
 	}
-	key := i.chatCacheKeyLocked(cols)
-	if i.chatCacheValid && i.chatCacheKey == key {
-		return append([]string(nil), i.chatCache...)
+	if rows, ok := i.chatCache.full.lookup(i.chatCacheKeyLocked(cols)); ok {
+		return rows
 	}
 	rev := i.renderRevision.Load()
 	chat := i.buildChatLocked(cols)
 	if i.renderRevision.Load() != rev {
 		// State changed while the transcript rendered outside mu; caching
 		// these rows under the new key would pin a stale frame.
-		i.chatCacheValid = false
+		i.chatCache.full.invalidate()
 		return chat
 	}
-	key = i.chatCacheKeyLocked(cols)
-	i.chatCache = append(i.chatCache[:0], chat...)
-	i.chatCacheKey = key
-	i.chatCacheValid = true
+	i.chatCache.full.store(i.chatCacheKeyLocked(cols), chat)
 	return chat
 }
 func (i *Interactive) chatCacheKeyLocked(cols int) chatCacheKey {
@@ -214,8 +210,8 @@ func (i *Interactive) extensionChromeLinesLocked(cols int) []string {
 }
 func (i *Interactive) stableChatRowsLocked(cols int) []string {
 	key := i.chatCacheKeyLocked(cols)
-	if i.stableChatCacheValid && i.stableChatCacheKey == key {
-		return append([]string(nil), i.stableChatCache...)
+	if rows, ok := i.chatCache.stable.lookup(key); ok {
+		return rows
 	}
 
 	renderView := i.view.CloneForRender()
@@ -232,9 +228,7 @@ func (i *Interactive) stableChatRowsLocked(cols int) []string {
 		}
 		rows, anchors := renderView.BuildWithAnchors(cols)
 		rows = append(archived, insertSessionInfoBlocks(rows, anchors, infoBlocks)...)
-		i.stableChatCache = append(i.stableChatCache[:0], rows...)
-		i.stableChatCacheKey = key
-		i.stableChatCacheValid = true
+		i.chatCache.stable.store(key, rows)
 		return append([]string(nil), rows...)
 	}
 	// Markdown, syntax highlighting, and wrapping are the expensive part of
@@ -263,9 +257,7 @@ func (i *Interactive) stableChatRowsLocked(cols int) []string {
 		i.view.AdoptRenderCacheFrom(renderView)
 	}
 
-	i.stableChatCache = append(i.stableChatCache[:0], rows...)
-	i.stableChatCacheKey = key
-	i.stableChatCacheValid = true
+	i.chatCache.stable.store(key, rows)
 	return append([]string(nil), rows...)
 }
 func (i *Interactive) buildChatLocked(cols int) []string {
@@ -372,7 +364,7 @@ func (i *Interactive) buildChatLocked(cols int) []string {
 		chat = append(chat, i.cfg.Theme.FGColor(color, line), "")
 	}
 
-	// Live shell-escape output (!command / entry.pre) streams into the
+	// Live shell-escape output (!command) streams into the
 	// transcript area while the command runs, then is replaced by the
 	// final user-context message when it finishes.
 	if i.shellRunning && i.shellLive != "" {
@@ -1011,7 +1003,7 @@ func (i *Interactive) redraw() {
 		if i.view.TailLimit >= len(i.view.Messages) {
 			i.view.TailLimit = 0 // unbounded
 		}
-		i.chatCacheValid = false
+		i.chatCache.full.invalidate()
 		chat = i.cachedChatLocked(mainCols)
 		for len(chat) > 0 && strings.TrimSpace(chat[len(chat)-1]) == "" {
 			chat = chat[:len(chat)-1]

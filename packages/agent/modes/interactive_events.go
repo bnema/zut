@@ -130,9 +130,6 @@ func (i *Interactive) handleEvent(ev core.AgentEvent) {
 		i.stream.Push(e.Delta)
 		i.wakeStreamPacer()
 	case core.EvAssistantMessage:
-		// Side effects read the final message, which is complete even
-		// while the pacer is still painting it.
-		i.assistantMessageSideEffects(e.Message)
 		// The presenter keeps the live text until the last rune is painted,
 		// then reveals the transcript in the same frame.
 		i.stream.Finish()
@@ -336,45 +333,6 @@ func runPendingIdleWork(work []func()) {
 		}
 	}
 }
-func (i *Interactive) Confirm(toolName string, preview string) core.ConfirmDecision {
-	return i.ConfirmToolCall(core.ToolCallConfirmation{Name: toolName, Summary: preview})
-}
-func (i *Interactive) ConfirmToolCall(call core.ToolCallConfirmation) core.ConfirmDecision {
-	resp := make(chan core.ConfirmDecision, 1)
-	if isBtwOrigin(call.Origin) {
-		req := &confirmRequest{
-			toolName:      call.Name,
-			preview:       call.Summary,
-			resp:          resp,
-			returnToChild: true,
-		}
-		if call.ID == "" || i.btwDialog == nil || !i.btwDialog.enqueueToolConfirmation(call.Origin, call.ID, call.Summary, call.Content, func() {
-			i.confirmDialog.Enqueue(req)
-		}) {
-			return core.ConfirmDecision{Allow: false, Reason: "side-chat tool call canceled"}
-		}
-		i.alertNeedsInput(alertAwaitingConfirmation)
-		i.invalidate()
-		return <-resp
-	}
-	if call.ID != "" {
-		i.mu.Lock()
-		if tc, ok := i.toolCalls[call.ID]; ok {
-			tc.Args = call.Summary
-			tc.Preview = call.Content
-			i.activity.activity = activity{kind: activityAwaitingConfirmation, tool: call.Name, provider: i.cfg.Provider, model: i.cfg.Model}
-		}
-		i.mu.Unlock()
-	}
-	i.confirmDialog.Enqueue(&confirmRequest{
-		toolName: call.Name,
-		preview:  call.Summary,
-		resp:     resp,
-	})
-	i.alertNeedsInput(alertAwaitingConfirmation)
-	i.invalidate()
-	return <-resp
-}
 
 // ---- Port mode (daemon client) -------------------------------------------
 
@@ -504,7 +462,7 @@ func (i *Interactive) hydrateLocked(snap session.Snapshot) {
 		i.view.TailLimit = initialResumeTailLimit
 	}
 	i.resetTranscriptRenderLocked()
-	i.stableChatCacheValid = false
+	i.chatCache.stable.invalidate()
 	// Search matches are view indexes into the replaced transcript.
 	i.closeSearchReaderLocked()
 	i.stream.Reset()
@@ -675,7 +633,7 @@ func (i *Interactive) schedulePortTurnAlertLocked() {
 		ctx, cancel = context.WithCancel(ctx)
 		cancel()
 	}
-	reason := mainAlertReason(ctx, nil, end.Err, end.Stop, false, len(i.portQueue) > 0, false, false, false)
+	reason := mainAlertReason(ctx, nil, end.Err, end.Stop, len(i.portQueue) > 0, false, false, false)
 	if reason == "" {
 		return
 	}

@@ -192,7 +192,7 @@ func (i *Interactive) installChatArchiveLocked(hist core.ArchivedHistory) {
 	a.hist, a.budget = hist, budget
 	a.rev++
 	a.renderedOK = false
-	i.stableChatCacheValid = false
+	i.chatCache.stable.invalidate()
 	// The rows land above an already painted chat: repaint it all. Request
 	// it before releasing i.mu so no frame shows the new rows without it.
 	i.requestRendererClear()

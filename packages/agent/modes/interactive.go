@@ -79,10 +79,6 @@ type InteractiveConfig struct {
 	StartupExtensionNames []string
 	StartupSkillNames     []string
 
-	// StartupExtensionErrors are non-fatal extension load failures collected
-	// before the TUI starts. They are display-only and never enter the transcript.
-	StartupExtensionErrors []string
-
 	// StartupOutput is zutfile entry.pre shell output from the create
 	// response. It is shown once in the notes area, never in the status line.
 	StartupOutput string
@@ -184,8 +180,6 @@ type InteractiveConfig struct {
 	// TerminalProfile is distinct from the applied Theme because an explicit
 	// or custom theme is not evidence about the controlling terminal.
 	TerminalProfile tui.TerminalProfile
-	// ThemeWatchInterval is test-only when non-zero; production uses 500ms.
-	ThemeWatchInterval time.Duration
 
 	// CompactUser renders sent user messages as a single quiet gutter
 	// line instead of a padded, tinted bubble. Mirrors the resolved
@@ -215,22 +209,9 @@ type InteractiveConfig struct {
 
 	SettingsStore SettingsStore
 
+	// InitialInput pre-fills the editor once at startup. It is never
+	// auto-submitted.
 	InitialInput string
-
-	// StartupPre is auto-submitted once when the interactive session
-	// opens, before InitialInput is applied. Uses the same path as a
-	// typed Enter submit ("!" → shell escape, otherwise a model turn).
-	StartupPre string
-
-	// OnStartupPreDone runs after StartupPre finishes (shell escape or
-	// model turn), before deferred InitialInput is applied. Hosts use
-	// it to rediscover skills / reload extensions installed by pre.
-	OnStartupPreDone func()
-
-	// AutoSubmitInitial, when true, auto-submits InitialInput after
-	// StartupPre completes (or immediately when StartupPre is empty).
-	// When false, InitialInput only pre-fills the editor.
-	AutoSubmitInitial bool
 
 	// Auth is required. When the user runs /login, Interactive talks to
 	// AuthManager to open a browser and wait for the callback.
@@ -286,8 +267,6 @@ type InteractiveConfig struct {
 	// Sandbox is the shared sandbox pointer. Toggled by /jail and /unjail.
 	Sandbox *tools.Sandbox
 
-	OnAssistant func(m provider.Message)
-
 	// Extensions, if non-nil, lets users invoke extension-registered
 	// slash commands. Commands declared by extensions are looked up
 	// AFTER the built-in catalog so a built-in name always wins.
@@ -332,33 +311,6 @@ type ChangelogPayload struct {
 }
 
 type modelRefreshResult struct{ err error }
-
-// Interactive is the TUI chat loop.
-type chatCacheKey struct {
-	cols                 int
-	agentRev             uint64
-	archiveRev           uint64
-	statusOK             string
-	statusFaded          bool
-	statusErr            string
-	help                 string
-	sessionInfo          string
-	extNotes             string
-	extStatuses          string
-	extWidgets           string
-	reloadErrors         string
-	updateAvailable      bool
-	updateCurrent        string
-	updateLatest         string
-	updateURL            string
-	welcomeShowVer       bool
-	expandAll            bool
-	tailLimit            int
-	planRev              uint64
-	nestedRecapRev       uint64
-	renderedMessageCount int
-	viewCacheRev         uint64
-}
 
 // QuickModelShortcut is one configured model profile slot.
 type QuickModelShortcut struct {
@@ -415,6 +367,7 @@ type showInstructionsSettingsStore interface {
 	SetShowInstructionsAtStartup(enabled bool) error
 }
 
+// Interactive is the TUI chat loop.
 type Interactive struct {
 	firstFrame sync.Once
 	cfg        InteractiveConfig
@@ -540,7 +493,6 @@ type Interactive struct {
 	renderOutsideLock bool
 	modelRefresh      chan modelRefreshResult
 	modelRefreshing   bool
-	startupPreDone    chan startupPreResult
 	cancelTurn        context.CancelFunc
 	scrollOffset      int // rows from the bottom; 0 = pinned to latest
 	prevScrollOffset  int // last value redraw snapped against; tracks intent
@@ -559,20 +511,9 @@ type Interactive struct {
 	prevOverlayOpen bool
 	cursorDimmed    bool
 
-	// chatCache stores the built transcript/status-note rows for idle
-	// frames. Editor typing changes only the bottom input region, so
-	// reusing this cache avoids copying/walking/reassembling a long
-	// session on every keypress.
-	chatCache      []string
-	chatCacheKey   chatCacheKey
-	chatCacheValid bool
-
-	// stableChatCache contains only transcript/startup rows. Live streaming,
-	// tool overlays, and errors are appended separately so spinner/progress
-	// frames can reuse finalized chat while a turn is busy.
-	stableChatCache      []string
-	stableChatCacheKey   chatCacheKey
-	stableChatCacheValid bool
+	// chatCache holds the built chat rows reused across frames
+	// (render_cache.go). Guarded by mu.
+	chatCache chatRenderCache
 
 	// searchReader is the read-only search-hit reader (chat_search.go).
 	searchReader *searchReader
@@ -720,12 +661,6 @@ type Interactive struct {
 	// shell escape, updated via BashTool progress for live rendering.
 	shellLive string
 
-	// awaitingStartupPre is true while the zutfile entry.pre auto-submit
-	// is in flight. When it clears, deferredInitialInput is applied.
-	awaitingStartupPre   bool
-	deferredInitialInput string
-	autoSubmitDeferred   bool
-
 	// sessionLoading is true while a selected session is being read
 	// on a background goroutine. Keeping this off the input goroutine
 	// lets ctrl+c/exit remain responsive for very large JSONL sessions.
@@ -762,11 +697,6 @@ const initialResumeTailLimit = 80
 // keeps scroll-up smooth without falling back to a one-by-one
 // reveal that would feel jerky.
 const resumeTailExpandStep = 80
-
-type startupPreResult struct {
-	deferred   string
-	autoSubmit bool
-}
 
 // NewInteractive constructs an Interactive from cfg.
 func NewInteractive(cfg InteractiveConfig) *Interactive {
@@ -835,7 +765,6 @@ func NewInteractive(cfg InteractiveConfig) *Interactive {
 		streamWake:        make(chan struct{}, 1),
 		dirty:             make(chan struct{}, 8),
 		modelRefresh:      make(chan modelRefreshResult, 1),
-		startupPreDone:    make(chan startupPreResult, 1),
 		dialog:            newLoginDialog(),
 		modelDialog:       newModelDialog(),
 		llamaDialog:       newLlamaDialog(),
@@ -860,7 +789,6 @@ func NewInteractive(cfg InteractiveConfig) *Interactive {
 		spin:              newSpinner(cfg.Theme),
 		inputHistoryIndex: -1,
 		clock:             time.Now,
-		reloadErrors:      append([]string(nil), cfg.StartupExtensionErrors...),
 	}
 	i.residentSubagentsDialog = newResidentSubagentsDialog(&i.mu, i.invalidate)
 	i.btwDialog.setCloseHook(func() {
@@ -1047,17 +975,8 @@ func (i *Interactive) Run(ctx context.Context) error {
 	}
 	i.showStartupOutput()
 
-	if i.cfg.StartupPre != "" {
-		i.deferredInitialInput = i.cfg.InitialInput
-		i.autoSubmitDeferred = i.cfg.AutoSubmitInitial
-		i.awaitingStartupPre = true
-		i.submitStartupPre(i.cfg.StartupPre)
-	} else if i.cfg.AutoSubmitInitial && i.cfg.InitialInput != "" {
-		i.Submit(i.cfg.InitialInput)
-	} else {
-		if i.cfg.InitialInput != "" {
-			i.ed.SetValue(i.cfg.InitialInput)
-		}
+	if i.cfg.InitialInput != "" {
+		i.ed.SetValue(i.cfg.InitialInput)
 	}
 
 	// Stamp the welcome time and schedule a one-shot redraw at the
@@ -1339,9 +1258,6 @@ func (i *Interactive) Run(ctx context.Context) error {
 			if i.handleModelRefreshResult(ctx, result) {
 				i.invalidate()
 			}
-		case result := <-i.startupPreDone:
-			i.applyStartupPreResult(result)
-			i.invalidate()
 		case info, ok := <-updates:
 			if ok && info.Available {
 				i.mu.Lock()
@@ -1714,18 +1630,6 @@ const ShellEscapeTimeoutSeconds = 600
 // silence unused import in some build configs
 var _ = fmt.Sprintf
 
-// Confirm implements core.Confirmer. The agent goroutine calls
-// this synchronously before every tool invocation when --no-yolo is
-// active. We push the request onto the confirmDialog queue, trigger
-// a redraw, and block the caller until the user answers.
-//
-// If the session is cancelled or the TUI exits mid-prompt, any
-// pending request is refused via CancelAll so the agent doesn't
-// deadlock.
-
-// ConfirmToolCall attaches a side-effect-free preview to the matching live
-// tool panel, then blocks until the user approves or refuses the call.
-
 // openTelegramDialog shows the connect/disconnect picker for `/telegram`
 // with no arg.
 
@@ -1793,16 +1697,6 @@ var _ = fmt.Sprintf
 // replacement, not an append: the flow renderer must repaint from the new
 // transcript rather than diff it against scrollback rows from the old one.
 // Must be called with i.mu held.
-
-// assistantMessageSideEffects runs the non-visual hooks attached to
-// EvAssistantMessage: the host-provided OnAssistant callback and the
-// telegram-bridge mirror. Called with i.mu held.
-//
-// Factored out of handleEvent because the streaming pacer may defer
-// visual reset until after the last buffered rune has painted, but
-// the callbacks themselves must fire on message arrival so
-// downstream observers (session persistence, telegram, cost panels)
-// don't wait on a UI animation to catch up.
 
 // handleModelRefreshResult applies a background model refresh. The receiver is
 // authoritative: a result received after ctx is cancelled is discarded, since

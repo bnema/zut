@@ -124,7 +124,7 @@ func (i *Interactive) canArmSessionTreeEscape() bool {
 		return false
 	}
 	i.mu.Lock()
-	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.awaitingStartupPre || i.sessionLoading || i.modelRefreshing
+	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.sessionLoading || i.modelRefreshing
 	queued := i.hasQueuedInputLocked()
 	pendingFork := i.pendingFork
 	i.mu.Unlock()
@@ -148,7 +148,7 @@ func (i *Interactive) canOpenSessionTree() bool {
 	}
 
 	i.mu.Lock()
-	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.awaitingStartupPre || i.sessionLoading || i.modelRefreshing
+	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.sessionLoading || i.modelRefreshing
 	queued := i.hasQueuedInputLocked()
 	pendingFork := i.pendingFork
 	i.mu.Unlock()
@@ -168,7 +168,7 @@ func (i *Interactive) canCommitSessionTreeSelection() bool {
 		return false
 	}
 	i.mu.Lock()
-	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.awaitingStartupPre || i.sessionLoading || i.modelRefreshing
+	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.sessionLoading || i.modelRefreshing
 	queued := i.hasQueuedInputLocked()
 	i.mu.Unlock()
 	if busy || queued || !i.sessionTreeBackendReady() {

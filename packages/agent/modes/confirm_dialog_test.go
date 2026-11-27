@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -17,49 +16,32 @@ import (
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
-func TestConfirmToolCallAttachesDiffBeforeDecision(t *testing.T) {
-	dialog := newConfirmDialog()
-	btw := &btwDialog{
-		active:   true,
-		toolView: &tui.View{Theme: tui.Dark},
-		turns: []btwTurn{{Tools: []tui.ToolCallView{{
-			ID: "call-1", Name: "edit",
-		}}}},
-		editor: tui.NewEditor(""),
-	}
-	i := &Interactive{
-		toolCalls: map[string]*tui.ToolCallView{
-			"call-1": {ID: "call-1", Name: "edit"},
-		},
-		btwDialog:     btw,
-		confirmDialog: dialog,
-		dirty:         make(chan struct{}, 1),
-	}
-	decision := make(chan core.ConfirmDecision, 1)
-	go func() {
-		decision <- i.ConfirmToolCall(core.ToolCallConfirmation{
-			ID:      "call-1",
-			Name:    "edit",
-			Summary: "sample.go",
-			Content: "-old\n+new\n",
-			Origin:  btwOrigin(0),
-		})
-	}()
+func btwPendingConfirm(id string, call core.ToolCallConfirmation) session.Event {
+	return session.Event{Kind: session.EvPending, Data: session.PendingEvent{Pending: session.PendingRequest{ID: id, Kind: "confirm", Confirm: &call}}}
+}
 
-	deadline := time.Now().Add(time.Second)
-	for !dialog.Active() && time.Now().Before(deadline) {
-		runtime.Gosched()
-	}
-	if !dialog.Active() {
-		t.Fatal("confirmation dialog did not open")
-	}
+func TestBtwForkConfirmationAttachesDiffBeforeDecision(t *testing.T) {
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
+	i.toolCalls["call-1"] = &tui.ToolCallView{ID: "call-1", Name: "edit"}
+	btw, dialog := i.btwDialog, i.confirmDialog
+	fork := openBtwFork(t, btw, "edit it", i.invalidate)
+	answered := make(chan core.ConfirmDecision, 1)
+	fork.port.EXPECT().AnswerConfirmation(mock.Anything, "c1", mock.Anything).RunAndReturn(func(_ context.Context, _ string, d core.ConfirmDecision) error {
+		answered <- d
+		return nil
+	}).Once()
+	fork.agent(core.EvToolUseStart{ID: "call-1", Name: "edit"})
+	fork.events <- btwPendingConfirm("c1", core.ToolCallConfirmation{ID: "call-1", Name: "edit", Summary: "sample.go", Content: "-old\n+new\n"})
+
+	require.Eventually(t, dialog.Active, 5*time.Second, time.Millisecond, "confirmation dialog did not open")
 	i.mu.Lock()
 	mainPreview := i.toolCalls["call-1"].Preview
 	i.mu.Unlock()
 	if mainPreview != "" {
-		t.Fatalf("main tool preview = %q, want side-chat origin to leave it untouched", mainPreview)
+		t.Fatalf("main tool preview = %q, want side-chat confirmation to leave it untouched", mainPreview)
 	}
 	btw.mu.Lock()
 	btwPreview := btw.turns[0].Tools[0].Preview
@@ -76,74 +58,59 @@ func TestConfirmToolCallAttachesDiffBeforeDecision(t *testing.T) {
 
 	dialog.HandleKey(tui.Key{Kind: tui.KeyEnter})
 	select {
-	case got := <-decision:
+	case got := <-answered:
 		if !got.Allow {
 			t.Fatalf("confirmation decision = %+v", got)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("confirmation did not return")
+	case <-time.After(5 * time.Second):
+		t.Fatal("confirmation was not answered through the fork")
 	}
+	fork.agent(core.EvDone{})
+	waitBtwIdle(t, btw)
 }
 
-func TestConfirmToolCallRejectsClosedSideChatGeneration(t *testing.T) {
-	i := newConfirmationInputInteractive(t)
-	side := core.NewAgent(nil, "test-model", "test system", nil)
-	i.btwDialog.Open(tui.Dark, side, side.System, side.Model, t.TempDir(), "", true, nil)
-	i.btwDialog.mu.Lock()
-	origin := btwOrigin(i.btwDialog.generation)
-	i.btwDialog.mu.Unlock()
-	i.btwDialog.Close()
+func TestBtwForkConfirmationRejectsClosedSideChatGeneration(t *testing.T) {
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
+	d := i.btwDialog
+	openBtwFork(t, d, "", nil)
+	d.mu.Lock()
+	rem, generation := d.remote, d.generation
+	d.mu.Unlock()
+	d.Close()
 
-	decision := i.ConfirmToolCall(core.ToolCallConfirmation{
-		ID:     "call-1",
-		Name:   "edit",
-		Origin: origin,
-	})
-	if decision.Allow || decision.Reason != "side-chat tool call canceled" {
-		t.Fatalf("stale side-chat decision = %+v", decision)
-	}
+	// A request from the closed fork never reaches the main dialog.
+	d.handleRemotePending(rem, generation, btwPendingConfirm("c1", core.ToolCallConfirmation{ID: "call-1", Name: "edit"}))
 	if i.confirmDialog.Active() {
 		t.Fatal("stale side-chat confirmation activated the main dialog")
 	}
 }
 
 func TestBtwCloseCancelsSideChatConfirmation(t *testing.T) {
-	i := newConfirmationInputInteractive(t)
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
 	d := i.btwDialog
-	d.mu.Lock()
-	d.active = true
-	d.generation = 1
-	d.turns = []btwTurn{{Tools: []tui.ToolCallView{{ID: "call-1", Name: "edit"}}}}
-	d.mu.Unlock()
+	mainResp := make(chan core.ConfirmDecision, 1)
+	i.confirmDialog.Enqueue(&confirmRequest{toolName: "main", resp: mainResp})
+	fork := openBtwFork(t, d, "", nil)
+	fork.events <- btwPendingConfirm("c1", core.ToolCallConfirmation{ID: "call-1", Name: "edit"})
+	require.Eventually(t, func() bool {
+		i.confirmDialog.mu.Lock()
+		defer i.confirmDialog.mu.Unlock()
+		return len(i.confirmDialog.pending) == 2
+	}, 5*time.Second, time.Millisecond, "side-chat confirmation did not enter the queue")
 
-	decision := make(chan core.ConfirmDecision, 1)
-	go func() {
-		decision <- i.ConfirmToolCall(core.ToolCallConfirmation{
-			ID:     "call-1",
-			Name:   "edit",
-			Origin: btwOrigin(1),
-		})
-	}()
-
-	deadline := time.Now().Add(time.Second)
-	for !i.confirmDialog.Active() && time.Now().Before(deadline) {
-		runtime.Gosched()
-	}
-	if !i.confirmDialog.Active() {
-		t.Fatal("side-chat confirmation did not enter the queue")
-	}
+	// The strict fork port has no AnswerConfirmation expectation: closing
+	// retracts the prompt without answering it through the fork.
 	d.Close()
-
-	select {
-	case got := <-decision:
-		if got.Allow || got.Reason != "side chat closed" {
-			t.Fatalf("close decision = %+v", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("closing /btw did not unblock its confirmation")
+	i.confirmDialog.mu.Lock()
+	pending := append([]*confirmRequest(nil), i.confirmDialog.pending...)
+	i.confirmDialog.mu.Unlock()
+	if len(pending) != 1 || pending[0].toolName != "main" {
+		t.Fatalf("pending after /btw close = %d, want only the main confirmation", len(pending))
 	}
-	if i.confirmDialog.Active() {
-		t.Fatal("side-chat confirmation remained active after /btw closed")
+	select {
+	case decision := <-mainResp:
+		t.Fatalf("closing /btw answered the main confirmation: %+v", decision)
+	default:
 	}
 }
 
