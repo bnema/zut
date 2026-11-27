@@ -116,35 +116,38 @@ In the `/skills` list, press `p` to toggle a project pin or `g` to toggle a
 global pin. Rows show `[p-]`, `[-g]`, or `[pg]` for the selected scopes. Global
 and project pins are combined in alphabetical order of canonical skill name,
 with each skill loaded only once even when pinned under both its name and a
-nested slash alias. Unpinning one scope leaves the other intact. When the host
-provides no pin preference callbacks, the picker is read-only: no markers are
-shown and `p`/`g` do nothing. A failed save reports an error without changing
-preferences.
+nested slash alias. Unpinning one scope leaves the other intact. Pins can be
+toggled while a turn is running. A failed save reports an error without
+changing preferences. A daemon too old to list skills shows an empty, read-only
+picker and suggests `zut daemon restart`.
 
-On a fresh interactive session, a read-only `[Pinned skills]` section above the
-input lists the skills that will accompany your next message, each with its
-scope: `(project)`, `(global)`, or `(project + global)`. Opening zut does not
-start a model turn. The complete skill bodies and their directories are
-included in your first genuine user message and persisted with it, without
-changing the editor text. `/clear` prepares pins again, as does `/cd` for the
-new directory. Resuming, importing, or forking an existing session does not
-inject pins, even when its transcript is empty. Changing models and compacting
-context do not reload pins.
+The session owns pinned skills. A fresh session, interactive or headless,
+includes the complete skill bodies and their directories once, in its first
+genuine user prompt, and persists them with it. Opening zut does not start a
+model turn, and the editor text is never changed. In the interactive TUI, a
+read-only `[Pinned skills]` section above the input lists the pending skills
+with their scope: `(project)`, `(global)`, or `(project + global)`.
 
-Changing pins before the first message updates the pending selection; after it,
-changes apply on the next fresh conversation or `/clear`. Unpinning does not
-remove instructions already in the transcript. A queued user prompt carries the
-preload once. Recalling or discarding it before delivery restores the raw draft
-and leaves pins pending for the next user submission; injected bodies are not
-inserted into the editor. A failed or cancelled pre-turn compaction also leaves
-the undelivered selection pending for the next user submission. Recall restores
-the selection already attached to that draft; pin changes made after its
-submission still apply on the next fresh conversation or `/clear`.
+`/clear` starts a fresh session with pins pending again; in the interactive TUI,
+`/cd` prepares the new directory's pins. Resuming, importing, or forking a
+session never injects pins, even when its transcript is empty. Changing models
+and compacting context do not reload pins.
+
+Pins are folded in when the prompt's turn starts, and the current preferences
+are read at that moment. Changing pins before the first prompt updates the
+pending selection; after it, changes apply to the next fresh session or
+`/clear`. Unpinning does not remove instructions already in the transcript.
+Queued prompts stay raw until their turn, so recalling or discarding one leaves
+pins pending. While pins are pending, a prompt submitted during a running turn
+waits for the next turn instead of steering into the current one. Generated
+prompts never consume pins: `/study`, extension prompt actions, zutfile startup
+`pre` commands, and approvals of deferred actions leave them pending for the
+next prompt you type.
 
 Pins are persisted as part of the first user message. Session previews and
 export filename slugs derived from that message can therefore show the pin
-preamble rather than the user's request. Input history and queued-draft recall
-show the original request.
+preamble rather than the user's request. Queued-draft recall, and input history
+in the TUI that sent the prompt, show the original request.
 
 Preferences live in `$ZUT_HOME/skill-pins.json`, never in the repository:
 
@@ -172,17 +175,20 @@ to save (the link and its target are never replaced or modified), so pinning
 from `/skills` reports an error; make the file a regular file to change pins
 from zut. Saves replace the file through a temporary file
 in the same directory. Concurrent edits from separate zut processes are not
-merged, and an open session refreshes preferences on `/skills` and `/clear`,
-not continuously.
+merged; a session re-reads preferences when a pinned prompt starts, on `/skills`,
+and after a toggle, not continuously.
 
 `--no-skill` disables pin preloading. Pinning a skill that sets
-`disable-model-invocation: true` is allowed. Print, stream, and JSON modes also
-include pins with the first prompt of a fresh session, including runs with
-session persistence disabled; zutfile startup `pre` commands run first, and
-warnings go to stderr. Resumed sessions get nothing. Explicit `--orchestrate`
-runs, RPC, the SDK, standalone bot modes, and resident background workers do not
-load pin preferences. The
-interactive Telegram bridge uses the interactive conversation's pins.
+`disable-model-invocation: true` is allowed. Print, stream, JSON, `--orchestrate`,
+and RPC sessions include pins with their first prompt when fresh, including
+runs with session persistence disabled; zutfile startup `pre` commands run
+first. The interactive Telegram bridge uses the interactive conversation's
+pins. Standalone bot sessions, the SDK, and resident background workers never
+apply pins.
+
+Unavailable pins and unreadable preferences are reported as warnings in the
+TUI. The daemon log records only that pins failed to load (an error category)
+or how many were unavailable; headless modes print no pin warnings.
 
 **Token cost:** pinning saves repeated invocation, not tokens. Every pinned
 skill's complete body is added once to the first message and stays in the

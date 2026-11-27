@@ -754,7 +754,7 @@ Merge these fields into `$ZUT_HOME/config.json` while zut is closed. `quick_mode
 
 Lists discovered SKILL.md names, sources, descriptions; built-ins hidden. `enter` previews; `up`/`down`/`pgup`/`pgdn` scroll; `esc` returns. Reopening rediscovers edits. User discovery follows directory symlinks, skips cycles/dangling links, preserves nested aliases. Extension skills stay within their directory.
 
-`p`/`g` toggle project/global pins. Bodies join fresh supported conversations' first user prompt; a read-only pending-selection notice leaves the editor unchanged. Resume never reloads pins. Pins save invocation, not tokens. See [pinning skills](docs/skills.md#pinning-skills) for storage, lifecycle, modes.
+`p`/`g` toggle project/global pins. The session folds their bodies once into a fresh session's first genuine user prompt (interactive or headless); a read-only pending-selection notice leaves the editor unchanged. Resume and fork never reload pins. Pins save invocation, not tokens. See [pinning skills](docs/skills.md#pinning-skills) for storage, lifecycle, modes.
 
 ### `/compact`
 
