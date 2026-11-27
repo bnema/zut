@@ -578,6 +578,7 @@ func (i *Interactive) stopSubscription() {
 // hydrateLocked replaces every presentation projection with snap.
 func (i *Interactive) hydrateLocked(snap session.Snapshot) {
 	i.dismissNextPromptLocked()
+	i.portTurnEnd = nil
 	if snap.Info.ID != "" {
 		i.sessionID = session.ID(snap.Info.ID)
 	}
@@ -866,6 +867,8 @@ func (i *Interactive) handleSessionEvent(ctx context.Context, ev session.Event) 
 		i.handleEventForPresentation(ev.Agent)
 		return false
 	case session.EvMessagesReplaced:
+		i.clearNextPromptSuggestion()
+		i.invalidate()
 		i.resnapshot(ctx)
 		return false
 	case session.EvAttach:
@@ -894,6 +897,8 @@ func (i *Interactive) handleSessionEvent(ctx context.Context, ev session.Event) 
 			return false
 		}
 		if c.Successor != "" {
+			i.clearNextPromptSuggestion()
+			i.invalidate()
 			if err := i.reattachSuccessor(ctx, c.Successor); err != nil {
 				i.mu.Lock()
 				i.exitNotice = "session closed; reattach failed: " + err.Error()

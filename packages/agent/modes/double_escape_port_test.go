@@ -65,6 +65,7 @@ func TestPortDoubleEscapeRestoresEditableDraft(t *testing.T) {
 	i.ed.SetValue("input while switching")
 	i.handleKey(ctx, tui.Key{Kind: tui.KeyEnter})
 	require.Equal(t, "input while switching", i.ed.Value(), "Enter must not submit to the old daemon session")
+	drainLoopCall(t, i)
 	select {
 	case res := <-i.sessionResults:
 		require.NoError(t, res.err)

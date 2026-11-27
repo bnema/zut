@@ -42,6 +42,7 @@ func (i *Interactive) startShellEscape(parent context.Context, cmd string) {
 		parent = context.Background()
 	}
 	ctx, cancel := context.WithCancel(parent)
+	i.requestNextPromptDismissalLocked()
 	i.busy = true
 	i.shellRunning = true
 	i.shellLive = "$ " + cmd + "\n\n"

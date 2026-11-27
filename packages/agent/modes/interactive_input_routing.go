@@ -92,6 +92,7 @@ func (i *Interactive) restoreConfirmFocus() {
 	i.invalidate()
 }
 func (i *Interactive) handleKey(ctx context.Context, k tui.Key) (done bool) {
+	i.flushNextPromptDismissal()
 	defer i.restoreConfirmFocus()
 	// A requested quit owns lifecycle completion; do not race it with detach
 	// or a second close while persistence and child cleanup finish.

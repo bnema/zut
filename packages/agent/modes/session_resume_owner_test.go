@@ -62,6 +62,9 @@ func TestResumeResolvesDaemonOwnerWithoutPicker(t *testing.T) {
 				client.EXPECT().Attach(mock.Anything, session.ID(owner)).Return(port, nil).Once()
 			}
 			i.portResumeSession(pick, "")
+			if scenario != "self" {
+				drainLoopCall(t, i)
+			}
 			res := awaitResumeResult(t, i)
 			require.NoError(t, res.err)
 			require.Equal(t, session.ID(owner), res.id)

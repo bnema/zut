@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,7 +67,7 @@ func newPortNextPromptInteractive(t *testing.T, enabled *bool) (*Interactive, *s
 	port := sessionmocks.NewMockPort(t)
 	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "np", Run: session.RunStateIdle}, Seq: 1}, nil).Once()
 	port.EXPECT().Subscribe(mock.Anything, uint64(0x1)).Return(make(chan session.Event), nil).Once()
-	i := NewInteractive(InteractiveConfig{Port: port, Terminal: &alertTestTerminal{}, NextPromptSuggestionsEnabled: enabled})
+	i := NewInteractive(InteractiveConfig{Port: port, Terminal: &alertTestTerminal{}, CWD: t.TempDir(), NextPromptSuggestionsEnabled: enabled})
 	i.rend = tui.NewRenderer(io.Discard)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -126,6 +127,8 @@ func TestNextPromptNotRequested(t *testing.T) {
 		"cancelled":     {end: core.EvTurnEnd{Stop: provider.StopAborted, Err: context.Canceled}},
 		"aborted":       {end: core.EvTurnEnd{Stop: provider.StopAborted}},
 		"length":        {end: core.EvTurnEnd{Stop: provider.StopLength}},
+		"continue":      {end: core.EvTurnEnd{Stop: provider.StopContinue}},
+		"error stop":    {end: core.EvTurnEnd{Stop: provider.StopError}},
 		"errored":       {end: core.EvTurnEnd{Err: errors.New("boom")}},
 		"queue pending": {end: core.EvTurnEnd{Stop: provider.StopEnd}, queue: []session.QueuedInput{{Input: session.Input{Text: "next"}}}},
 		"input typed":   {end: core.EvTurnEnd{Stop: provider.StopEnd}, draft: "draft"},
@@ -431,7 +434,9 @@ func TestNextPromptDismissedBySlashSubmit(t *testing.T) {
 func TestNextPromptDismissedByShellSubmit(t *testing.T) {
 	i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
 	cancelled := blockingPrediction(port)
-	port.EXPECT().AppendShellContext(mock.Anything, mock.Anything).Return(nil).Once()
+	port.EXPECT().AppendShellContext(mock.Anything, mock.MatchedBy(func(out string) bool {
+		return strings.Contains(strings.ReplaceAll(out, "\r\n", "\n"), "\nhello\n")
+	})).Return(nil).Once()
 	done := make(chan struct{})
 	var seq uint64 = 1
 	runNextPromptTurn(ctx, i, &seq, nil, core.EvTurnEnd{Stop: provider.StopEnd})
@@ -446,6 +451,11 @@ func TestNextPromptDismissedByShellSubmit(t *testing.T) {
 	require.Empty(t, i.ed.Ghost())
 	waitClosed(t, cancelled, "request cancellation")
 	waitClosed(t, done, "shell completion")
+	i.mu.Lock()
+	statusOK, statusErr := i.statusOK, i.statusErr
+	i.mu.Unlock()
+	require.Equal(t, "shell command finished", statusOK)
+	require.Empty(t, statusErr)
 	i.applyNextPrompt(version, "late")
 	require.Empty(t, i.ed.Ghost())
 }
@@ -467,4 +477,76 @@ func TestNextPromptDismissedBySessionSwitch(t *testing.T) {
 	i.ed.Clear()
 	i.applyNextPrompt(version, "late")
 	require.Empty(t, i.ed.Ghost())
+}
+
+func TestNextPromptHydrateDropsPreviousTurnEnd(t *testing.T) {
+	i, _, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
+	i.handleSessionEvent(ctx, session.Event{Kind: session.EvAgent, Agent: core.EvTurnEnd{Stop: provider.StopEnd}})
+	require.NotNil(t, i.portTurnEnd)
+	i.mu.Lock()
+	i.hydrateLocked(session.Snapshot{Info: session.Info{ID: "other", Run: session.RunStateRunning}})
+	i.mu.Unlock()
+	require.Nil(t, i.portTurnEnd)
+	i.handleSessionEvent(ctx, session.Event{Kind: session.EvInfo, Data: session.InfoEvent{Info: session.Info{ID: "other", Run: session.RunStateIdle}}})
+	require.False(t, nextPromptInFlight(i))
+}
+
+func TestNextPromptNotRequestedAfterToolCancellation(t *testing.T) {
+	i, _, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
+	i.handleSessionEvent(ctx, session.Event{Kind: session.EvInfo, Data: session.InfoEvent{Info: session.Info{ID: "np", Run: session.RunStateRunning}}})
+	i.handleSessionEvent(ctx, session.Event{Kind: session.EvAgent, Agent: core.EvTurnEnd{Stop: provider.StopToolUse}})
+	// Cancellation during the tool emits Done, with no further step-end event.
+	i.handleSessionEvent(ctx, session.Event{Kind: session.EvAgent, Agent: core.EvDone{}})
+	i.handleSessionEvent(ctx, session.Event{Kind: session.EvInfo, Data: session.InfoEvent{Info: session.Info{ID: "np", Run: session.RunStateIdle}}})
+	require.False(t, nextPromptInFlight(i))
+}
+
+func TestNextPromptFinderDismissesBeforeAttach(t *testing.T) {
+	i, _, _ := newPortNextPromptInteractive(t, &nextPromptOn)
+	client := newMockSessionClient(t)
+	i.client = client
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	client.EXPECT().Attach(mock.Anything, session.ID("other")).RunAndReturn(func(ctx context.Context, _ session.ID) (session.Port, error) {
+		close(entered)
+		select {
+		case <-release:
+			return nil, errors.New("attach failed")
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}).Once()
+	i.ed.SetGhost("shown")
+	plan := resumePlan{Live: true, LiveID: "other"}
+	i.openFinderResume(plan)
+	i.handleFinderResumeKey(tui.Key{Kind: tui.KeyEsc})
+	require.Equal(t, "shown", i.ed.Ghost())
+	i.finderExecuteResume(resumePlan{Live: true, LiveID: "np"}, resumeChoiceAttach)
+	require.Equal(t, "shown", i.ed.Ghost())
+	i.openFinderResume(plan)
+	i.handleFinderResumeKey(tui.Key{Kind: tui.KeyEnter})
+	drainLoopCall(t, i)
+	waitClosed(t, entered, "attach started")
+	require.Empty(t, i.ed.Ghost())
+	require.Equal(t, session.ID("np"), i.SessionID())
+	close(release)
+	require.ErrorContains(t, awaitResumeResult(t, i).err, "attach failed")
+}
+
+func TestNextPromptProgrammaticSubmitDismissesOnLoop(t *testing.T) {
+	i, port, _ := newPortNextPromptInteractive(t, &nextPromptOn)
+	submitted := make(chan struct{})
+	port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, session.Input) error {
+		close(submitted)
+		return nil
+	}).Once()
+	i.ed.SetGhost("shown")
+	i.publishEditorView()
+	go i.Submit("programmatic prompt")
+	waitClosed(t, submitted, "programmatic submit")
+	require.Equal(t, "shown", i.ed.Ghost(), "submit worker must not edit the live buffer")
+	require.Equal(t, "shown", i.edView.Ghost())
+	i.flushNextPromptDismissal()
+	require.Empty(t, i.ed.Ghost())
+	require.Empty(t, i.edView.Ghost(), "a queued render must not see the old ghost")
 }

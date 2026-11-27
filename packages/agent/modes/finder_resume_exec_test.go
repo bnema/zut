@@ -254,6 +254,7 @@ func TestFinderPortAttachUsesLiveID(t *testing.T) {
 	require.Equal(t, other, i.finderResume.plan.TargetCWD)
 	require.False(t, i.finderResume.plan.CWDExists)
 	i.handleFinderResumeKey(tui.Key{Kind: tui.KeyRune, Rune: 'y'})
+	runLoopCall(t, i)
 	require.Equal(t, session.ID("live-7"), <-attached)
 	awaitResumeResult(t, i)
 }
@@ -296,6 +297,7 @@ func TestFinderPortSwitchRunsJumpAfterHydrate(t *testing.T) {
 	i.finderOpenItem(finderExecItem(path), 0)
 	runLoopCall(t, i)
 	i.handleFinderResumeKey(tui.Key{Kind: tui.KeyRune, Rune: 'y'})
+	runLoopCall(t, i)
 	res := awaitResumeResult(t, i)
 	require.NoError(t, res.err)
 	require.False(t, i.applySessionResult(context.Background(), res))

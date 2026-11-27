@@ -164,6 +164,7 @@ func (i *Interactive) SubmitSlash(text string) {
 	if !strings.HasPrefix(text, "/") {
 		return
 	}
+	i.requestNextPromptDismissal()
 	if slashCommandCancelsTurn(text) {
 		i.cancelAndWaitForIdle()
 	}

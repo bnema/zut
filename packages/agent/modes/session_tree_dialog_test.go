@@ -527,6 +527,7 @@ func newTreePortInteractiveAt(t *testing.T, root, cwd, path string) (*Interactiv
 // awaitSessionSwitch applies the pending switch result on the test goroutine.
 func awaitSessionSwitch(t *testing.T, i *Interactive) {
 	t.Helper()
+	drainLoopCall(t, i)
 	select {
 	case res := <-i.sessionResults:
 		require.NoError(t, res.err)

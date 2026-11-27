@@ -892,8 +892,9 @@ type Interactive struct {
 	titleCancel            context.CancelFunc
 	// nextPromptVersion/nextPromptCancel track the in-flight next prompt
 	// prediction (guarded by mu); see next_prompt.go.
-	nextPromptVersion uint64
-	nextPromptCancel  context.CancelFunc
+	nextPromptVersion        uint64
+	nextPromptCancel         context.CancelFunc
+	nextPromptDismissPending bool // guarded by mu; consumed on the Run loop
 	// nextPromptFinished, when set (tests), runs after a request goroutine
 	// has posted its result or given up.
 	nextPromptFinished func()
@@ -1628,6 +1629,7 @@ func (i *Interactive) Run(ctx context.Context) error {
 			i.mu.Unlock()
 			i.invalidate()
 		case <-i.dirty:
+			i.flushNextPromptDismissal()
 			requestRedraw()
 		case <-tick.C:
 			now := time.Now()

@@ -38,9 +38,42 @@ func (i *Interactive) invalidateNextPromptLocked() {
 // caller holds i.mu on the Run loop.
 func (i *Interactive) dismissNextPromptLocked() {
 	i.invalidateNextPromptLocked()
+	i.clearNextPromptGhostLocked()
+}
+
+// clearNextPromptGhostLocked also updates the published editor under the
+// renderer's lock, so a queued redraw reads the cleared view even before
+// the next full editor publication.
+func (i *Interactive) clearNextPromptGhostLocked() {
+	i.nextPromptDismissPending = false
 	if i.ed != nil {
 		i.ed.SetGhost("")
 	}
+	if i.edView != nil {
+		i.edView.SetGhost("")
+	}
+}
+
+// requestNextPromptDismissal is safe off-loop. Cancel the prediction now,
+// then wake the Run loop to clear the editor before its next publication.
+func (i *Interactive) requestNextPromptDismissal() {
+	i.mu.Lock()
+	i.requestNextPromptDismissalLocked()
+	i.mu.Unlock()
+	i.invalidate()
+}
+
+func (i *Interactive) requestNextPromptDismissalLocked() {
+	i.invalidateNextPromptLocked()
+	i.nextPromptDismissPending = true
+}
+
+func (i *Interactive) flushNextPromptDismissal() {
+	i.mu.Lock()
+	if i.nextPromptDismissPending {
+		i.clearNextPromptGhostLocked()
+	}
+	i.mu.Unlock()
 }
 
 // clearNextPromptSuggestion invalidates any request and removes the stored
@@ -54,10 +87,7 @@ func (i *Interactive) clearNextPromptSuggestion() {
 // nextPromptTurnEndedCleanly reports whether end finished without error,
 // cancellation, abort, or truncation.
 func nextPromptTurnEndedCleanly(end *core.EvTurnEnd) bool {
-	if end == nil || end.Err != nil {
-		return false
-	}
-	return end.Stop != provider.StopAborted && end.Stop != provider.StopLength
+	return end != nil && end.Err == nil && end.Stop == provider.StopEnd
 }
 
 // nextPromptEligibleLocked reports whether the UI can receive a suggestion,
@@ -82,6 +112,9 @@ func (i *Interactive) nextPromptEligibleLocked() bool {
 // Run loop. Errors are ignored: suggestions are best effort.
 func (i *Interactive) maybeRequestNextPromptLocked(end *core.EvTurnEnd) {
 	i.invalidateNextPromptLocked()
+	if i.nextPromptDismissPending {
+		i.clearNextPromptGhostLocked()
+	}
 	if !nextPromptTurnEndedCleanly(end) || !i.nextPromptEligibleLocked() || !i.ed.IsEmpty() {
 		return
 	}

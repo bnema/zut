@@ -1617,6 +1617,36 @@ func (i *Interactive) portSwitchWithTreeSelection(label string, resolve func(con
 			i.deliverSessionResult(ctx, res)
 			return
 		}
+		// The target is now known to differ from the current session. Clear
+		// the suggestion on the Run loop before starting the attach RPC.
+		started := make(chan bool, 1)
+		select {
+		case i.loopCalls <- func() {
+			i.mu.Lock()
+			current := gen == i.sessionGen && callCtx.Err() == nil
+			if current {
+				i.dismissNextPromptLocked()
+			}
+			i.mu.Unlock()
+			if current {
+				i.invalidate()
+			}
+			started <- current
+		}:
+		case <-callCtx.Done():
+			fail(callCtx.Err())
+			return
+		}
+		select {
+		case current := <-started:
+			if !current {
+				fail(context.Canceled)
+				return
+			}
+		case <-callCtx.Done():
+			fail(callCtx.Err())
+			return
+		}
 		port, err := client.Attach(callCtx, id)
 		if err != nil {
 			fail(fmt.Errorf("attach %s: %w", id, err))
