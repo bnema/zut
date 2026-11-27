@@ -247,3 +247,67 @@ func TestPortHistoricalTreeCarriesOriginalParentIdentity(t *testing.T) {
 	require.Equal(t, session.ID("original"), i.SessionID())
 	require.Contains(t, i.statusErr, "parent session not found")
 }
+
+func TestCtrlCDuringDaemonCheckout(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		detach bool
+	}{
+		{"Finder switch", false}, {"tree checkout", true}, {"Finder background load", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			client := newMockSessionClient(t)
+			detached := false
+			i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t), Client: client, Detach: func() { detached = true }})
+			i.runCtx = ctx
+			i.sessionID = "original"
+			entered, release := make(chan struct{}), make(chan struct{})
+			hold := func(ctx context.Context) {
+				close(entered)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+			switch tc.name {
+			case "Finder switch":
+				client.EXPECT().Attach(mock.Anything, session.ID("other")).RunAndReturn(func(ctx context.Context, _ session.ID) (session.Port, error) {
+					hold(ctx)
+					return nil, context.Canceled
+				}).Once()
+				i.finderExecuteResume(resumePlan{Live: true, LiveID: "other"}, resumeChoiceAttach)
+				drainLoopCall(t, i)
+			case "tree checkout":
+				i.portSwitchWithTreeSelection("tree", func(ctx context.Context, _ SessionClient) (session.ID, error) {
+					hold(ctx)
+					return "", context.Canceled
+				}, &sessionTreeSelectionResult{})
+			default:
+				i.runFinderAsync("loading", func(ctx context.Context) func() {
+					hold(ctx)
+					return func() {}
+				})
+			}
+			waitClosed(t, entered, "checkout started")
+			require.True(t, i.sessionLoading)
+			i.ed.SetValue("draft")
+			require.Equal(t, tc.detach, i.handleKey(ctx, tui.Key{Kind: tui.KeyCtrlC}))
+			require.Equal(t, tc.detach, detached)
+			if tc.detach {
+				require.Equal(t, "draft", i.ed.Value())
+			} else {
+				require.Empty(t, i.ed.Value())
+				require.Empty(t, i.exitNotice)
+			}
+			close(release)
+			if tc.name == "Finder background load" {
+				drainLoopCall(t, i)
+			} else {
+				i.applySessionResult(ctx, awaitResumeResult(t, i))
+			}
+			require.False(t, i.sessionLoading)
+		})
+	}
+}

@@ -927,6 +927,9 @@ type Interactive struct {
 	// on a background goroutine. Keeping this off the input goroutine
 	// lets ctrl+c/exit remain responsive for very large JSONL sessions.
 	sessionLoading bool
+	// ordinaryPortSwitch marks a non-tree daemon checkout, during which Ctrl+C
+	// clears a draft rather than detaching. Guarded by mu alongside sessionLoading.
+	ordinaryPortSwitch bool
 
 	// sessionTreeLoads delivers asynchronously-read tree rows. The main loop
 	// is the sole owner of dialog mutation and rendering.

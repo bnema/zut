@@ -644,7 +644,7 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 			return true, false
 		}
 		i.mu.Lock()
-		loadingSession := i.sessionLoading
+		loadingSession := i.sessionLoading && !i.ordinaryPortSwitch
 		i.mu.Unlock()
 		if loadingSession {
 			if i.port != nil {

@@ -1135,6 +1135,7 @@ func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult)
 	i.mu.Lock()
 	if res.kind == sessionResultSwitch || res.kind == sessionResultKeepCurrent {
 		i.sessionLoading = false
+		i.ordinaryPortSwitch = false
 	}
 	if res.gen != i.sessionGen {
 		// A successor or takeover can invalidate an in-flight checkout.

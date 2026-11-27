@@ -1596,6 +1596,7 @@ func (i *Interactive) portSwitchWithTreeSelection(label string, resolve func(con
 		return
 	}
 	i.sessionLoading = true
+	i.ordinaryPortSwitch = selection == nil
 	gen := i.sessionGen
 	currentID := i.sessionID
 	i.statusOK, i.statusErr = label+": switching session…", ""
