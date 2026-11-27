@@ -240,6 +240,8 @@ func (c *Controller) rescueTurn(cause error, retry Input) {
 				c.turnSeam.drainQueued()
 				if !c.turnSeam.isBusy() {
 					c.turnSeam.rescueFailed()
+					// The rescue no longer holds the session busy.
+					c.publishTurnInfo()
 				}
 			}
 		})

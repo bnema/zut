@@ -423,6 +423,8 @@ func TestPredictNextPromptRescueLifecycle(t *testing.T) {
 				close(release)
 			}
 			waitIdle(t, c, ctx)
+			// The published Info leaves the rescue's busy state too.
+			require.Equal(t, RunStateIdle, c.Info().Run)
 			if outcome != "success" {
 				assertSkipped()
 				return

@@ -366,7 +366,7 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 		if cause == nil {
 			cause = c.turn.end.Err
 		}
-		c.logger().Warn("turn failed", "origin", logOrigin(origin), "duration", duration, "error_category", errorCategory(cause))
+		c.logger().Warn("turn failed", "origin", logOrigin(origin), "duration", duration, "error_category", errorCategory(cause), "stop", string(c.turn.end.Stop))
 	} else {
 		c.logger().Info("turn ended", "origin", logOrigin(origin), "duration", duration)
 	}
