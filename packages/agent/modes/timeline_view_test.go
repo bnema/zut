@@ -524,56 +524,8 @@ func TestTimelineBodyFitsPaneAtEveryHeight(t *testing.T) {
 	}
 }
 
-func TestTimelineSnapshotCacheTracksPromptContentAndSkipsCopies(t *testing.T) {
-	ag := core.NewAgent(nil, "m", "prompt-AAAA", core.Registry{})
-	ag.SetMessages([]provider.Message{{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "one"}}}})
-	i := &Interactive{agent: ag, timeline: newTimelineView()}
-	snapshot := func() timelineData {
-		i.mu.Lock()
-		defer i.mu.Unlock()
-		return i.timelineDataLocked()
-	}
-
-	first := snapshot()
-	again := snapshot()
-	if &first.Messages[0] != &again.Messages[0] || !again.Est.ok {
-		t.Fatal("unchanged transcript and prompt were re-copied")
-	}
-	// A same-length system prompt edit changes neither the transcript
-	// revision nor the prompt length, yet must refresh the snapshot.
-	ag.SetSystemPrompt("prompt-BBBB")
-	if edited := snapshot(); edited.System != "prompt-BBBB" {
-		t.Fatalf("stale system prompt after same-length edit: %q", edited.System)
-	}
-	// Same for a tool whose schema changes at equal length.
-	ag.SetTools(core.Registry{"t": schemaTool{name: "t", schema: `{"a":1}`}})
-	if s := snapshot(); len(s.Tools) != 1 || string(s.Tools[0].Schema) != `{"a":1}` {
-		t.Fatalf("tools = %+v", s.Tools)
-	}
-	ag.SetTools(core.Registry{"t": schemaTool{name: "t", schema: `{"a":2}`}})
-	if s := snapshot(); string(s.Tools[0].Schema) != `{"a":2}` {
-		t.Fatalf("stale tool schema after same-length edit: %s", s.Tools[0].Schema)
-	}
-	// The context gauge is live and never cached.
-	i.mu.Lock()
-	i.lastCtxInput = 42
-	i.mu.Unlock()
-	if snapshot().ContextUsed != 42 {
-		t.Fatal("context usage was served from the cache")
-	}
-}
-
-type schemaTool struct{ name, schema string }
-
-func (t schemaTool) Name() string            { return t.name }
-func (t schemaTool) Description() string     { return "d" }
-func (t schemaTool) Schema() json.RawMessage { return json.RawMessage(t.schema) }
-func (t schemaTool) Execute(context.Context, json.RawMessage, func(string)) (core.ToolResult, error) {
-	return core.ToolResult{}, nil
-}
-
-// Port twin of the copy-skipping and live-gauge halves above. The prompt and
-// tool-schema halves stay legacy-only: the daemon keeps both.
+// The client snapshot skips copies of an unchanged transcript and never
+// caches the live context gauge. The daemon owns the prompt and tool schemas.
 func TestPortTimelineSnapshotSkipsCopiesAndKeepsGaugeLive(t *testing.T) {
 	i := newHistoryPortInteractive(t, []provider.Message{{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "one"}}}}, InteractiveConfig{})
 	snapshot := func() timelineData {

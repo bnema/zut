@@ -3,7 +3,6 @@ package modes
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/bnema/zut/packages/agent/modes/telegram"
 	"github.com/bnema/zut/packages/agent/session"
@@ -107,20 +106,12 @@ func (i *Interactive) telegramConnect() {
 	i.mu.Lock()
 	i.telegramBridge = bridge
 	i.mu.Unlock()
-	// Strip web_search before the bridge's startup handshake can accept a
-	// Telegram update. ApplyAgentPromptConfig also keeps it stripped from
-	// concurrent refreshes while this bridge pointer is attached.
-	i.applyTelegramTools(true)
 	if err := bridge.Start(i.runCtx); err != nil {
 		i.mu.Lock()
 		i.telegramBridge = nil
 		i.mu.Unlock()
-		refreshErr := i.refreshToolsAfterTelegram()
 		i.mu.Lock()
 		i.statusErr = "telegram connect failed: " + err.Error()
-		if refreshErr != nil {
-			i.statusErr += "; tool refresh: " + refreshErr.Error()
-		}
 		i.mu.Unlock()
 		i.invalidate()
 		return
@@ -151,51 +142,11 @@ func (i *Interactive) telegramDisconnect() {
 	bridge := i.telegramBridge
 	bridge.Stop()
 	i.mu.Lock()
-	// Clear the pointer before rebuilding the normal registry. This both
-	// allows web_search back into the refresh and marks the bridge inactive
-	// for any concurrent prompt-config commit.
 	i.telegramBridge = nil
-	i.mu.Unlock()
-	refreshErr := i.refreshToolsAfterTelegram()
-	i.mu.Lock()
-	if refreshErr != nil {
-		i.statusOK = ""
-		i.statusErr = "telegram disconnect tool refresh: " + refreshErr.Error()
-	} else {
-		i.statusOK = "telegram disconnected"
-		i.statusErr = ""
-	}
+	i.statusOK = "telegram disconnected"
+	i.statusErr = ""
 	i.mu.Unlock()
 	i.invalidate()
-}
-func (i *Interactive) refreshToolsAfterTelegram() error {
-	if i.cfg.RefreshTools == nil {
-		i.stripWebSearchTool()
-		i.applyTelegramTools(false)
-		return errors.New("live tool refresh is unavailable")
-	}
-	if err := i.cfg.RefreshTools(); err != nil {
-		i.stripWebSearchTool()
-		i.applyTelegramTools(false)
-		return err
-	}
-	i.applyTelegramTools(false)
-	return nil
-}
-func (a telegramSenderAdapter) SendImage(ctx context.Context, path, caption string) error {
-	if a.bridge == nil {
-		return fmt.Errorf("telegram bridge is not connected")
-	}
-	return a.bridge.SendImage(ctx, path, caption)
-}
-func (a telegramSenderAdapter) SendDocument(ctx context.Context, path, caption string) error {
-	if a.bridge == nil {
-		return fmt.Errorf("telegram bridge is not connected")
-	}
-	return a.bridge.SendDocument(ctx, path, caption)
-}
-func (a telegramSenderAdapter) Active() bool {
-	return a.bridge != nil && a.bridge.Active()
 }
 
 // portTelegramBridge toggles the daemon-hosted bridge for the attached

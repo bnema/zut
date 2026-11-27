@@ -14,11 +14,8 @@ import (
 )
 
 func TestReasoningSelectorUsesCurrentModelLevels(t *testing.T) {
-	i := &Interactive{cfg: InteractiveConfig{
-		Provider:  "openai",
-		Model:     "gpt-5.6-sol",
-		Reasoning: "minimum",
-	}}
+	// The selector reads the attached session's model, not launch config.
+	i := &Interactive{portInfo: session.Info{Provider: "openai", Model: "gpt-5.6-sol", Reasoning: "minimum"}}
 
 	item := i.reasoningSettingItem()
 	var levels []string
@@ -35,11 +32,7 @@ func TestReasoningSelectorUsesCurrentModelLevels(t *testing.T) {
 }
 
 func TestReasoningSelectorOnlyOffersOffForUnsupportedModel(t *testing.T) {
-	i := &Interactive{cfg: InteractiveConfig{
-		Provider:  "google",
-		Model:     "gemini-2.0-flash",
-		Reasoning: "high",
-	}}
+	i := &Interactive{portInfo: session.Info{Provider: "google", Model: "gemini-2.0-flash", Reasoning: "high"}}
 
 	item := i.reasoningSettingItem()
 	if len(item.options) != 1 || item.options[0].value != "" {
@@ -80,29 +73,30 @@ func TestCtrlRCyclesCurrentModelReasoningLevels(t *testing.T) {
 }
 
 func TestCtrlRReportsUnsupportedCurrentModel(t *testing.T) {
-	i := NewInteractive(InteractiveConfig{
-		Theme:     tui.Dark,
-		Provider:  "google",
-		Model:     "gemini-2.0-flash",
-		Reasoning: "high",
-	})
+	// The port mock fails the test if Ctrl+R sends SetReasoning.
+	info := session.Info{Run: session.RunStateIdle, Provider: "google", Model: "gemini-2.0-flash", Reasoning: "high"}
+	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{Info: info}, InteractiveConfig{Theme: tui.Dark})
 	i.rend = nil
 
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyCtrlR})
 
-	if i.cfg.Reasoning != "high" {
-		t.Fatalf("reasoning changed to %q for unsupported model", i.cfg.Reasoning)
-	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
 	if i.statusOK != "current model does not support reasoning" {
 		t.Fatalf("reasoning status = %q", i.statusOK)
 	}
 }
 
 func TestReasoningCommandOpensDirectSelector(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	called := make(chan struct{})
+	port.EXPECT().SetReasoning(mock.Anything, "xhigh").RunAndReturn(func(context.Context, string) error {
+		close(called)
+		return nil
+	}).Once()
 	i := &Interactive{
-		cfg: InteractiveConfig{
-			Reasoning: "high",
-		},
+		port:           port,
+		portInfo:       session.Info{Reasoning: "high"},
 		settingsDialog: newSettingsDialog(),
 	}
 
@@ -119,11 +113,9 @@ func TestReasoningCommandOpensDirectSelector(t *testing.T) {
 	i.settingsDialog.HandleKey(tui.Key{Kind: tui.KeyDown})
 	act := i.settingsDialog.HandleKey(tui.Key{Kind: tui.KeyEnter})
 	i.applySettingChange(act)
-	if i.cfg.Reasoning != "xhigh" || i.settingsDialog.Active() {
-		t.Fatalf("reasoning selection was not applied and closed: level=%q active=%v", i.cfg.Reasoning, i.settingsDialog.Active())
-	}
-	if i.statusOK != "reasoning level xhigh" {
-		t.Fatalf("reasoning status = %q", i.statusOK)
+	waitSignal(t, called, "SetReasoning(xhigh)")
+	if i.settingsDialog.Active() {
+		t.Fatal("reasoning selection did not close the selector")
 	}
 
 	i.runSlash(context.Background(), "/reasoning")

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/bnema/zut/packages/agent/session"
-	toolspkg "github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 )
@@ -82,11 +81,8 @@ func reasoningSettingOptions(levels []string) []settingsOption {
 }
 func (i *Interactive) reasoningSettingItem() settingsItem {
 	levels := []string{"", "minimum", "low", "medium", "high", "xhigh", "max"}
-	provName, modelName, current := i.cfg.Provider, i.cfg.Model, i.cfg.Reasoning
-	if i.portMode.Load() {
-		info := i.SessionInfo()
-		provName, modelName, current = info.Provider, info.Model, info.Reasoning
-	}
+	info := i.SessionInfo()
+	provName, modelName, current := info.Provider, info.Model, info.Reasoning
 	reasoning := provider.NormalizeReasoning(current)
 	desc := "reasoning depth for reasoning-capable models"
 	hint := ""
@@ -452,28 +448,7 @@ func (i *Interactive) applyAutoCompactThresholdSetting(value string) {
 		return
 	}
 	threshold = NormalizeAutoCompactThreshold(&threshold)
-	if i.portMode.Load() {
-		i.portApplySettings("auto_compact_threshold", session.SettingsPatch{AutoCompactThreshold: &threshold})
-		return
-	}
-	if store, ok := i.cfg.SettingsStore.(autoCompactThresholdSettingsStore); ok {
-		if err := store.SetAutoCompactThreshold(threshold); err != nil {
-			i.mu.Lock()
-			i.statusErr = "settings: " + err.Error()
-			i.mu.Unlock()
-			return
-		}
-	}
-	i.mu.Lock()
-	i.cfg.AutoCompactThreshold = &threshold
-	if threshold == 0 {
-		i.statusOK = "auto-compact threshold off"
-	} else {
-		i.statusOK = fmt.Sprintf("auto-compact threshold %d%%", threshold)
-	}
-	i.statusErr = ""
-	i.mu.Unlock()
-	i.invalidate()
+	i.portApplySettings("auto_compact_threshold", session.SettingsPatch{AutoCompactThreshold: &threshold})
 }
 func (i *Interactive) quickModelSettingItems() []settingsItem {
 	if len(i.cfg.QuickModelShortcuts) < 9 {
@@ -630,13 +605,9 @@ func (i *Interactive) webSearchEffectiveEnabled() bool {
 	return i.webSearchToolAllowed() && (i.cfg.WebSearchInvocationOverride || i.webSearchEnabled())
 }
 func (i *Interactive) webSearchSettingsAvailable() bool {
-	if i.portMode.Load() {
-		// The daemon persists the setting and refreshes its tools; only the
-		// launch-time limits apply here.
-		return i.webSearchToolAllowed() && !i.cfg.WebSearchInvocationOverride
-	}
-	_, persistent := i.cfg.SettingsStore.(webSearchSettingsStore)
-	return i.webSearchToolAllowed() && !i.cfg.WebSearchInvocationOverride && persistent && i.cfg.RefreshTools != nil
+	// The daemon persists the setting and refreshes its tools; only the
+	// launch-time limits apply here.
+	return i.webSearchToolAllowed() && !i.cfg.WebSearchInvocationOverride
 }
 func (i *Interactive) webSearchUnavailableHint() string {
 	if !i.webSearchToolAllowed() {
@@ -650,105 +621,13 @@ func (i *Interactive) webSearchUnavailableHint() string {
 	}
 	return ""
 }
-func (i *Interactive) setWebSearchAvailable(available bool) {
-	// Advance before publishing the new gate/child ceiling. A resolver that
-	// captured the prior generation can no longer commit after this transition.
-	// Callers may hold agentMu and i.mu; the callback must complete without
-	// calling back into Interactive or requiring either lock.
-	i.webSearchPolicyGeneration.Add(1)
-	if i.cfg.SetWebSearchAvailable != nil {
-		i.cfg.SetWebSearchAvailable(available)
-	}
-}
-func (i *Interactive) applyWebSearchSettingToggle(key string, value bool) {
-	previous := i.webSearchEnabled()
-	store, persistent := i.cfg.SettingsStore.(webSearchSettingsStore)
-	if !i.webSearchSettingsAvailable() || !persistent {
-		i.resetSettingsToggle(key, i.webSearchEffectiveEnabled())
-		i.mu.Lock()
-		i.statusOK = ""
-		i.statusErr = "web search unavailable: " + i.webSearchUnavailableHint()
-		i.mu.Unlock()
-		return
-	}
-	if err := store.SetWebSearchEnabled(value); err != nil {
-		i.resetSettingsToggle(key, previous)
-		i.mu.Lock()
-		i.statusOK = ""
-		i.statusErr = "settings: " + err.Error()
-		i.mu.Unlock()
-		return
-	}
-	val := value
-	i.cfg.WebSearchEnabled = &val
-	// Revoke and advance the policy generation for both directions. Enabling
-	// remains fail-closed until the freshly resolved registry commits, while a
-	// stale resolve from before this persisted transition is rejected.
-	i.stripWebSearchTool()
-	if err := i.cfg.RefreshTools(); err != nil {
-		// Refresh failure leaves the old registry's state unknown. Revoke both
-		// live execution and generic-child inheritance before rollback.
-		i.stripWebSearchTool()
-		errMsg := "settings: web search tool refresh: " + err.Error()
-		if rollbackErr := store.SetWebSearchEnabled(previous); rollbackErr != nil {
-			failClosed := false
-			i.cfg.WebSearchEnabled = &failClosed
-			i.resetSettingsToggle(key, false)
-			errMsg += "; rollback persistence: " + rollbackErr.Error()
-		} else {
-			previousVal := previous
-			i.cfg.WebSearchEnabled = &previousVal
-			i.resetSettingsToggle(key, previous)
-			if refreshErr := i.cfg.RefreshTools(); refreshErr != nil {
-				errMsg += "; rollback refresh: " + refreshErr.Error()
-				i.stripWebSearchTool()
-			}
-		}
-		i.mu.Lock()
-		i.statusOK = ""
-		i.statusErr = errMsg
-		i.mu.Unlock()
-		return
-	}
-	i.mu.Lock()
-	i.statusOK = "web search " + onOff(value)
-	i.statusErr = ""
-	i.mu.Unlock()
-}
-func (i *Interactive) stripWebSearchTool() {
-	// Revoke first so a stale tool snapshotted by core cannot execute while
-	// the advertised registry is being replaced.
-	i.setWebSearchAvailable(false)
-	i.agentMu.Lock()
-	defer i.agentMu.Unlock()
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if i.agent == nil {
-		return
-	}
-	tools := i.agent.ToolsSnapshot()
-	hasWebCapability := false
-	for _, name := range toolspkg.WebCapabilityNames {
-		if _, ok := tools[name]; ok {
-			hasWebCapability = true
-			break
-		}
-	}
-	if !hasWebCapability {
-		return
-	}
-	toolspkg.RemoveWebCapabilities(tools)
-	i.agent.SetTools(tools)
-}
 func (i *Interactive) applySettingToggle(key string, value bool) {
-	if i.portMode.Load() {
-		if patch, ok := portSettingsPatch(key, value); ok {
-			if blocked := i.portSettingToggleBlocked(key, value); blocked {
-				return
-			}
-			i.portApplySettings(key, patch)
+	if patch, ok := portSettingsPatch(key, value); ok {
+		if blocked := i.portSettingToggleBlocked(key, value); blocked {
 			return
 		}
+		i.portApplySettings(key, patch)
+		return
 	}
 	// Every setting toggle forces a full repaint at the end — same
 	// effect as the user pressing Ctrl+L — so any per-setting visual
@@ -835,68 +714,6 @@ func (i *Interactive) applySettingToggle(key string, value bool) {
 		i.statusOK = "next prompt suggestions " + onOff(value)
 		i.statusErr = ""
 		i.mu.Unlock()
-	case "web_search_enabled":
-		apply := func() { i.applyWebSearchSettingToggle(key, value) }
-		if i.cfg.SessionTransition != nil {
-			i.cfg.SessionTransition(apply)
-		} else {
-			apply()
-		}
-	case "auto_subagents_enabled":
-		if value && !i.autoSubagentsAvailable() {
-			i.mu.Lock()
-			i.statusOK = ""
-			i.statusErr = "subagent orchestrator unavailable: " + i.autoSubagentsUnavailableHint()
-			i.mu.Unlock()
-			return
-		}
-		i.mu.Lock()
-		previousFlag := i.cfg.AutoSubagentsEnabled
-		previous := previousFlag != nil && *previousFlag
-		val := value
-		i.cfg.AutoSubagentsEnabled = &val
-		i.mu.Unlock()
-		if i.cfg.SettingsStore != nil {
-			if err := i.cfg.SettingsStore.SetAutoSubagents(value); err != nil {
-				i.mu.Lock()
-				i.cfg.AutoSubagentsEnabled = previousFlag
-				i.statusOK = ""
-				i.statusErr = "settings: " + err.Error()
-				i.mu.Unlock()
-				i.resetSettingsToggle(key, previous)
-				return
-			}
-		}
-		// The session owns the subagent tools; swap only the system-prompt
-		// guidance between strict orchestration and on-demand delegation.
-		i.applyAutoSubagentsSystemPrompt(value)
-		i.mu.Lock()
-		i.statusOK = "subagent orchestrator " + onOff(value)
-		i.statusErr = ""
-		i.mu.Unlock()
-	case "fast_mode":
-		previous := i.cfg.FastMode != nil && *i.cfg.FastMode
-		if err := provider.ValidateFastMode(i.cfg.Provider, value); err != nil {
-			i.resetSettingsToggle(key, previous)
-			i.mu.Lock()
-			i.statusErr = "settings: " + err.Error()
-			i.mu.Unlock()
-			return
-		}
-		if store, ok := i.cfg.SettingsStore.(fastModeSettingsStore); ok {
-			if err := store.SetFastMode(value); err != nil {
-				i.resetSettingsToggle(key, previous)
-				i.mu.Lock()
-				i.statusErr = "settings: " + err.Error()
-				i.mu.Unlock()
-				return
-			}
-		}
-		i.setLiveFastMode(value)
-		i.mu.Lock()
-		i.statusOK = "fast mode " + onOff(value)
-		i.statusErr = ""
-		i.mu.Unlock()
 	case "experimental_codemode":
 		store, ok := i.cfg.SettingsStore.(codemodeSettingsStore)
 		if !ok {
@@ -922,89 +739,6 @@ func (i *Interactive) applySettingToggle(key string, value bool) {
 		i.resetSettingsToggle(key, value)
 		i.mu.Lock()
 		i.statusOK = "codemode (experimental) " + onOff(value) + "; applies to new sessions"
-		i.statusErr = ""
-		i.mu.Unlock()
-	case "lsp_enabled":
-		previous := i.cfg.LSPEnabled == nil || *i.cfg.LSPEnabled
-		store, hasStore := i.cfg.SettingsStore.(lspSettingsStore)
-		if hasStore {
-			if err := store.SetLSPEnabled(value); err != nil {
-				i.mu.Lock()
-				i.statusErr = "settings: " + err.Error()
-				i.mu.Unlock()
-				return
-			}
-		}
-		val := value
-		i.cfg.LSPEnabled = &val
-		if i.cfg.RefreshTools != nil {
-			if err := i.cfg.RefreshTools(); err != nil {
-				errMsg := "settings: refresh tools: " + err.Error()
-				rollbackErr := error(nil)
-				if hasStore {
-					rollbackErr = store.SetLSPEnabled(previous)
-				}
-				if rollbackErr != nil {
-					// The first write succeeded, so keep the in-memory setting at
-					// the value that remains durable instead of claiming that the
-					// rollback took effect.
-					errMsg += "; rollback persistence: " + rollbackErr.Error()
-					if reconcileErr := i.cfg.RefreshTools(); reconcileErr != nil {
-						errMsg += "; durable-state refresh: " + reconcileErr.Error()
-					}
-				} else {
-					previousVal := previous
-					i.cfg.LSPEnabled = &previousVal
-					if refreshErr := i.cfg.RefreshTools(); refreshErr != nil {
-						errMsg += "; rollback refresh: " + refreshErr.Error()
-					}
-				}
-				i.mu.Lock()
-				i.statusOK = ""
-				i.statusErr = errMsg
-				i.mu.Unlock()
-				return
-			}
-		}
-		i.mu.Lock()
-		i.statusOK = "lsp in main session " + onOff(value)
-		i.statusErr = ""
-		i.mu.Unlock()
-	case "subagent_lsp_enabled":
-		if store, ok := i.cfg.SettingsStore.(lspSettingsStore); ok {
-			if err := store.SetSubagentLSPEnabled(value); err != nil {
-				i.mu.Lock()
-				i.statusErr = "settings: " + err.Error()
-				i.mu.Unlock()
-				return
-			}
-		}
-		val := value
-		i.cfg.SubagentLSPEnabled = &val
-		i.mu.Lock()
-		i.statusOK = "lsp in sub-agents " + onOff(value)
-		i.statusErr = ""
-		i.mu.Unlock()
-	case "jail_by_default":
-		val := value
-		i.cfg.JailByDefault = &val
-		if i.cfg.SettingsStore != nil {
-			if err := i.cfg.SettingsStore.SetJailByDefault(value); err != nil {
-				i.mu.Lock()
-				i.statusErr = "settings: " + err.Error()
-				i.mu.Unlock()
-				return
-			}
-		}
-		if i.cfg.Sandbox != nil {
-			if value {
-				i.cfg.Sandbox.Lock()
-			} else {
-				i.cfg.Sandbox.Unlock()
-			}
-		}
-		i.mu.Lock()
-		i.statusOK = "jail by default " + onOff(value)
 		i.statusErr = ""
 		i.mu.Unlock()
 	case "recursive_file_suggest":
@@ -1227,29 +961,9 @@ func (i *Interactive) applyReasoningSetting(level string) {
 		i.invalidate()
 	}()
 	level = provider.NormalizeReasoning(level)
-	if i.portMode.Load() {
-		i.portSettingsCall("reasoning", func(ctx context.Context, port session.Port) error {
-			return port.SetReasoning(ctx, level)
-		})
-		return
-	}
-	if i.cfg.SettingsStore != nil {
-		if err := i.cfg.SettingsStore.SetReasoning(level); err != nil {
-			i.mu.Lock()
-			i.statusErr = "settings: " + err.Error()
-			i.mu.Unlock()
-			return
-		}
-	}
-	i.setLiveReasoning(level)
-	i.mu.Lock()
-	label := level
-	if label == "" {
-		label = "off"
-	}
-	i.statusOK = "reasoning level " + label
-	i.statusErr = ""
-	i.mu.Unlock()
+	i.portSettingsCall("reasoning", func(ctx context.Context, port session.Port) error {
+		return port.SetReasoning(ctx, level)
+	})
 }
 
 // portSettingsCall runs a session-port settings call off the render loop.

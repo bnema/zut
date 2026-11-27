@@ -3,15 +3,20 @@ package modes
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bnema/zut/packages/agent/extproto"
+	"github.com/bnema/zut/packages/agent/session"
+	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/tui"
+	"github.com/stretchr/testify/mock"
 )
 
 func TestConfirmToolCallAttachesDiffBeforeDecision(t *testing.T) {
@@ -81,8 +86,9 @@ func TestConfirmToolCallAttachesDiffBeforeDecision(t *testing.T) {
 }
 
 func TestConfirmToolCallRejectsClosedSideChatGeneration(t *testing.T) {
-	i := newConfirmationInputInteractive()
-	i.btwDialog.Open(tui.Dark, i.agent, i.agent.System, i.agent.Model, t.TempDir(), "", true, nil)
+	i := newConfirmationInputInteractive(t)
+	side := core.NewAgent(nil, "test-model", "test system", nil)
+	i.btwDialog.Open(tui.Dark, side, side.System, side.Model, t.TempDir(), "", true, nil)
 	i.btwDialog.mu.Lock()
 	origin := btwOrigin(i.btwDialog.generation)
 	i.btwDialog.mu.Unlock()
@@ -102,7 +108,7 @@ func TestConfirmToolCallRejectsClosedSideChatGeneration(t *testing.T) {
 }
 
 func TestBtwCloseCancelsSideChatConfirmation(t *testing.T) {
-	i := newConfirmationInputInteractive()
+	i := newConfirmationInputInteractive(t)
 	d := i.btwDialog
 	d.mu.Lock()
 	d.active = true
@@ -141,14 +147,20 @@ func TestBtwCloseCancelsSideChatConfirmation(t *testing.T) {
 	}
 }
 
-func newConfirmationInputInteractive() *Interactive {
-	agent := core.NewAgent(nil, "test-model", "test system", nil)
-	return NewInteractive(InteractiveConfig{
+func newConfirmationInputInteractive(t *testing.T) *Interactive {
+	t.Helper()
+	// /btw forks the attached session; the fork itself is not under test.
+	client := newMockSessionClient(t)
+	client.EXPECT().Create(mock.Anything, mock.Anything).Return(session.Info{}, errors.New("fork not under test")).Maybe()
+	i := NewInteractive(InteractiveConfig{
 		Theme:    tui.Dark,
 		Terminal: tui.NewProcTerm(),
-		Agent:    agent,
+		Port:     sessionmocks.NewMockPort(t),
+		Client:   client,
 		Sandbox:  tools.NewSandbox("."),
 	})
+	i.portInfo.SessionPath = filepath.Join(t.TempDir(), "s.jsonl")
+	return i
 }
 
 func enqueueConfirmation(i *Interactive) <-chan core.ConfirmDecision {
@@ -158,7 +170,7 @@ func enqueueConfirmation(i *Interactive) <-chan core.ConfirmDecision {
 }
 
 func TestConfirmDialogSlashOpensBtwBeforeDecision(t *testing.T) {
-	i := newConfirmationInputInteractive()
+	i := newConfirmationInputInteractive(t)
 	resp := enqueueConfirmation(i)
 
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyRune, Rune: '/'})
@@ -241,7 +253,7 @@ func TestConfirmDialogPrioritizesSideChatToolAndReturnsToSideChat(t *testing.T) 
 }
 
 func TestConfirmDialogEscCancelsSlashInputOnly(t *testing.T) {
-	i := newConfirmationInputInteractive()
+	i := newConfirmationInputInteractive(t)
 	resp := enqueueConfirmation(i)
 
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyRune, Rune: '/'})
@@ -262,7 +274,7 @@ func TestConfirmDialogEscCancelsSlashInputOnly(t *testing.T) {
 }
 
 func TestConfirmDialogHelpEscDismissesHelpOnly(t *testing.T) {
-	i := newConfirmationInputInteractive()
+	i := newConfirmationInputInteractive(t)
 	resp := enqueueConfirmation(i)
 
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyRune, Rune: '/'})
@@ -292,7 +304,7 @@ func TestConfirmDialogHelpEscDismissesHelpOnly(t *testing.T) {
 }
 
 func TestConfirmDialogExtensionNoteEscDismissesNoteOnly(t *testing.T) {
-	i := newConfirmationInputInteractive()
+	i := newConfirmationInputInteractive(t)
 	resp := enqueueConfirmation(i)
 
 	i.Display("example", "command output")
@@ -319,7 +331,7 @@ func TestConfirmDialogExtensionNoteEscDismissesNoteOnly(t *testing.T) {
 }
 
 func TestConfirmDialogExtensionPanelTakesAndReturnsFocus(t *testing.T) {
-	i := newConfirmationInputInteractive()
+	i := newConfirmationInputInteractive(t)
 	resp := enqueueConfirmation(i)
 
 	i.OpenPanel("todo", extproto.PanelSpec{ID: "todos", Title: "Todos", Lines: []string{"one"}})
@@ -345,7 +357,7 @@ func TestConfirmDialogExtensionPanelTakesAndReturnsFocus(t *testing.T) {
 }
 
 func TestCancelAndWaitDrainsPendingConfirmation(t *testing.T) {
-	i := newConfirmationInputInteractive()
+	i := newConfirmationInputInteractive(t)
 	resp := enqueueConfirmation(i)
 	i.busy = true
 	i.cancelTurn = func() {

@@ -291,7 +291,7 @@ func (a *sessionAssembly) build(ctx context.Context, spec session.CreateSpec) er
 
 	a.extMgr.SetOnReload(func() {
 		if current := a.liveAgent(); current != nil {
-			if _, err := refreshAgentToolsAndPrompt(a.args, a.sandbox, a.extAdapter, current, a.prepareRegistry, nil); err != nil {
+			if _, err := refreshAgentToolsAndPrompt(a.args, a.sandbox, a.extAdapter, current, a.prepareRegistry); err != nil {
 				a.bind.hooks().Notify("extensions", "error", err.Error())
 			}
 		}
@@ -1164,7 +1164,7 @@ func (s sessionSkillStore) ToggleSkillPin(cwd, name string, global bool) error {
 type sessionToolRefresher struct{ a *sessionAssembly }
 
 func (t sessionToolRefresher) RefreshTools() error {
-	policy, err := refreshAgentToolsAndPrompt(t.a.args, t.a.sandbox, t.a.extAdapter, t.a.liveAgent(), t.a.prepareRegistry, nil)
+	policy, err := refreshAgentToolsAndPrompt(t.a.args, t.a.sandbox, t.a.extAdapter, t.a.liveAgent(), t.a.prepareRegistry)
 	if err != nil {
 		t.SetWebSearchAvailable(false)
 		return err

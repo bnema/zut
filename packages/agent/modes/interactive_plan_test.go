@@ -65,12 +65,9 @@ func TestInteractivePlanCountersSurviveSecondTurn(t *testing.T) {
 	}
 }
 
-// TestInteractiveRefreshPlanSeedsCountersAndSnapshots covers the resume path:
-// the CLI seeds the agent's core plan from the loaded session, and the host
-// derives its counters and historical checklists from it.
 // Attaching hydrates the checklist snapshots and step counters from the
 // daemon (session TestGoalPlanEvents covers how the daemon derives them).
-func TestInteractiveRefreshPlanSeedsCountersAndSnapshots(t *testing.T) {
+func TestInteractiveAttachSeedsPlanCountersAndSnapshots(t *testing.T) {
 	plan := map[string]core.PlanUpdate{"delta-1": {Plan: []core.PlanStep{
 		{Step: "one", Status: core.PlanCompleted},
 		{Step: "two", Status: core.PlanInProgress},
@@ -87,16 +84,6 @@ func TestInteractiveRefreshPlanSeedsCountersAndSnapshots(t *testing.T) {
 		t.Fatalf("hydrated snapshot = %#v", got)
 	}
 }
-
-// TestInteractiveClearDropsPlanEverywhere covers /clear: core state, the
-// counters, the snapshot map, and the persisted session file.
-
-// TestInteractiveClearWithoutPlanDoesNotPersist keeps /clear a no-op when there
-// is nothing to drop, so a --no-session run never surfaces a persistence error.
-
-// TestInteractiveClearPersistsWhenCoreAndFileDiverge guards GO-005: /clear must
-// clear the file plan even when core state lost it, because the bound session
-// still carries it and a stale file would seed the next resume.
 
 // TestInteractivePlanSnapshotsRaceWithRender publishes plan updates from one
 // goroutine while another renders a frame. Run under -race, it guards the
@@ -157,7 +144,3 @@ func TestInteractivePlanSnapshotsRaceWithRender(t *testing.T) {
 		t.Fatal("plan publish/render did not finish")
 	}
 }
-
-// TestModelSwapCarriesPlanAcrossProviderRebuild covers the other agent rebuild
-// that D4 calls out: a cross-provider /model swap builds a fresh agent, so the
-// session-scoped plan has to be carried like the transcript and cost.

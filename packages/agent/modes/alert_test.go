@@ -371,10 +371,10 @@ func TestBtwGoalUpdateDoesNotAlertMainSession(t *testing.T) {
 	for _, status := range []core.GoalStatus{core.GoalBlocked, core.GoalPaused} {
 		term := &alertTestTerminal{}
 		client := &btwToolTestClient{done: make(chan struct{})}
-		ag := core.NewAgent(client, "test-model", "", core.Registry{"echo": &alertGoalTool{status: status}})
-		i := NewInteractive(InteractiveConfig{Agent: ag, Terminal: term, CWD: t.TempDir(), Theme: tui.Dark})
+		side := core.NewAgent(client, "test-model", "", core.Registry{"echo": &alertGoalTool{status: status}})
+		i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t), Terminal: term, CWD: t.TempDir(), Theme: tui.Dark})
 		i.goalStatus = core.GoalActive
-		i.openBtwDialog([]string{"update goal"})
+		i.btwDialog.Open(tui.Dark, side, side.System, side.Model, i.cfg.CWD, "update goal", true, i.invalidate)
 		timeout := time.NewTimer(5 * time.Second)
 		defer timeout.Stop()
 		for i.btwDialog.Loading() {

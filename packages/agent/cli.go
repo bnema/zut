@@ -936,24 +936,14 @@ func runZutfileStartupPreEnv(ctx context.Context, pre, cwd string, env []string,
 	return ag.Prompt(ctx, pre, nil, sink)
 }
 
-var errInteractiveAgentChanged = errors.New("interactive agent or web-search policy changed during prompt refresh")
-
 // refreshAgentToolsAndPrompt re-resolves tools (including rediscovered
 // skills and currently loaded extension tools) and updates the live
 // agent's registry and system prompt. Used after /reload-ext and after
 // zutfile entry.pre installs new skills or extensions.
 // mutateRegistry, if non-nil, can inject session-specific tools (e.g. the subagent tool).
-// interactive, when non-nil, serializes the final commit with agent replacement.
-func refreshAgentToolsAndPrompt(args Args, sharedSandbox *tools.Sandbox, extToolAdapter ExtensionToolSource, ag *core.Agent, mutateRegistry func(core.Registry) core.Registry, interactive *modes.Interactive) (subagents.WebSearchPolicy, error) {
+func refreshAgentToolsAndPrompt(args Args, sharedSandbox *tools.Sandbox, extToolAdapter ExtensionToolSource, ag *core.Agent, mutateRegistry func(core.Registry) core.Registry) (subagents.WebSearchPolicy, error) {
 	if ag == nil {
 		return subagents.WebSearchDeny, nil
-	}
-	var webSearchPolicyGeneration uint64
-	if interactive != nil {
-		// Capture before Resolve: the final commit must fail if settings,
-		// Telegram attachment, or a newer registry commit changes policy while
-		// filesystem/config/extension discovery is in flight.
-		webSearchPolicyGeneration = interactive.WebSearchPolicyGeneration()
 	}
 	resolved, err := Resolve(args, true)
 	if err != nil {
@@ -976,18 +966,6 @@ func refreshAgentToolsAndPrompt(args Args, sharedSandbox *tools.Sandbox, extTool
 	// advisor mode follows the live executor instead.
 	adv := clientAdvisorTool(reg)
 	server := applyAdvisorMode(reg, resolved.advisorSettings, ag.Client.Name(), ag.Model)
-	if interactive != nil {
-		oldTools, applied := interactive.ApplyAgentPromptConfigAtWebSearchGeneration(ag, resolved.SystemPrompt, reg, webSearchPolicyGeneration)
-		if !applied {
-			_ = tools.CloseLSPManagers(reg)
-			return subagents.WebSearchDeny, errInteractiveAgentChanged
-		}
-		installAdvisor(ag, adv, server, resolved.advisorSettings)
-		interactive.DeferUntilIdle(func() {
-			_ = tools.CloseLSPManagers(oldTools)
-		})
-		return webSearchPolicyForRegistry(resolved.WebSearchPolicy, ag.ToolsSnapshot()), nil
-	}
 	oldTools := ag.SetPromptConfig(resolved.SystemPrompt, reg)
 	installAdvisor(ag, adv, server, resolved.advisorSettings)
 	_ = tools.CloseLSPManagers(oldTools)

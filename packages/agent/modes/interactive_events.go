@@ -10,7 +10,6 @@ import (
 
 	"github.com/bnema/zut/packages/agent/extproto"
 	"github.com/bnema/zut/packages/agent/session"
-	toolspkg "github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -312,59 +311,6 @@ func (i *Interactive) handleEvent(ev core.AgentEvent) {
 		_ = e.Err
 	}
 }
-func (i *Interactive) WebSearchPolicyGeneration() uint64 {
-	return i.webSearchPolicyGeneration.Load()
-}
-func (i *Interactive) ApplyAgentPromptConfig(ag *core.Agent, system string, tools core.Registry) (core.Registry, bool) {
-	return i.applyAgentPromptConfig(ag, system, tools, 0, false)
-}
-func (i *Interactive) ApplyAgentPromptConfigAtWebSearchGeneration(ag *core.Agent, system string, tools core.Registry, generation uint64) (core.Registry, bool) {
-	return i.applyAgentPromptConfig(ag, system, tools, generation, true)
-}
-func (i *Interactive) applyAgentPromptConfig(ag *core.Agent, system string, tools core.Registry, generation uint64, checkGeneration bool) (core.Registry, bool) {
-	if ag == nil {
-		return nil, false
-	}
-	// Match the lock order used by dynamic tool mutations so a refresh
-	// cannot race a snapshot-and-replace operation that would reintroduce
-	// the old registry after the atomic prompt swap.
-	i.agentMu.Lock()
-	defer i.agentMu.Unlock()
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if i.agent != ag || checkGeneration && i.webSearchPolicyGeneration.Load() != generation {
-		return nil, false
-	}
-	if i.telegramBridge != nil {
-		// Telegram prompts arrive over an external messaging channel without a
-		// per-request confirmation surface. Keep the normal interactive
-		// registry from reintroducing web capabilities from the moment the
-		// bridge is attached, including while its startup handshake is in flight.
-		toolspkg.RemoveWebCapabilities(tools)
-	}
-	oldTools := ag.SetPromptConfig(system, tools)
-	_, webSearchAvailable := tools["web_search"]
-	i.setWebSearchAvailable(webSearchAvailable)
-	return oldTools, true
-}
-func (i *Interactive) prepareReplacementAgentLocked(ag *core.Agent) {
-	// This runs inside the replacement commit, never during candidate builds.
-	// A draining stream is anchored in the old agent's transcript.
-	i.stream.Reset()
-	if ag == nil {
-		i.setWebSearchAvailable(false)
-		return
-	}
-	registry := ag.ToolsSnapshot()
-	if i.telegramBridge != nil {
-		// External Telegram prompts may arrive as soon as the replacement is
-		// published, so post-swap cleanup is too late.
-		toolspkg.RemoveWebCapabilities(registry)
-		ag.SetTools(registry)
-	}
-	_, webSearchAvailable := registry["web_search"]
-	i.setWebSearchAvailable(webSearchAvailable && i.telegramBridge == nil)
-}
 func (i *Interactive) DeferUntilIdle(fn func()) {
 	if fn == nil {
 		return
@@ -389,33 +335,6 @@ func runPendingIdleWork(work []func()) {
 			fn()
 		}
 	}
-}
-func (i *Interactive) Agent() *core.Agent {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	return i.agent
-}
-func (i *Interactive) runReloadExt(ctx context.Context) {
-	if i.cfg.Extensions == nil {
-		i.mu.Lock()
-		i.statusErr = "no extension manager in this build"
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	i.mu.Lock()
-	i.statusOK = "Reloading extensions..."
-	i.statusErr = ""
-	i.mu.Unlock()
-	i.invalidate()
-
-	go func() {
-		stats := i.cfg.Extensions.Reload(ctx, 2*time.Second)
-		msg, failed := formatReloadStatus(stats)
-		seq := i.setReloadStatus(msg, failed)
-		i.invalidate()
-		go i.dismissReloadStatus(ctx, seq, msg, failed)
-	}()
 }
 func (i *Interactive) Confirm(toolName string, preview string) core.ConfirmDecision {
 	return i.ConfirmToolCall(core.ToolCallConfirmation{Name: toolName, Summary: preview})
@@ -459,15 +378,11 @@ func (i *Interactive) ConfirmToolCall(call core.ToolCallConfirmation) core.Confi
 
 // ---- Port mode (daemon client) -------------------------------------------
 
-// portTranscriptLocked returns the transcript the view renders from and its
-// revision. In Port mode it is the snapshot-hydrated copy; otherwise the
-// legacy in-process agent (L16 SHIM). ok is false when neither exists.
+// portTranscriptLocked returns the snapshot-hydrated transcript the view
+// renders from and its revision. ok is false before a session is attached.
 func (i *Interactive) portTranscriptLocked() (msgs []provider.Message, rev uint64, ok bool) {
 	if i.port != nil {
 		return i.portMsgs, i.portRev, true
-	}
-	if i.agent != nil {
-		return i.agent.Messages(), i.agent.Revision(), true
 	}
 	return nil, 0, false
 }
@@ -478,13 +393,10 @@ func (i *Interactive) transcriptLenLocked() (int, uint64, bool) {
 	if i.port != nil {
 		return len(i.portMsgs), i.portRev, true
 	}
-	if i.agent != nil {
-		return i.agent.MessageCount(), i.agent.Revision(), true
-	}
 	return 0, 0, false
 }
 
-// SessionPort returns the attached session port (nil in legacy mode).
+// SessionPort returns the attached session port (nil before attach).
 func (i *Interactive) SessionPort() session.Port {
 	i.mu.Lock()
 	defer i.mu.Unlock()

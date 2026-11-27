@@ -9,10 +9,8 @@ import (
 
 	"github.com/bnema/zut/packages/agent/modes/telegram"
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
-	"github.com/bnema/zut/packages/tui"
 )
 
 func (i *Interactive) reloadOpenResidentChildSession(childID string) {
@@ -89,84 +87,6 @@ func (i *Interactive) reloadResidentChildSession(session *residentChildSession) 
 	}()
 }
 
-// residents reports whether a session port (which owns the resident manager)
-// is attached.
-func autoSubagentsAddenda(cfg InteractiveConfig, residents, orchestrating bool) []string {
-	addenda := make([]string, 0, 2)
-	if residents && autoSubagentsToolAllowedConfig(cfg) {
-		if addendum := strings.TrimSpace(cfg.SubagentsSystemAddendum); addendum != "" {
-			addenda = append(addenda, addendum)
-		}
-	}
-	if !orchestrating {
-		if residents && autoSubagentsAnyToolAllowedConfig(cfg) {
-			if addendum := strings.TrimSpace(cfg.OnDemandSubagentsSystemAddendum); addendum != "" {
-				addenda = append(addenda, addendum)
-			}
-		}
-		return addenda
-	}
-
-	if addendum := strings.TrimSpace(cfg.AutoSubagentsSystemAddendum); addendum != "" {
-		addenda = append(addenda, addendum)
-	}
-	return addenda
-}
-func removeLastAutoSubagentsAddendum(system, addendum string) (string, bool) {
-	idx := strings.LastIndex(system, addendum)
-	if idx < 0 {
-		return system, false
-	}
-	return system[:idx] + system[idx+len(addendum):], true
-}
-func (i *Interactive) applyAutoSubagentsSystemPrompt(orchestrating bool) {
-	// i.mu is sufficient here: this path updates the existing agent's system
-	// prompt and managed addenda in place; it does not replace the agent or
-	// its tool registry, so agentMu is not required.
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if i.agent == nil {
-		return
-	}
-
-	sys, _ := i.agent.PromptConfig()
-	changed := false
-	if guidance := strings.TrimSpace(i.cfg.WritingGuidance); guidance != "" {
-		var removed bool
-		sys, removed = removeLastAutoSubagentsAddendum(sys, guidance)
-		changed = changed || removed
-	}
-	for idx := len(i.managedAutoSubagentsAddenda) - 1; idx >= 0; idx-- {
-		var removed bool
-		sys, removed = removeLastAutoSubagentsAddendum(sys, i.managedAutoSubagentsAddenda[idx])
-		changed = changed || removed
-	}
-	i.managedAutoSubagentsAddenda = nil
-
-	addenda := autoSubagentsAddenda(i.cfg, i.portMode.Load(), orchestrating)
-	if changed {
-		sys = strings.TrimRight(sys, "\n")
-	}
-	for _, addendum := range addenda {
-		if sys != "" {
-			sys += "\n\n"
-		}
-		sys += addendum
-		i.managedAutoSubagentsAddenda = append(i.managedAutoSubagentsAddenda, addendum)
-		changed = true
-	}
-	if guidance := strings.TrimSpace(i.cfg.WritingGuidance); guidance != "" {
-		if sys != "" {
-			sys += "\n\n"
-		}
-		sys += guidance
-		changed = true
-	}
-	if !changed {
-		return
-	}
-	i.agent.SetSystemPrompt(sys)
-}
 func (i *Interactive) autoSubagentsAvailable() bool {
 	// The session behind the port owns the resident manager.
 	return i.portMode.Load() && autoSubagentsAnyToolAllowedConfig(i.cfg)
@@ -216,70 +136,6 @@ func autoSubagentsAnyToolAllowedConfig(cfg InteractiveConfig) bool {
 		autoSubagentsStopToolAllowedConfig(cfg) ||
 		autoSubagentsResumeToolAllowedConfig(cfg) ||
 		autoSubagentsInterruptToolAllowedConfig(cfg)
-}
-func (i *Interactive) autoSubagentsEnabledLocked() bool {
-	return i.cfg.AutoSubagentsEnabled != nil && *i.cfg.AutoSubagentsEnabled && i.autoSubagentsAvailable()
-}
-
-// stripLocalSubagentTools removes any subagent tool from the local agent.
-// Subagent tools run in the session behind the port, which owns the resident
-// manager; a local agent never carries a resident facade.
-func (i *Interactive) stripLocalSubagentTools() {
-	i.agentMu.Lock()
-	defer i.agentMu.Unlock()
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if i.agent == nil {
-		return
-	}
-	current := i.agent.ToolsSnapshot()
-	next := core.Registry{}
-	for name, t := range current {
-		if name == tools.SubagentToolName {
-			continue
-		}
-		next[name] = t
-	}
-	i.agent.SetTools(next)
-}
-func (i *Interactive) applyTelegramTools(active bool) {
-	if active {
-		// The child ceiling must be in place even when no live main agent exists,
-		// and before Bridge.Start can accept an external prompt.
-		i.setWebSearchAvailable(false)
-	}
-	i.agentMu.Lock()
-	defer i.agentMu.Unlock()
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if i.agent == nil {
-		return
-	}
-	current := i.agent.ToolsSnapshot()
-	next := core.Registry{}
-	for name, t := range current {
-		if name == "telegram_send_image" || name == "telegram_send_file" {
-			continue
-		}
-		if active && tools.IsWebCapabilityName(name) {
-			// External Telegram prompts have no per-request confirmation
-			// surface, so V1 does not expose public-web navigation while paired.
-			continue
-		}
-		next[name] = t
-	}
-	if active {
-		sender := telegramSenderAdapter{bridge: i.telegramBridge}
-		next["telegram_send_image"] = &tools.TelegramSendImageTool{
-			CWD: i.cfg.CWD, Sandbox: i.cfg.Sandbox, Sender: sender,
-		}
-		next["telegram_send_file"] = &tools.TelegramSendFileTool{
-			CWD: i.cfg.CWD, Sandbox: i.cfg.Sandbox, Sender: sender,
-		}
-	}
-	i.agent.SetTools(next)
-	_, webSearchAvailable := next["web_search"]
-	i.setWebSearchAvailable(webSearchAvailable && !active)
 }
 func (i *Interactive) telegramStatus() {
 	var msg string
@@ -376,13 +232,8 @@ func (i *Interactive) doSessionOp(action, arg string) {
 	case "import":
 		i.doSessionImport(arg)
 	case "fork":
-		// Same route as /fork: the daemon owns the transcript and queue, so
-		// the local gate (which needs the legacy agent) would always refuse.
-		if i.portMode.Load() {
-			i.portOpenFork()
-			break
-		}
-		i.doSessionFork()
+		// Same route as /fork: the daemon owns the transcript and queue.
+		i.portOpenFork()
 	case "tree":
 		i.doSessionTree()
 	default:
@@ -453,37 +304,9 @@ func (i *Interactive) doSessionImport(src string) {
 		i.invalidate()
 		return
 	}
-	if i.cfg.LoadSession == nil {
-		i.mu.Lock()
-		i.statusOK = "imported session at " + friendlyPath(newPath) + " (open it with /find)"
-		i.statusErr = ""
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	if err := i.cfg.LoadSession(newPath); err != nil {
-		i.mu.Lock()
-		i.statusErr = "import: load failed: " + err.Error()
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
 	i.mu.Lock()
-	i.statusOK = "imported and switched to session " + friendlyPath(newPath)
+	i.statusOK = "imported session at " + friendlyPath(newPath) + " (open it with /find)"
 	i.statusErr = ""
-	i.closeSearchReaderLocked()
-	if i.agent != nil {
-		i.view.Messages = filterHiddenTranscriptMessages(i.agent.Messages())
-		i.cumUsage = i.agent.Cost()
-		last := i.agent.LastTurnUsage()
-		i.lastCtxInput = last.InputTokens + last.CacheReadTokens + last.CacheWriteTokens
-		if len(i.view.Messages) > initialResumeTailLimit {
-			i.view.TailLimit = initialResumeTailLimit
-		} else {
-			i.view.TailLimit = 0
-		}
-		i.view.InvalidateRenderCache()
-	}
 	i.mu.Unlock()
 	i.invalidate()
 }
@@ -534,50 +357,6 @@ func friendlyPath(p string) string {
 		return "~" + p[len(home):]
 	}
 	return p
-}
-func (i *Interactive) doSessionFork() {
-	path := i.currentSessionPath()
-	if path == "" {
-		i.mu.Lock()
-		i.statusErr = "fork: no session is active (running with --no-session?)"
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	i.mu.Lock()
-	busy := i.busy || i.shellRunning || i.autoCompacting || i.sessionLoading
-	queued := i.hasQueuedInputLocked()
-	ag := i.agent
-	i.mu.Unlock()
-	if busy || queued || ag == nil || ag.QueuedMessageCount() != 0 {
-		i.mu.Lock()
-		i.statusErr = "fork: wait until the current turn and queued messages finish"
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	if i.cfg.FlushSession != nil {
-		i.cfg.FlushSession()
-	}
-	snapshot, err := core.ReadSessionSnapshot(path)
-	if err != nil {
-		i.mu.Lock()
-		i.statusErr = "fork: " + err.Error()
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	msgs := snapshot.Messages
-	if len(msgs) == 0 {
-		i.mu.Lock()
-		i.statusErr = "fork: transcript is empty; nothing to fork from"
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	i.pendingFork = true
-	i.jumpDialog.Open(msgs, "")
-	i.invalidate()
 }
 func (i *Interactive) doSessionTree() {
 	i.openSessionTree()
@@ -663,58 +442,7 @@ func (i *Interactive) applySessionTreeTarget(target sessionTreeTarget, turnNo in
 		}, &selection)
 		return
 	}
-	if i.cfg.FlushSession != nil {
-		i.cfg.FlushSession()
-	}
-	var newPath string
-	if target.Historical {
-		newPath, err = core.BranchSessionHiddenFromHistory(src, i.sessionsRoot(), i.cfg.CWD, i.cfg.Version, historicalSegment, selection.upTo)
-	} else {
-		newPath, err = core.BranchSessionHidden(src, i.sessionsRoot(), i.cfg.CWD, i.cfg.Version, selection.upTo)
-	}
-	if err != nil {
-		i.setSessionTreeError("tree: " + err.Error())
-		return
-	}
-	if err := i.cfg.LoadSession(newPath); err != nil {
-		i.setSessionTreeError("tree: checkout failed: " + err.Error())
-		return
-	}
-
-	// LoadSession is intentionally the old func(string) error callback: the
-	// CLI and embedders already own agent/session swapping. Refresh the view
-	// from the swapped agent here instead of requiring a new callback result.
-	i.scrollToBottom()
-	i.mu.Lock()
-	i.lastCtxInput = 0
-	i.closeSearchReaderLocked()
-	if i.agent != nil {
-		i.view.Messages = filterHiddenTranscriptMessages(i.agent.Messages())
-		i.cumUsage = i.agent.Cost()
-		last := i.agent.LastTurnUsage()
-		i.lastCtxInput = last.InputTokens + last.CacheReadTokens + last.CacheWriteTokens
-		i.view.InvalidateRenderCache()
-	}
-	i.toolCalls = map[string]*tui.ToolCallView{}
-	i.toolOrder = nil
-	i.stream.Reset()
-	i.extNotes = nil
-	i.dismissNextPromptLocked()
-	if selection.restoreDraft {
-		i.ed.SetValue(selection.draftText)
-		i.clipboardImages = selection.images
-		i.statusOK = fmt.Sprintf("checked out before turn %d; edit and send to branch", turnNo)
-	} else {
-		i.ed.Clear()
-		i.clipboardImages = nil
-		i.statusOK = fmt.Sprintf("checked out turn %d into a new branch", turnNo)
-	}
-	i.statusErr = ""
-	i.mu.Unlock()
-	i.scrollToBottom()
-	// Selection does not submit, start, or queue the restored user draft; only
-	// a later explicit Enter does that.
-	i.invalidate()
+	i.setSessionTreeError("tree: session branching needs an attached session")
 }
 func (i *Interactive) applyForkSelection(msgIdx int) {
 	i.pendingFork = false
@@ -736,7 +464,7 @@ func (i *Interactive) applyForkSelection(msgIdx int) {
 	// msgIdx is 0-indexed message position; copy msgIdx+1 rows so
 	// the selected user message is included.
 	upTo := msgIdx + 1
-	newPath, err := core.BranchSession(src, i.sessionsRoot(), i.cfg.CWD, i.cfg.Version, upTo)
+	_, err := core.BranchSession(src, i.sessionsRoot(), i.cfg.CWD, i.cfg.Version, upTo)
 	if err != nil {
 		i.mu.Lock()
 		i.statusErr = "fork: " + err.Error()
@@ -744,23 +472,8 @@ func (i *Interactive) applyForkSelection(msgIdx int) {
 		i.invalidate()
 		return
 	}
-	if i.cfg.LoadSession == nil {
-		i.mu.Lock()
-		i.statusOK = "forked at message " + formatInt(upTo) + " (open it with /find)"
-		i.statusErr = ""
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	if err := i.cfg.LoadSession(newPath); err != nil {
-		i.mu.Lock()
-		i.statusErr = "fork: switch failed: " + err.Error()
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
 	i.mu.Lock()
-	i.statusOK = "forked and switched to new branch at " + friendlyPath(newPath)
+	i.statusOK = "forked at message " + formatInt(upTo) + " (open it with /find)"
 	i.statusErr = ""
 	i.mu.Unlock()
 	i.invalidate()

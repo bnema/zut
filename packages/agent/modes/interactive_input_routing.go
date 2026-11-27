@@ -637,7 +637,7 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 			i.armCtrlCExit()
 			return true, false
 		}
-		if i.port != nil && (i.busy || portClear || (i.ed.IsEmpty() && len(i.queued) == 0 && (i.agent == nil || i.agent.QueuedMessageCount() == 0))) {
+		if i.port != nil && (i.busy || portClear || (i.ed.IsEmpty() && len(i.queued) == 0)) {
 			i.mu.Lock()
 			i.daemonExitMenu = true
 			i.statusOK, i.statusErr = daemonExitPrompt, ""

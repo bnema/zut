@@ -162,19 +162,6 @@ func TestStreamStopsImmediatelyOnCancel(t *testing.T) {
 	}
 }
 
-// Replacing the agent (/model, /login) while text drains must drop the old
-// agent's transcript anchor.
-func TestStreamResetOnAgentReplacement(t *testing.T) {
-	i := &Interactive{view: &tui.View{Theme: tui.Dark}, toolCalls: map[string]*tui.ToolCallView{}}
-	i.stream.Start(3, 7)
-	i.stream.Push("draining")
-	i.stream.Finish()
-	i.prepareReplacementAgentLocked(nil)
-	if i.stream.Active() {
-		t.Fatal("stream anchor survived an agent replacement")
-	}
-}
-
 // After the pacer drains, the transcript shows the reply exactly once and
 // the live block is gone.
 func TestStreamRevealsTranscriptWhenPacerDrains(t *testing.T) {

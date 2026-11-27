@@ -101,11 +101,6 @@ func TestResumeConfirmRender(t *testing.T) {
 
 func TestFinderResumeWiring(t *testing.T) {
 	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}})
-	i.openFinderResume(resumePlan{TargetCWD: "/a", CurrentCWD: "/a"})
-	require.False(t, i.finderResume.Active())
-	require.Equal(t, "session loading is not wired in this build", i.statusErr)
-
-	i.statusErr = ""
 	i.openFinderResume(resumePlan{TargetCWD: "/a/g", CurrentCWD: "/a/z", Live: true})
 	require.True(t, i.finderResume.Active())
 	require.True(t, i.confirmChildActive())

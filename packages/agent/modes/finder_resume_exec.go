@@ -191,7 +191,7 @@ func (i *Interactive) finderExecuteResume(plan resumePlan, choice resumeChoice) 
 // finderFork copies plan's session into the current directory off the
 // input loop, then resumes the copy.
 func (i *Interactive) finderFork(plan resumePlan, port bool) {
-	if !port && i.cfg.LoadSession == nil {
+	if !port {
 		i.dropPendingFinderJump()
 		i.setFinderStatusErr("session loading is not wired in this build")
 		return
@@ -248,31 +248,6 @@ func (i *Interactive) dropPendingFinderJump() {
 	i.mu.Unlock()
 }
 
-// queuePendingFinderJump hands the pending jump to the Run loop after a
-// local session load finished on a goroutine.
-func (i *Interactive) queuePendingFinderJump(path string, err error) {
-	i.mu.Lock()
-	has := i.pendingFinderJump != nil
-	orphan := ""
-	if has && err != nil {
-		orphan = i.failPendingFinderJumpLocked()
-		has = false
-	}
-	i.mu.Unlock()
-	removeFinderOrphanFork(orphan)
-	if !has || i.loopCalls == nil {
-		return
-	}
-	ctx := i.runCtx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	select {
-	case i.loopCalls <- func() { i.runPendingFinderJump(path) }:
-	case <-ctx.Done():
-	}
-}
-
 // runPendingFinderJump opens the search reader on the pending jump's hit
 // when current is the session it was waiting for. The pending jump is
 // always consumed.
@@ -323,7 +298,7 @@ const finderResumeBusyMsg = "wait for the active work to finish before resuming 
 // dropping the pending jump. A local build without session loading is let
 // through so applySessionSelection reports that instead.
 func (i *Interactive) finderResumeBusy() bool {
-	if !i.portMode.Load() && i.cfg.LoadSession == nil {
+	if !i.portMode.Load() {
 		return false
 	}
 	if i.canResumeSessionSelection() {

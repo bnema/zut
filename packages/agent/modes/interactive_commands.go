@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/tools"
-	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/provider/auth"
 	"github.com/bnema/zut/packages/tui"
@@ -216,53 +214,12 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 	case "/copy":
 		i.runCopy(ctx, parts[1:])
 	case "/clear":
-		if i.port != nil {
-			i.portClear(ctx)
+		if i.port == nil {
+			i.ReportError(errors.New("clear: no session attached"))
 			return false
 		}
-		// The bound session may still hold a plan core no longer has (a failed or
-		// skipped seed, a stray write). Read it before taking i.mu: the callback
-		// takes the host persistence lock, which must not nest under the mode
-		// lock. It is part of the clear decision so a divergence still clears the
-		// file.
-		persistedPlan := i.cfg.PersistedPlan != nil && i.cfg.PersistedPlan() != nil
-		i.mu.Lock()
-		// Read i.agent under i.mu, the same field the locked Agent accessor
-		// returns; the lock-free read this replaced could race a session swap.
-		clearPlan := i.agent != nil && len(i.agent.CurrentPlan()) > 0
-		if i.agent != nil {
-			i.agent.SetMessages(nil)
-			i.agent.ResetRepetitionGuard()
-			i.agent.SetPlan(nil)
-		}
-		i.resetNestedRecapsLocked()
-		i.toolCalls = map[string]*tui.ToolCallView{}
-		i.toolOrder = nil
-		i.stream.Reset()
-		i.statusErr = ""
-		i.statusOK = ""
-		i.helpBlock = nil
-		i.sessionInfoBlocks = nil
-		i.parkedTurn = 0
-		i.parkedTotal = 0
-		i.lastCtxInput = 0
-		i.scrollOffset = 0
-		i.extNotes = nil
-		i.reloadErrors = nil
-		i.planSnapshots = nil
-		i.planCurrent = 0
-		i.planTotal = 0
-		i.planRevision++
-		i.view.InvalidateRenderCache()
-		i.mu.Unlock()
-		// Persist outside the lock: session writes are file I/O. Only write when
-		// a plan existed in core or on disk, so /clear in --no-session mode stays
-		// a no-op there.
-		if (clearPlan || persistedPlan) && i.cfg.PersistPlan != nil {
-			if err := i.cfg.PersistPlan(nil); err != nil {
-				i.ReportError(fmt.Errorf("clear plan: %w", err))
-			}
-		}
+		i.portClear(ctx)
+		return false
 	case "/help":
 		i.mu.Lock()
 		i.helpBlock = renderHelpBlock(i.cfg.Theme, i.lastCols(), i.llamaConfigured)
@@ -345,12 +302,7 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 	case "/advisor":
 		i.runAdvisorCommand(parts[1:])
 	case "/fast":
-		if i.portMode.Load() {
-			i.portToggleFastMode()
-			break
-		}
-		enabled := i.cfg.FastMode == nil || !*i.cfg.FastMode
-		i.applySettingToggle("fast_mode", enabled)
+		i.portToggleFastMode()
 	case "/orchestrator":
 		enabled := i.cfg.AutoSubagentsEnabled == nil || !*i.cfg.AutoSubagentsEnabled
 		i.applySettingToggle("auto_subagents_enabled", enabled)
@@ -359,17 +311,13 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 	case "/find":
 		i.openFinder(ctx)
 	case "/fork":
-		if i.portMode.Load() {
-			i.portOpenFork()
-			break
-		}
-		i.doSessionFork()
+		i.portOpenFork()
 	case "/jump":
 		i.openJumpDialog(parts[1:])
 	case "/btw":
 		i.openBtwDialog(parts[1:])
 	case "/skills":
-		if i.portMode.Load() && len(parts) >= 3 && strings.EqualFold(parts[1], "pin") {
+		if len(parts) >= 3 && strings.EqualFold(parts[1], "pin") {
 			global := strings.EqualFold(parts[2], "--global")
 			name := strings.Join(parts[2:], " ")
 			if global {
@@ -413,30 +361,6 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 		// The host's ChangeCWD hook handles validation, session
 		// close + reopen, agent rebuild, sandbox re-rooting, and
 		// re-jail-if-jailed semantics.
-		if i.portMode.Load() {
-			path := strings.TrimSpace(strings.TrimPrefix(cmd, parts[0]))
-			if path == "" {
-				i.mu.Lock()
-				i.statusErr = "/cd: missing path"
-				i.mu.Unlock()
-				break
-			}
-			if !filepath.IsAbs(path) {
-				if base := i.SessionInfo().CWD; base != "" {
-					path = filepath.Join(base, path)
-				}
-			}
-			i.portSettingsCall("/cd", func(ctx context.Context, port session.Port) error {
-				return port.ChangeCWD(ctx, path)
-			})
-			break
-		}
-		if i.cfg.ChangeCWD == nil {
-			i.mu.Lock()
-			i.statusErr = "/cd unavailable: host did not wire ChangeCWD"
-			i.mu.Unlock()
-			break
-		}
 		path := strings.TrimSpace(strings.TrimPrefix(cmd, parts[0]))
 		if path == "" {
 			i.mu.Lock()
@@ -444,77 +368,29 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 			i.mu.Unlock()
 			break
 		}
-		if err := i.cfg.ChangeCWD(path); err != nil {
-			i.mu.Lock()
-			i.statusErr = "/cd: " + err.Error()
-			i.statusOK = ""
-			i.mu.Unlock()
-			break
+		if !filepath.IsAbs(path) {
+			if base := i.SessionInfo().CWD; base != "" {
+				path = filepath.Join(base, path)
+			}
 		}
-		// ChangeCWD has already updated i.cfg.CWD and swapped the
-		// agent + session. Reset transient TUI state so the new
-		// session opens clean.
-		i.mu.Lock()
-		i.resetNestedRecapsLocked()
-		i.toolCalls = map[string]*tui.ToolCallView{}
-		i.toolOrder = nil
-		i.stream.Reset()
-		i.helpBlock = nil
-		i.sessionInfoBlocks = nil
-		i.parkedTurn = 0
-		i.statusOK = "cwd " + i.cfg.CWD
-		i.statusErr = ""
-		i.mu.Unlock()
-		i.fileSuggest.Reset()
-		i.fileSuggest.SetCWD(i.cfg.CWD)
-		i.invalidate()
+		i.portSettingsCall("/cd", func(ctx context.Context, port session.Port) error {
+			return port.ChangeCWD(ctx, path)
+		})
 	case "/jail":
-		if i.portMode.Load() {
-			i.portSettingsCall("/jail", func(ctx context.Context, port session.Port) error {
-				return port.SetJail(ctx, true)
-			})
-			break
-		}
-		if i.cfg.Sandbox == nil {
-			i.mu.Lock()
-			i.statusErr = "sandbox not available in this build"
-			i.mu.Unlock()
-			break
-		}
-		i.cfg.Sandbox.Lock()
-		i.mu.Lock()
-		i.statusOK = "jailed to " + i.cfg.CWD + " (tools cannot touch paths outside this directory)"
-		i.statusErr = ""
-		i.mu.Unlock()
+		i.portSettingsCall("/jail", func(ctx context.Context, port session.Port) error {
+			return port.SetJail(ctx, true)
+		})
 	case "/unjail":
-		if i.portMode.Load() {
-			i.portSettingsCall("/unjail", func(ctx context.Context, port session.Port) error {
-				return port.SetJail(ctx, false)
-			})
-			break
-		}
-		if i.cfg.Sandbox == nil {
-			i.mu.Lock()
-			i.statusErr = "sandbox not available in this build"
-			i.mu.Unlock()
-			break
-		}
-		i.cfg.Sandbox.Unlock()
-		i.mu.Lock()
-		i.statusOK = "unjailed"
-		i.statusErr = ""
-		i.mu.Unlock()
+		i.portSettingsCall("/unjail", func(ctx context.Context, port session.Port) error {
+			return port.SetJail(ctx, false)
+		})
 	case "/reload-ext":
-		if i.portMode.Load() {
-			i.mu.Lock()
-			i.dropSkillListLocked()
-			i.mu.Unlock()
-			i.portSettingsCall("/reload-ext", func(ctx context.Context, port session.Port) error {
-				return port.ReloadExtensions(ctx)
-			})
-			break
-		}
-		i.runReloadExt(ctx)
+		i.mu.Lock()
+		i.dropSkillListLocked()
+		i.mu.Unlock()
+		i.portSettingsCall("/reload-ext", func(ctx context.Context, port session.Port) error {
+			return port.ReloadExtensions(ctx)
+		})
 	case "/telegram", "/tg":
 		if len(parts) >= 2 {
 			i.doTelegram(parts[1])
@@ -711,7 +587,6 @@ func (i *Interactive) doLogout(target string) {
 	}
 
 	var errs []string
-	clearedCurrent := false
 	for _, p := range providers {
 		var err error
 		switch p {
@@ -732,9 +607,6 @@ func (i *Interactive) doLogout(target string) {
 				continue
 			}
 		}
-		if p == i.cfg.Provider {
-			clearedCurrent = true
-		}
 	}
 
 	llamaConfigured := i.llamaConfigured
@@ -743,43 +615,17 @@ func (i *Interactive) doLogout(target string) {
 		llamaConfigured = err == nil && baseURL != ""
 	}
 
-	if i.portMode.Load() {
-		// The daemon session owns the agent; ask it to re-read credentials
-		// instead of touching the local agent.
-		i.mu.Lock()
-		i.llamaConfigured = llamaConfigured
-		if len(errs) > 0 {
-			i.statusErr = "logout errors: " + strings.Join(errs, "; ")
-		} else {
-			i.statusErr = ""
-			i.statusOK = "logged out of " + strings.Join(providers, ", ")
-		}
-		i.mu.Unlock()
-		i.portReloadCredentials("logout")
-		return
-	}
-
+	// The daemon session owns the agent; ask it to re-read credentials.
 	i.mu.Lock()
 	i.llamaConfigured = llamaConfigured
 	if len(errs) > 0 {
 		i.statusErr = "logout errors: " + strings.Join(errs, "; ")
-		i.mu.Unlock()
-		return
-	}
-	i.statusErr = ""
-	if clearedCurrent {
-		// The running agent was using a credential we just wiped. Drop
-		// it so prompts can't go out with the stale client, and hint at
-		// /login. Close any LSP processes owned by its tools first.
-		if i.agent != nil {
-			_ = tools.CloseLSPManagers(i.agent.ToolsSnapshot())
-		}
-		i.agent = nil
-		i.statusOK = "logged out of " + strings.Join(providers, ", ") + ". type /login to sign back in."
 	} else {
+		i.statusErr = ""
 		i.statusOK = "logged out of " + strings.Join(providers, ", ")
 	}
 	i.mu.Unlock()
+	i.portReloadCredentials("logout")
 }
 func providerSetupInfo(provider string) (string, []string, bool) {
 	const docsURL = "https://raw.githubusercontent.com/bnema/zut/main/docs/providers.md"
@@ -863,9 +709,7 @@ func (i *Interactive) saveLlamaCPPLogin(baseURL, apiKey string) {
 	i.statusOK = "configured llama.cpp router"
 	i.mu.Unlock()
 	i.showLoginResult(true, "")
-	if i.portMode.Load() {
-		i.portReloadCredentials("login")
-	}
+	i.portReloadCredentials("login")
 }
 
 // portReloadCredentials asks the attached daemon session to re-read its
@@ -978,32 +822,7 @@ func (i *Interactive) cancelAndWaitForIdle() {
 	}
 }
 func (i *Interactive) openBtwDialog(args []string) {
-	if i.portMode.Load() {
-		i.openPortBtwDialog(args)
-		return
-	}
-	i.agentMu.Lock()
-	defer i.agentMu.Unlock()
-	i.mu.Lock()
-	ag := i.agent
-	system := ""
-	if ag != nil {
-		system, _ = ag.PromptConfig()
-	}
-	theme := i.cfg.Theme
-	model := i.cfg.Model
-	cwd := i.cfg.CWD
-	lineInput := tui.NormalizeInputStyle(i.cfg.TUIInputStyle) == tui.InputStyleLines
-	i.mu.Unlock()
-	if ag == nil {
-		i.mu.Lock()
-		i.statusErr = "not logged in. type /login first."
-		i.mu.Unlock()
-		return
-	}
-	seed := strings.TrimSpace(strings.Join(args, " "))
-	i.btwDialog.Open(theme, ag, system, model, cwd, seed, lineInput, i.invalidate)
-	i.invalidate()
+	i.openPortBtwDialog(args)
 }
 
 // openPortBtwDialog opens /btw on a headless fork of the attached daemon
@@ -1128,241 +947,20 @@ func totalTurnsLocked(msgs []provider.Message) int {
 	return n
 }
 func (i *Interactive) canResumeSessionSelection() bool {
-	if i != nil && i.portMode.Load() {
-		i.mu.Lock()
-		defer i.mu.Unlock()
-		return !i.busy && !i.sessionLoading
-	}
-	if i == nil || i.cfg.LoadSession == nil {
+	if i == nil {
 		return false
 	}
 	i.mu.Lock()
-	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.awaitingStartupPre || i.sessionLoading || i.modelRefreshing
-	queued := i.hasQueuedInputLocked()
-	ag := i.agent
-	i.mu.Unlock()
-	return !busy && !queued && ag != nil && ag.QueuedMessageCount() == 0
+	defer i.mu.Unlock()
+	return !i.busy && !i.sessionLoading
 }
 
 func (i *Interactive) applySessionSelection(path string) {
-	if i.portMode.Load() {
-		i.portResumeSession(path, "")
-		return
-	}
-	if i.cfg.LoadSession == nil {
-		i.mu.Lock()
-		i.statusErr = "session loading is not wired in this build"
-		i.mu.Unlock()
-		return
-	}
-	i.mu.Lock()
-	if i.sessionLoading {
-		i.statusErr = "already resuming a session"
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	i.dismissNextPromptLocked()
-	i.sessionLoading = true
-	i.statusOK = "resuming session: " + path
-	i.statusErr = ""
-	i.mu.Unlock()
-	i.invalidate()
-
-	go func() {
-		load := i.cfg.LoadSession
-		if i.cfg.LoadSessionContext != nil {
-			ctx := i.runCtx
-			if ctx == nil {
-				ctx = context.Background()
-			}
-			err := i.cfg.LoadSessionContext(ctx, path)
-			i.finishSessionSelection(path, err)
-			return
-		}
-		err := load(path)
-		i.finishSessionSelection(path, err)
-	}()
-}
-
-func (i *Interactive) finishSessionSelection(path string, err error) {
-	defer i.queuePendingFinderJump(path, err)
-	if err != nil {
-		i.mu.Lock()
-		i.sessionLoading = false
-		i.statusErr = err.Error()
-		i.statusOK = ""
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	i.mu.Lock()
-	i.sessionLoading = false
-	i.closeSearchReaderLocked() // matches index the replaced transcript
-	i.resetNestedRecapsLocked()
-	i.statusOK = "resumed session: " + path
-	i.statusErr = ""
-	i.parkedTurn = 0
-	i.parkedTotal = 0
-	i.scrollOffset = 0
-	// Fresh transcript swapped in: drop the auto-follow baseline so
-	// the next render's follow guard doesn't see the wholesale
-	// length change as a delta and jump the viewport.
-	i.prevChatLen = 0
-	i.prevChatCols = 0
-	i.extNotes = nil
-	i.view.InvalidateRenderCache()
-	if i.agent != nil {
-		i.view.Messages = filterHiddenTranscriptMessages(i.agent.Messages())
-		i.cumUsage = i.agent.Cost()
-		if last := i.agent.LastTurnUsage(); last.InputTokens > 0 || last.CacheReadTokens > 0 || last.CacheWriteTokens > 0 {
-			i.lastCtxInput = last.InputTokens + last.CacheReadTokens + last.CacheWriteTokens
-		} else {
-			i.lastCtxInput = 0
-		}
-		// Snap to the tail again — the swap brought in a fresh
-		// transcript whose markdown / chroma cost we don't want
-		// blocking the redraw.
-		if len(i.view.Messages) > initialResumeTailLimit {
-			i.view.TailLimit = initialResumeTailLimit
-		} else {
-			i.view.TailLimit = 0
-		}
-	}
-	i.mu.Unlock()
-	i.invalidate()
+	i.portResumeSession(path, "")
 }
 
 func (i *Interactive) applyModelSelection(prov, model string) {
-	if i.portMode.Load() {
-		i.portSetModel(prov, model)
-		return
-	}
-	i.swapModel(prov, model, i.cfg.BuildAgentFor, false)
-}
-
-func (i *Interactive) swapModel(prov, model string, builder func(string, string) (*core.Agent, string, string, error), rescue bool) {
-	swap := func() {
-		i.swapModelUnserialized(prov, model, builder, rescue)
-	}
-	if i.cfg.SessionTransition != nil {
-		i.cfg.SessionTransition(swap)
-	} else {
-		swap()
-	}
-}
-
-// swapModelUnserialized reports agent replacement separately from success: a
-// same-provider model change succeeds without replacing the agent.
-func (i *Interactive) swapModelUnserialized(prov, model string, builder func(string, string) (*core.Agent, string, string, error), rescue bool) (replaced, success bool) {
-	if model == "" {
-		return false, false
-	}
-	m, err := provider.FindModel(prov, model)
-	if err != nil {
-		i.mu.Lock()
-		i.statusErr = err.Error()
-		i.mu.Unlock()
-		return false, false
-	}
-	// Same provider AND not a rescue retry: just swap the model on
-	// the existing agent. Mixed-API providers dispatch from model metadata,
-	// so the client remains reusable. Rescue retries always rebuild so a stale
-	// auth header / base URL can't carry over.
-	if !rescue && i.agent != nil && m.Provider == i.cfg.Provider {
-		i.mu.Lock()
-		i.cfg.Model = m.ID
-		i.agent.Model = m.ID
-		// Output budget and context capacity are per model; keeping the
-		// previous model's values can truncate responses or mis-size
-		// compaction. Router clients also retain the selected metadata.
-		if setter, ok := i.agent.Client.(provider.ModelMetadataSetter); ok {
-			setter.SetModelMetadata(m)
-		}
-		i.agent.MaxTokens = m.MaxOutput
-		if m.ContextWindow > 0 {
-			i.agent.ContextWindow = m.ContextWindow
-		}
-		i.statusOK = "model: " + m.ID
-		i.statusErr = ""
-		i.mu.Unlock()
-		if i.cfg.PersistModel != nil {
-			i.cfg.PersistModel(i.cfg.Provider, m.ID)
-		}
-		return false, true
-	}
-	if builder == nil {
-		i.mu.Lock()
-		i.statusErr = "cannot switch provider: no builder configured"
-		i.mu.Unlock()
-		return false, false
-	}
-	// Snapshot the current transcript and cumulative usage BEFORE we
-	// build the replacement agent so we can hand them off. Without
-	// this the user perceives the entire session as wiped on a
-	// cross-provider /model swap.
-	var carryMsgs []provider.Message
-	var carryCost provider.Usage
-	var carryPlan []core.PlanStep
-	if i.agent != nil {
-		carryMsgs = i.agent.Messages()
-		carryCost = i.agent.Cost()
-		carryPlan = i.agent.CurrentPlan()
-	}
-
-	ag, p, md, err := builder(m.Provider, m.ID)
-	if err != nil {
-		i.mu.Lock()
-		i.statusErr = err.Error()
-		i.mu.Unlock()
-		return false, false
-	}
-
-	// Replay the transcript and seed the cost on the freshly-built
-	// agent. Messages travel cleanly between providers because they
-	// use the same provider.Message shape; tool-call ids are local
-	// to a turn so cross-provider continuation never confuses the
-	// new model (it just sees the assistant's reply, no orphan
-	// tool_use blocks because /model swaps are gated to idle state).
-	if len(carryMsgs) > 0 {
-		ag.SetMessages(carryMsgs)
-	}
-	// A provider rebuild is a fresh agent; carry the session-scoped plan over so
-	// the checklist survives a cross-provider /model swap, matching the way the
-	// transcript and cumulative cost are handed off.
-	ag.SetPlan(carryPlan)
-	ag.SeedCost(carryCost)
-
-	if i.agent != nil && i.agent != ag {
-		_ = tools.CloseLSPManagers(i.agent.ToolsSnapshot())
-	}
-	i.agentMu.Lock()
-	i.mu.Lock()
-	i.prepareReplacementAgentLocked(ag)
-	i.agent = ag
-	i.cfg.Provider = p
-	i.cfg.Model = md
-	if rescue {
-		i.statusOK = "rescue retry: switched to " + p + " / " + md + " (ignored --api-key / --base-url)"
-	} else {
-		i.statusOK = "switched to " + p + " / " + md
-	}
-	i.statusErr = ""
-	// Render cache keys are width+content based, so the new agent's
-	// identical messages will reuse the existing entries. Nothing
-	// to invalidate.
-	i.mu.Unlock()
-	i.agentMu.Unlock()
-	// The new agent was built off the base tool registry, so any
-	// dynamically-registered tools need to be reattached. The apply
-	// helpers are no-ops when their feature is inactive, so the
-	// cross-provider path still works on a vanilla setup.
-	i.stripLocalSubagentTools()
-	i.applyTelegramTools(i.telegramBridge != nil)
-	if i.cfg.PersistModel != nil {
-		i.cfg.PersistModel(p, md)
-	}
-	return true, true
+	i.portSetModel(prov, model)
 }
 func (i *Interactive) handleAuthEvent(ev auth.Event) {
 	switch ev.Kind {
@@ -1374,59 +972,13 @@ func (i *Interactive) handleAuthEvent(ev auth.Event) {
 	case "error":
 		i.showLoginResult(false, ev.Message)
 	case "success":
-		if i.portMode.Load() {
-			// The daemon session owns the agent: skip the local rebuild and
-			// let the daemon reload its credentials.
-			i.mu.Lock()
-			i.statusErr = ""
-			i.statusOK = "logged in to " + ev.Provider + " via " + ev.Method
-			i.mu.Unlock()
-			i.showLoginResult(true, "")
-			i.portReloadCredentials("login")
-			return
-		}
-		// Keep the credential-driven resolve and its final replacement in the
-		// same transition as settings/session changes. Otherwise a build that
-		// started under the old web-search policy could commit afterward.
-		var buildErr error
-		buildAndCommitLogin := func() {
-			ag, prov, model, err := i.cfg.BuildAgent()
-			if err != nil {
-				buildErr = err
-				return
-			}
-			i.agentMu.Lock()
-			i.mu.Lock()
-			oldAgent := i.agent
-			i.prepareReplacementAgentLocked(ag)
-			i.agent = ag
-			i.cfg.Provider = prov
-			i.cfg.Model = model
-			i.statusErr = ""
-			i.statusOK = "logged in to " + ev.Provider + " via " + ev.Method
-			i.mu.Unlock()
-			i.agentMu.Unlock()
-			if oldAgent != nil {
-				_ = tools.CloseLSPManagers(oldAgent.ToolsSnapshot())
-			}
-			i.stripLocalSubagentTools()
-			i.applyTelegramTools(i.telegramBridge != nil)
-			// Authentication can change the provider used by the live
-			// agent. Persist it on the active session just like /model.
-			if i.cfg.PersistModel != nil {
-				i.cfg.PersistModel(prov, model)
-			}
-		}
-		if i.cfg.SessionTransition != nil {
-			i.cfg.SessionTransition(buildAndCommitLogin)
-		} else {
-			buildAndCommitLogin()
-		}
-		if buildErr != nil {
-			i.showLoginResult(false, buildErr.Error())
-			return
-		}
+		// The daemon session owns the agent: let it reload its credentials.
+		i.mu.Lock()
+		i.statusErr = ""
+		i.statusOK = "logged in to " + ev.Provider + " via " + ev.Method
+		i.mu.Unlock()
 		i.showLoginResult(true, "")
+		i.portReloadCredentials("login")
 	}
 }
 

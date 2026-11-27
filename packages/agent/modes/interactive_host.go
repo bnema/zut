@@ -4,16 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/bnema/zut/packages/agent/extproto"
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/subagents"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
-	"github.com/bnema/zut/packages/tui"
 )
 
 func (i *Interactive) invokeExtensionCommand(ctx context.Context, name, args string) {
@@ -103,54 +100,6 @@ func (i *Interactive) appendExtensionNote(extName, msg, level string) {
 func (i *Interactive) SetSubagentSessionScope(_ string) {
 	i.invalidate()
 }
-func (i *Interactive) ApplyChangedCWD(ag *core.Agent, provider, model, cwd string) {
-	i.applyChangedCWD(ag, provider, model, cwd, nil)
-}
-func (i *Interactive) ApplyChangedCWDWithStartupContext(ag *core.Agent, provider, model, cwd string, startupContextPaths []string) {
-	i.applyChangedCWD(ag, provider, model, cwd, startupContextPaths)
-}
-func (i *Interactive) applyChangedCWD(ag *core.Agent, provider, model, cwd string, startupContextPaths []string) {
-	home, _ := os.UserHomeDir()
-	profiles, _ := subagents.Discover(cwd, home)
-	subagentsAddendum := subagents.SystemPromptAddendum(profiles)
-
-	i.agentMu.Lock()
-	defer i.agentMu.Unlock()
-	i.mu.Lock()
-	i.prepareReplacementAgentLocked(ag)
-	i.agent = ag
-	i.cfg.CWD = cwd
-	i.cfg.SubagentsSystemAddendum = subagentsAddendum
-	i.managedAutoSubagentsAddenda = autoSubagentsAddenda(i.cfg, i.portMode.Load(), i.autoSubagentsEnabledLocked())
-	i.cfg.StartupContextPaths = append([]string(nil), startupContextPaths...)
-	i.view.StartupContextPaths = nil
-	i.dropSkillListLocked()
-	i.view.InvalidateRenderCache()
-	if i.cfg.ShowInstructionsAtStartup != nil && *i.cfg.ShowInstructionsAtStartup {
-		i.view.StartupContextPaths = append(i.view.StartupContextPaths, startupContextPaths...)
-	}
-	// Re-report the working directory to the terminal so "new tab here"
-	// tracks the /cd change (OSC 7, see issue #38).
-	if i.cfg.Terminal != nil {
-		if seq := tui.ReportCWD(cwd); seq != "" {
-			_, _ = i.cfg.Terminal.Write([]byte(seq))
-		}
-	}
-	i.cfg.Provider = provider
-	i.cfg.Model = model
-	i.resetNestedRecapsLocked()
-	i.toolCalls = map[string]*tui.ToolCallView{}
-	i.toolOrder = nil
-	i.stream.Reset()
-	i.helpBlock = nil
-	i.sessionInfoBlocks = nil
-	i.parkedTurn = 0
-	i.statusErr = ""
-	i.mu.Unlock()
-	i.fileSuggest.Reset()
-	i.fileSuggest.SetCWD(cwd)
-	i.invalidate()
-}
 func (i *Interactive) SubmitSlash(text string) {
 	i.mu.Lock()
 	i.doubleEscape.Reset()
@@ -188,11 +137,6 @@ func (i *Interactive) submitOrQueueMessage(message core.QueuedMessage, userInput
 // popQueuedUserMessageLocked leaves host reports queued for the agent.
 // The caller must hold i.mu, as with the queue's enqueue and teardown paths.
 func (i *Interactive) popQueuedUserMessageLocked() (core.QueuedMessage, bool) {
-	if i.agent != nil {
-		if message, ok := i.agent.PopQueuedUserMessage(); ok {
-			return message, true
-		}
-	}
 	for index := len(i.queued) - 1; index >= 0; index-- {
 		if i.queued[index].HostEvent {
 			continue

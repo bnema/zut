@@ -848,9 +848,6 @@ func (i *Interactive) redraw() {
 	for _, q := range i.portQueue {
 		queued = append(queued, core.QueuedMessage{Text: q.Input.Text, Images: q.Input.Images, HostEvent: q.Input.HostEvent})
 	}
-	if i.agent != nil {
-		queued = append(queued, i.agent.PendingQueuedMessages()...)
-	}
 	if len(queued) > 0 {
 		queue = append(queue, "")
 		hasUserMessage := false

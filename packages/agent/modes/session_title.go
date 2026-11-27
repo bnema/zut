@@ -41,11 +41,7 @@ func (i *Interactive) setManualSessionTitle(title string) {
 	i.mu.Lock()
 	i.sessionTitle = title
 	i.writeTerminalTitleLocked(title)
-	onChanged := i.cfg.OnSessionTitleChanged
 	i.mu.Unlock()
-	if onChanged != nil {
-		onChanged(title)
-	}
 }
 
 func (i *Interactive) markInteractiveStarted() {

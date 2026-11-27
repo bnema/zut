@@ -34,45 +34,39 @@ func finderExecItem(path string) finderItem {
 	return finderItem{Key: path, Hits: []finderHit{{Ref: ref}}}
 }
 
-type finderExecLocal struct {
-	i      *Interactive
-	root   string
-	loaded chan string
+// expectFinderPortResume answers the daemon resume of a Finder pick: the
+// target session is created from the picked (or forked) file and hydrates
+// with finderExecMessages. Its specs are reported on the returned channel.
+func expectFinderPortResume(t *testing.T, client *mockSessionClient, cwd string) <-chan session.CreateSpec {
+	t.Helper()
+	specs := make(chan session.CreateSpec, 1)
+	var resumed string
+	client.EXPECT().List(mock.Anything).Return(nil, nil).Once()
+	client.EXPECT().Create(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, spec session.CreateSpec) (session.Info, error) {
+		resumed = spec.ResumePath
+		specs <- spec
+		return session.Info{ID: "target"}, nil
+	}).Once()
+	target := sessionmocks.NewMockPort(t)
+	target.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(context.Context) (session.Snapshot, error) {
+		return session.Snapshot{
+			Info:     session.Info{ID: "target", CWD: cwd, SessionPath: resumed, Run: session.RunStateIdle},
+			Seq:      3,
+			Messages: finderExecMessages(),
+		}, nil
+	}).Once()
+	expectPortSubscribe(target, make(chan session.Event), nil)
+	client.EXPECT().Attach(mock.Anything, session.ID("target")).Return(target, nil).Once()
+	return specs
 }
 
-// newFinderExecLocal builds a local-mode Interactive whose LoadSession
-// reads the session file into a real agent.
-func newFinderExecLocal(t *testing.T, cwd string) *finderExecLocal {
+// finishPortSwitch applies the asynchronous switch result on the test's
+// stand-in for the Run loop.
+func finishPortSwitch(t *testing.T, i *Interactive) {
 	t.Helper()
-	root := t.TempDir()
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, SessionsRoot: root, CWD: cwd, Version: "test"})
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	i.runCtx = ctx
-	i.agent = core.NewAgent(nil, "model", "system", nil)
-	l := &finderExecLocal{i: i, root: root, loaded: make(chan string, 4)}
-	current := ""
-	i.cfg.CurrentSessionPath = func() string { return current }
-	i.cfg.LoadSession = func(path string) error {
-		snap, err := core.ReadSessionSnapshot(path)
-		if err != nil {
-			return err
-		}
-		i.agent.SetMessages(snap.Messages)
-		current = path
-		l.loaded <- path
-		return nil
-	}
-	i.finder = newFinderModel(cwd)
-	return l
-}
-
-func (l *finderExecLocal) finishJump(t *testing.T) string {
-	t.Helper()
-	path := <-l.loaded
-	runLoopCall(t, l.i)
-	drainReader(t, l.i)
-	return path
+	res := awaitResumeResult(t, i)
+	require.NoError(t, res.err)
+	i.applySessionResult(context.Background(), res)
 }
 
 func finderSearchQuery(t *testing.T, i *Interactive, q string) {
@@ -81,97 +75,81 @@ func finderSearchQuery(t *testing.T, i *Interactive, q string) {
 	finderRunes(i.finder, q)
 }
 
-func TestFinderOpenLocalSameDirResumesAndJumps(t *testing.T) {
+func TestFinderOpenSameDirResumesAndJumps(t *testing.T) {
 	cwd := t.TempDir()
-	l := newFinderExecLocal(t, cwd)
-	path := newTreeTestSession(t, l.root, cwd, finderExecMessages())
-	finderSearchQuery(t, l.i, "refacto")
+	i, client, root := newFinderExecPort(t, cwd)
+	path := newTreeTestSession(t, root, cwd, finderExecMessages())
+	specs := expectFinderPortResume(t, client, cwd)
+	finderSearchQuery(t, i, "refacto")
 
-	l.i.finderOpenItem(finderExecItem(path), 0)
-	runLoopCall(t, l.i)
-	require.Equal(t, path, l.finishJump(t))
-	drainReader(t, l.i)
-	cur, ok := readerCur(l.i)
+	i.finderOpenItem(finderExecItem(path), 0)
+	runLoopCall(t, i)
+	require.Equal(t, path, (<-specs).ResumePath)
+	finishPortSwitch(t, i)
+	drainReader(t, i)
+	cur, ok := readerCur(i)
 	require.True(t, ok)
 	require.Equal(t, 3, cur)
-	require.Nil(t, l.i.pendingFinderJump)
-	require.False(t, l.i.finder.Active())
+	require.Nil(t, i.pendingFinderJump)
+	require.False(t, i.finder.Active())
 }
 
-func TestFinderOpenLocalSwitchResumes(t *testing.T) {
+func TestFinderOpenForkKeepsOriginal(t *testing.T) {
 	cwd, other := t.TempDir(), t.TempDir()
-	l := newFinderExecLocal(t, cwd)
-	path := newTreeTestSession(t, l.root, other, finderExecMessages())
-	finderSearchQuery(t, l.i, "refacto")
-
-	l.i.finderOpenItem(finderExecItem(path), 0)
-	runLoopCall(t, l.i)
-	require.NotNil(t, l.i.finderResume, "other directory asks first")
-	l.i.handleFinderResumeKey(tui.Key{Kind: tui.KeyRune, Rune: 'y'})
-	require.Equal(t, path, l.finishJump(t))
-	drainReader(t, l.i)
-	cur, ok := readerCur(l.i)
-	require.True(t, ok)
-	require.Equal(t, 3, cur)
-}
-
-func TestFinderOpenLocalForkKeepsOriginal(t *testing.T) {
-	cwd, other := t.TempDir(), t.TempDir()
-	l := newFinderExecLocal(t, cwd)
-	path := newTreeTestSession(t, l.root, other, finderExecMessages())
+	i, client, root := newFinderExecPort(t, cwd)
+	path := newTreeTestSession(t, root, other, finderExecMessages())
 	before, err := os.ReadFile(path)
 	require.NoError(t, err)
-	finderSearchQuery(t, l.i, "refacto")
+	specs := expectFinderPortResume(t, client, cwd)
+	finderSearchQuery(t, i, "refacto")
 
-	l.i.finderOpenItem(finderExecItem(path), 0)
-	runLoopCall(t, l.i)
-	l.i.handleFinderResumeKey(tui.Key{Kind: tui.KeyRune, Rune: 'n'})
-	runLoopCall(t, l.i)
-	newPath := l.finishJump(t)
+	i.finderOpenItem(finderExecItem(path), 0)
+	runLoopCall(t, i)
+	i.handleFinderResumeKey(tui.Key{Kind: tui.KeyRune, Rune: 'n'})
+	runLoopCall(t, i)
+	newPath := (<-specs).ResumePath
 	require.NotEqual(t, path, newPath)
-	meta, err := core.ManagedSessionMeta(context.Background(), l.root, newPath)
-	require.NoError(t, err)
-	require.Equal(t, cwd, meta.CWD)
+	finishPortSwitch(t, i)
 	after, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, before, after, "original is byte-identical")
-	drainReader(t, l.i)
-	cur, ok := readerCur(l.i)
+	drainReader(t, i)
+	cur, ok := readerCur(i)
 	require.True(t, ok)
 	require.Equal(t, 3, cur)
-	require.Contains(t, l.i.statusOK, "forked into")
+	require.Contains(t, i.statusOK, "forked into")
 }
 
 func TestFinderOpenRejectsUnmanagedPath(t *testing.T) {
 	cwd := t.TempDir()
-	l := newFinderExecLocal(t, cwd)
+	i, _, _ := newFinderExecPort(t, cwd)
 	stray := filepath.Join(t.TempDir(), "stray.jsonl")
 	require.NoError(t, os.WriteFile(stray, nil, 0o600))
-	finderSearchQuery(t, l.i, "refacto")
+	finderSearchQuery(t, i, "refacto")
 
-	l.i.finderOpenItem(finderExecItem(stray), 0)
-	runLoopCall(t, l.i)
-	require.Contains(t, l.i.statusErr, "cannot open session")
-	require.Nil(t, l.i.pendingFinderJump)
-	require.Empty(t, l.loaded)
+	// The client mock fails the test on any resume call.
+	i.finderOpenItem(finderExecItem(stray), 0)
+	runLoopCall(t, i)
+	require.Contains(t, i.statusErr, "cannot open session")
+	require.Nil(t, i.pendingFinderJump)
 }
 
 func TestFinderResumeCancelAndMismatchDropPendingJump(t *testing.T) {
 	cwd, other := t.TempDir(), t.TempDir()
-	l := newFinderExecLocal(t, cwd)
-	path := newTreeTestSession(t, l.root, other, finderExecMessages())
-	finderSearchQuery(t, l.i, "refacto")
-	l.i.finderOpenItem(finderExecItem(path), 0)
-	runLoopCall(t, l.i)
-	require.NotNil(t, l.i.pendingFinderJump)
-	l.i.finderExecuteResume(l.i.finderResume.plan, resumeChoiceCancel)
-	require.Nil(t, l.i.pendingFinderJump)
+	i, _, root := newFinderExecPort(t, cwd)
+	path := newTreeTestSession(t, root, other, finderExecMessages())
+	finderSearchQuery(t, i, "refacto")
+	i.finderOpenItem(finderExecItem(path), 0)
+	runLoopCall(t, i)
+	require.NotNil(t, i.pendingFinderJump)
+	i.finderExecuteResume(i.finderResume.plan, resumeChoiceCancel)
+	require.Nil(t, i.pendingFinderJump)
 
-	l.i.pendingFinderJump = &pendingFinderJump{path: path, terms: []string{"refacto"}}
-	l.i.runPendingFinderJump(filepath.Join(l.root, "other.jsonl"))
-	require.Nil(t, l.i.pendingFinderJump)
-	drainReader(t, l.i)
-	_, ok := readerCur(l.i)
+	i.pendingFinderJump = &pendingFinderJump{path: path, terms: []string{"refacto"}}
+	i.runPendingFinderJump(filepath.Join(root, "other.jsonl"))
+	require.Nil(t, i.pendingFinderJump)
+	drainReader(t, i)
+	_, ok := readerCur(i)
 	require.False(t, ok)
 }
 
@@ -261,17 +239,17 @@ func TestFinderPortAttachUsesLiveID(t *testing.T) {
 
 func TestFinderResumeEscDropsPendingJump(t *testing.T) {
 	cwd, other := t.TempDir(), t.TempDir()
-	l := newFinderExecLocal(t, cwd)
-	path := newTreeTestSession(t, l.root, other, finderExecMessages())
-	finderSearchQuery(t, l.i, "refacto")
-	l.i.finderOpenItem(finderExecItem(path), 0)
-	runLoopCall(t, l.i)
-	require.NotNil(t, l.i.pendingFinderJump)
+	i, _, root := newFinderExecPort(t, cwd)
+	path := newTreeTestSession(t, root, other, finderExecMessages())
+	finderSearchQuery(t, i, "refacto")
+	i.finderOpenItem(finderExecItem(path), 0)
+	runLoopCall(t, i)
+	require.NotNil(t, i.pendingFinderJump)
 
-	l.i.handleFinderResumeKey(tui.Key{Kind: tui.KeyEsc})
-	require.False(t, l.i.finderResume.Active())
-	require.Nil(t, l.i.pendingFinderJump)
-	require.Empty(t, l.loaded)
+	// The client mock fails the test on any resume call.
+	i.handleFinderResumeKey(tui.Key{Kind: tui.KeyEsc})
+	require.False(t, i.finderResume.Active())
+	require.Nil(t, i.pendingFinderJump)
 }
 
 func TestFinderPortSwitchRunsJumpAfterHydrate(t *testing.T) {
@@ -316,35 +294,35 @@ func TestFinderPortSwitchRunsJumpAfterHydrate(t *testing.T) {
 
 func TestFinderResumeRefusedWhileBusy(t *testing.T) {
 	cwd, other := t.TempDir(), t.TempDir()
-	l := newFinderExecLocal(t, cwd)
-	same := newTreeTestSession(t, l.root, cwd, finderExecMessages())
-	away := newTreeTestSession(t, l.root, other, finderExecMessages())
-	finderSearchQuery(t, l.i, "refacto")
-	before := countJSONL(t, l.root)
+	i, _, root := newFinderExecPort(t, cwd)
+	same := newTreeTestSession(t, root, cwd, finderExecMessages())
+	away := newTreeTestSession(t, root, other, finderExecMessages())
+	finderSearchQuery(t, i, "refacto")
+	before := countJSONL(t, root)
 
-	// Busy at open: no confirm, no load, jump dropped.
-	l.i.busy = true
-	l.i.finderOpenItem(finderExecItem(same), 0)
-	require.Equal(t, finderResumeBusyMsg, l.i.statusErr)
-	require.Nil(t, l.i.pendingFinderJump)
-	require.False(t, l.i.finderResume.Active())
-	l.i.finderOpenItem(finderExecItem(away), 0)
-	require.False(t, l.i.finderResume.Active(), "no y/n prompt while busy")
+	// Busy at open: no confirm, no resume, jump dropped. The client mock
+	// fails the test on any resume call.
+	i.busy = true
+	i.finderOpenItem(finderExecItem(same), 0)
+	require.Equal(t, finderResumeBusyMsg, i.statusErr)
+	require.Nil(t, i.pendingFinderJump)
+	require.False(t, i.finderResume.Active())
+	i.finderOpenItem(finderExecItem(away), 0)
+	require.False(t, i.finderResume.Active(), "no y/n prompt while busy")
 
 	// Idle at open, busy by the time the user picks: switch and fork refused.
 	for _, key := range []rune{'y', 'n'} {
-		l.i.busy = false
-		l.i.statusErr = ""
-		l.i.finderOpenItem(finderExecItem(away), 0)
-		runLoopCall(t, l.i)
-		require.True(t, l.i.finderResume.Active())
-		l.i.busy = true
-		l.i.handleFinderResumeKey(tui.Key{Kind: tui.KeyRune, Rune: key})
-		require.Equal(t, finderResumeBusyMsg, l.i.statusErr)
-		require.Nil(t, l.i.pendingFinderJump)
+		i.busy = false
+		i.statusErr = ""
+		i.finderOpenItem(finderExecItem(away), 0)
+		runLoopCall(t, i)
+		require.True(t, i.finderResume.Active())
+		i.busy = true
+		i.handleFinderResumeKey(tui.Key{Kind: tui.KeyRune, Rune: key})
+		require.Equal(t, finderResumeBusyMsg, i.statusErr)
+		require.Nil(t, i.pendingFinderJump)
 	}
-	require.Empty(t, l.loaded)
-	require.Equal(t, before, countJSONL(t, l.root), "fork wrote no new session")
+	require.Equal(t, before, countJSONL(t, root), "fork wrote no new session")
 }
 
 func countJSONL(t *testing.T, root string) int {
@@ -359,27 +337,24 @@ func countJSONL(t *testing.T, root string) int {
 	return n
 }
 
-func TestFinderOpenCurrentSessionJumpsInPlaceLocal(t *testing.T) {
+func TestFinderOpenCurrentSessionJumpsInPlace(t *testing.T) {
 	cwd := t.TempDir()
-	l := newFinderExecLocal(t, cwd)
-	path := newTreeTestSession(t, l.root, cwd, finderExecMessages())
-	finderSearchQuery(t, l.i, "refacto")
-	l.i.finderOpenItem(finderExecItem(path), 0)
-	runLoopCall(t, l.i)
-	l.finishJump(t)
+	root := t.TempDir()
+	i, _, _, path := newTreePortInteractive(t, root, cwd, finderExecMessages())
+	i.cfg.Theme, i.cfg.Terminal, i.cfg.CWD = tui.Dark, &alertTestTerminal{}, cwd
+	i.finder = newFinderModel(cwd)
+	finderSearchQuery(t, i, "refacto")
 
-	// Pick the same session again: no reload, the jump runs directly.
-	l.i.searchReader = nil
-	finderSearchQuery(t, l.i, "refacto")
-	l.i.finderOpenItem(finderExecItem(path), 0)
-	require.Empty(t, l.loaded)
-	require.Empty(t, l.i.loopCalls)
-	drainReader(t, l.i)
-	cur, ok := readerCur(l.i)
+	// Picking the attached session's file runs the jump without a reload;
+	// the client mock fails the test on any resume call.
+	i.finderOpenItem(finderExecItem(path), 0)
+	require.Empty(t, i.loopCalls)
+	drainReader(t, i)
+	cur, ok := readerCur(i)
 	require.True(t, ok)
 	require.Equal(t, 3, cur)
-	require.Nil(t, l.i.pendingFinderJump)
-	require.False(t, l.i.finder.Active())
+	require.Nil(t, i.pendingFinderJump)
+	require.False(t, i.finder.Active())
 }
 
 func TestFinderOpenCurrentSessionJumpsInPlacePort(t *testing.T) {
@@ -407,42 +382,44 @@ func TestFinderOpenCurrentSessionJumpsInPlacePort(t *testing.T) {
 
 func TestFinderOpenMarksLoadingUntilResolved(t *testing.T) {
 	cwd := t.TempDir()
-	l := newFinderExecLocal(t, cwd)
-	path := newTreeTestSession(t, l.root, cwd, finderExecMessages())
-	finderSearchQuery(t, l.i, "refacto")
-	l.i.finderOpenItem(finderExecItem(path), 0)
-	require.False(t, l.i.finder.Active())
-	l.i.mu.Lock()
-	loading, status := l.i.sessionLoading, l.i.statusOK
-	l.i.mu.Unlock()
+	i, client, root := newFinderExecPort(t, cwd)
+	path := newTreeTestSession(t, root, cwd, finderExecMessages())
+	expectFinderPortResume(t, client, cwd)
+	finderSearchQuery(t, i, "refacto")
+	i.finderOpenItem(finderExecItem(path), 0)
+	require.False(t, i.finder.Active())
+	i.mu.Lock()
+	loading, status := i.sessionLoading, i.statusOK
+	i.mu.Unlock()
 	require.True(t, loading, "busy guard covers the background lookup")
 	require.Equal(t, "opening session…", status)
-	require.False(t, l.i.canResumeSessionSelection())
-	runLoopCall(t, l.i)
-	l.finishJump(t)
-	require.False(t, l.i.sessionLoading)
+	require.False(t, i.canResumeSessionSelection())
+	runLoopCall(t, i)
+	finishPortSwitch(t, i)
+	require.False(t, i.sessionLoading)
 }
 
 func TestFinderJumpWithoutHitSkipsReader(t *testing.T) {
 	cwd := t.TempDir()
-	l := newFinderExecLocal(t, cwd)
-	path := newTreeTestSession(t, l.root, cwd, finderExecMessages())
-	finderSearchQuery(t, l.i, "zzznomatch")
+	i, client, root := newFinderExecPort(t, cwd)
+	path := newTreeTestSession(t, root, cwd, finderExecMessages())
+	expectFinderPortResume(t, client, cwd)
+	finderSearchQuery(t, i, "zzznomatch")
 	item := finderExecItem(path)
 	item.Hits = nil // title-only match
-	l.i.finderOpenItem(item, -1)
-	runLoopCall(t, l.i)
-	l.finishJump(t)
-	drainReader(t, l.i)
-	_, ok := readerCur(l.i)
+	i.finderOpenItem(item, -1)
+	runLoopCall(t, i)
+	finishPortSwitch(t, i)
+	drainReader(t, i)
+	_, ok := readerCur(i)
 	require.False(t, ok)
-	require.Empty(t, l.i.statusErr, "no misleading no-match error")
+	require.Empty(t, i.statusErr, "no misleading no-match error")
 
 	// A fork note is shown even without a message hit.
-	l.i.pendingFinderJump = &pendingFinderJump{path: path, terms: []string{"zzznomatch"}, note: "forked into ~/x (new session)"}
-	l.i.runPendingFinderJump(path)
-	require.Equal(t, "forked into ~/x (new session)", l.i.statusOK)
-	require.Empty(t, l.i.statusErr)
+	i.pendingFinderJump = &pendingFinderJump{path: path, terms: []string{"zzznomatch"}, note: "forked into ~/x (new session)"}
+	i.runPendingFinderJump(path)
+	require.Equal(t, "forked into ~/x (new session)", i.statusOK)
+	require.Empty(t, i.statusErr)
 }
 
 func TestFinderPortForkFailureRemovesOrphan(t *testing.T) {

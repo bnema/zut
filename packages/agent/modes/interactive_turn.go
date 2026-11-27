@@ -3,6 +3,7 @@ package modes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"time"
@@ -97,10 +98,10 @@ func (i *Interactive) startShellEscape(parent context.Context, cmd string) {
 		var contextErr error
 		if port := i.SessionPort(); port != nil {
 			// The daemon owns the transcript: send the output so the next
-			// prompt sees it, as the in-process path did below.
+			// prompt sees it.
 			contextErr = appendPortShellContext(port, out)
-		} else if i.agent != nil {
-			i.agent.AppendUserContext(out, map[string]string{shellEscapeMetaKey: "true"})
+		} else {
+			contextErr = errors.New("no session attached")
 		}
 
 		i.mu.Lock()

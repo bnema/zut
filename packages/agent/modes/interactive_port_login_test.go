@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
-	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider/auth"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -22,10 +21,6 @@ func newPortLoginInteractive(t *testing.T, port *sessionmocks.MockPort) (*Intera
 		Terminal:    &alertTestTerminal{},
 		Port:        port,
 		AuthManager: auth.NewManager(store),
-		BuildAgent: func() (*core.Agent, string, string, error) {
-			t.Error("BuildAgent must not run in port mode")
-			return nil, "", "", errors.New("unexpected")
-		},
 	})
 	require.True(t, i.portMode.Load())
 	return i, store
@@ -48,7 +43,6 @@ func TestInteractivePortLoginSuccessReloadsCredentials(t *testing.T) {
 	waitSignal(t, called, "ReloadCredentials")
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	require.Nil(t, i.agent)
 	require.Empty(t, i.statusErr)
 }
 

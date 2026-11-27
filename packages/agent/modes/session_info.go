@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/mattn/go-runewidth"
 )
@@ -111,26 +110,15 @@ func absoluteSessionInfoPath(path string) string {
 
 func (i *Interactive) showSessionInfo() {
 	i.mu.Lock()
-	agent := i.agent
-	pathFn := i.cfg.CurrentSessionPath
 	cwd := i.cfg.CWD
 	providerName := i.cfg.Provider
 	model := i.cfg.Model
 	theme := i.cfg.Theme
 	terminal := i.cfg.Terminal
 	// The daemon owns the session: read its id and file from the attached
-	// session (L16 SHIM: the legacy agent and path callback otherwise).
-	attached := i.port != nil
-	portID, portPath := string(i.sessionID), i.portInfo.SessionPath
+	// session.
+	sessionID, sessionPath := string(i.sessionID), i.portInfo.SessionPath
 	i.mu.Unlock()
-
-	sessionID, sessionPath := portID, portPath
-	if !attached {
-		sessionID, sessionPath = sessionIDOf(agent), ""
-		if pathFn != nil {
-			sessionPath = pathFn()
-		}
-	}
 
 	width := 80
 	if terminal != nil {
@@ -151,18 +139,11 @@ func (i *Interactive) showSessionInfo() {
 }
 
 // visibleTranscriptCountLocked anchors a display block after the visible
-// transcript: the session's when attached, else the legacy agent's.
+// transcript of the attached session (0 before attach).
 func (i *Interactive) visibleTranscriptCountLocked() int {
 	msgs, _, ok := i.portTranscriptLocked()
 	if !ok {
 		return 0
 	}
 	return len(filterHiddenTranscriptMessages(msgs))
-}
-
-func sessionIDOf(agent *core.Agent) string {
-	if agent == nil {
-		return ""
-	}
-	return agent.SessionID()
 }

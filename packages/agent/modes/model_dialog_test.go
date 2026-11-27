@@ -6,8 +6,10 @@ import (
 	"testing"
 
 	"github.com/mattn/go-runewidth"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
+	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 )
@@ -80,19 +82,20 @@ func TestModelDialogReasoningNavigationAppliesToInteractive(t *testing.T) {
 		view:          pickerView(provider.Model{Provider: "openai-codex", ID: "gpt-5.6-luna", Reasoning: true}),
 		reasoning:     "high",
 	}
-	var changed string
+	port := sessionmocks.NewMockPort(t)
+	called := make(chan struct{})
+	port.EXPECT().SetReasoning(mock.Anything, "xhigh").RunAndReturn(func(context.Context, string) error {
+		close(called)
+		return nil
+	}).Once()
 	i := &Interactive{
-		cfg: InteractiveConfig{
-			Reasoning:          "high",
-			OnReasoningChanged: func(level string) { changed = level },
-		},
+		cfg:         InteractiveConfig{Reasoning: "high"},
+		port:        port,
 		modelDialog: d,
 	}
 
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyRight})
-	if i.cfg.Reasoning != "xhigh" || changed != "xhigh" {
-		t.Fatalf("reasoning = %q, callback = %q; want xhigh", i.cfg.Reasoning, changed)
-	}
+	waitSignal(t, called, "SetReasoning(xhigh)")
 }
 
 func TestModelDialogWithoutReasoningIgnoresArrows(t *testing.T) {

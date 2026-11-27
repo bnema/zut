@@ -51,14 +51,11 @@ const detachedByOtherNotice = "detached: attached from another terminal"
 
 // InteractiveConfig configures the interactive loop.
 //
-// Port, Detach and Client are the daemon-client contract: when Port is set
-// the TUI renders only from Port snapshots/events. The remaining domain
-// fields (Agent, Build*, Persist*, Current*,
-// ...) are L16 SHIMS kept so the in-process command/dialog code compiles
-// until L16/L18 delete it; Port-mode rendering never reads them.
+// Port, Detach and Client are the daemon-client contract: the TUI renders
+// only from Port snapshots/events. The remaining fields configure
+// presentation and client-side affordances.
 type InteractiveConfig struct {
-	// Port is the attached daemon session. nil keeps the legacy in-process
-	// path (L16 SHIM, removed with the domain fields).
+	// Port is the attached daemon session.
 	Port session.Port
 	// Detach releases control of the session without closing it (D8).
 	Detach func()
@@ -67,15 +64,14 @@ type InteractiveConfig struct {
 	// Client manages session lifecycle (clear/close/list/create/attach).
 	Client SessionClient
 
-	Dictation       DictationConfig
-	Terminal        tui.Terminal
-	Theme           tui.Theme
-	Model           string
-	Provider        string
-	AuthMethod      string // "apikey" | "oauth" — distinguishes API charges from subscription estimates
-	Reasoning       string
-	WritingGuidance string
-	CWD             string
+	Dictation  DictationConfig
+	Terminal   tui.Terminal
+	Theme      tui.Theme
+	Model      string
+	Provider   string
+	AuthMethod string // "apikey" | "oauth" — distinguishes API charges from subscription estimates
+	Reasoning  string
+	CWD        string
 
 	// Startup resource fields are loaded inputs available to list before the
 	// transcript. They are never sent to the provider or persisted by the view.
@@ -218,23 +214,7 @@ type InteractiveConfig struct {
 	// ExtensionThemes returns themes bundled with loaded extensions.
 	ExtensionThemes func() []tui.ThemeOption
 
-	// AutoSubagentsSystemAddendum is the proactive collaboration block that
-	// gets appended when the user enables auto-subagents at runtime. Plumbed in
-	// from the cli so this package doesn't have to import agent (cycle).
-	AutoSubagentsSystemAddendum string
-
-	// OnDemandSubagentsSystemAddendum limits delegation to explicit user
-	// requests while auto-subagents is disabled.
-	OnDemandSubagentsSystemAddendum string
-
-	// SubagentsSystemAddendum is the metadata-only [subagents_list]
-	// block available whenever the primary agent can spawn subagents.
-	SubagentsSystemAddendum string
-	SettingsStore           SettingsStore
-
-	// Agent is optional. If nil, zut opens without credentials; the
-	// user must /login before they can prompt.
-	Agent *core.Agent
+	SettingsStore SettingsStore
 
 	InitialInput string
 
@@ -247,17 +227,6 @@ type InteractiveConfig struct {
 	// model turn), before deferred InitialInput is applied. Hosts use
 	// it to rediscover skills / reload extensions installed by pre.
 	OnStartupPreDone func()
-
-	// RefreshTools re-resolves the live agent registry after a setting
-	// changes the main session's tool availability. Optional for embedders.
-	RefreshTools func() error
-
-	// SetWebSearchAvailable updates session-wide execution and generic-child
-	// ceilings after a live registry commit or fail-closed revocation. It can
-	// run while agentMu and i.mu are held, so callbacks must not re-enter
-	// Interactive or wait on either lock. The CLI callback only updates its
-	// web-search guard and resident child policy.
-	SetWebSearchAvailable func(bool)
 
 	// AutoSubmitInitial, when true, auto-submits InitialInput after
 	// StartupPre completes (or immediately when StartupPre is empty).
@@ -282,19 +251,9 @@ type InteractiveConfig struct {
 	RefreshCustomProviderModels func(context.Context) error
 	CustomDiscoveryConfigured   func() bool
 
-	// BuildAgent is called after a successful login to (re)construct the
-	// agent with the fresh credential. It returns the new agent and
-	// the concrete provider/model in use.
-	BuildAgent func() (*core.Agent, string, string, error)
-
 	// SetKimiCLIFallbackDisabled controls whether zut may fall back to
 	// the official Kimi Code CLI token when zut has no stored Kimi token.
 	SetKimiCLIFallbackDisabled func(disabled bool) error
-
-	// BuildAgentFor rebuilds the agent with an explicit provider/model
-	// override (used by the /model picker when switching providers).
-	// If providerOverride is empty, the current provider is kept.
-	BuildAgentFor func(providerOverride, modelOverride string) (*core.Agent, string, string, error)
 
 	// LoggedInProviders returns the list of provider names that
 	// currently have credentials. Used by /model to filter the
@@ -328,23 +287,6 @@ type InteractiveConfig struct {
 	// Sandbox is the shared sandbox pointer. Toggled by /jail and /unjail.
 	Sandbox *tools.Sandbox
 
-	// LoadSession swaps the current session for the one at path. The
-	// callback returns the new agent message slice so the TUI can invalidate.
-	LoadSession func(path string) error
-	// LoadSessionContext is the cancellation-aware session-selection path. Embedders that
-	// only implement LoadSession retain the existing synchronous contract.
-	LoadSessionContext func(context.Context, string) error
-
-	// ChangeCWD switches the running zut session's working directory
-	// to path. The host closes the current session, rebuilds the
-	// agent so tools / AGENTS.md / sandbox bind to the new cwd, and
-	// opens a fresh session there. Returns an error if path doesn't
-	// exist, isn't a directory, or the host can't rebuild the agent.
-	//
-	// Optional: not wired by every embedder. When nil the hidden /cd
-	// command surfaces a clear error rather than no-oping.
-	ChangeCWD func(path string) error
-
 	// CurrentSessionPath returns the path of the live session file
 	// on disk (the one every AppendMessage writes to). Used by
 	// /session export so the exporter ships the exact bytes on
@@ -362,48 +304,6 @@ type InteractiveConfig struct {
 	// closes; without a flush hook, /session export writes a
 	// file that only has the meta row.
 	FlushSession func()
-
-	// SessionTransition serializes a state-changing session/model
-	// operation with the host's session load. It is optional for embedders;
-	// the CLI uses it to prevent a slow provider rebuild from being replaced
-	// by a concurrent resume (or vice versa).
-	SessionTransition func(func())
-
-	// PersistModel is called whenever the user switches model or provider.
-	// It should update config.json and (if there's an active session)
-	// write a new meta row so resume picks up the same model.
-	PersistModel func(providerName, model string)
-	// OnReasoningChanged updates host-owned runtime defaults after the setting
-	// has been persisted successfully.
-	OnReasoningChanged func(level string)
-	// OnFastModeChanged updates host-owned runtime defaults after the setting
-	// has been persisted successfully.
-	OnFastModeChanged func(enabled bool)
-
-	// InitialSessionTitle is the persisted title of the session loaded before
-	// the TUI starts. It is shown in the terminal without another model call.
-	InitialSessionTitle string
-
-	// OnSessionTitleChanged updates host-side in-memory title bookkeeping
-	// after a manual rename has already been written to disk.
-	OnSessionTitleChanged func(title string)
-
-	// CurrentPlan returns a copy of the agent-owned checklist. PersistPlan
-	// writes it as a session meta transition. They let the TUI seed its plan
-	// counters and snapshot map on resume and clear them on /clear without
-	// owning session state.
-	CurrentPlan func() []core.PlanStep
-	PersistPlan func(plan *core.SessionPlan) error
-	// PersistedPlan reports the plan stored on the bound session, or nil. It
-	// lets /clear drop a file plan that diverged from core state.
-	PersistedPlan func() *core.SessionPlan
-	// InitialPlanSnapshots, when non-nil, seeds the historical plan checklist
-	// snapshots at construction. The CLI reconstructs them from the session's
-	// full transcript, which reaches further back than the resumed agent's
-	// trimmed message window: replaying a delta against an empty base would
-	// rebuild the wrong checklist. When nil, the constructor derives snapshots
-	// from the agent's own messages.
-	InitialPlanSnapshots map[string]core.PlanUpdate
 
 	OnAssistant func(m provider.Message)
 
@@ -530,25 +430,8 @@ type codemodeSettingsStore interface {
 	SetCodemodeEnabled(enabled bool) error
 }
 
-type lspSettingsStore interface {
-	SetLSPEnabled(enabled bool) error
-	SetSubagentLSPEnabled(enabled bool) error
-}
-
 type showInstructionsSettingsStore interface {
 	SetShowInstructionsAtStartup(enabled bool) error
-}
-
-type autoCompactThresholdSettingsStore interface {
-	SetAutoCompactThreshold(percent int) error
-}
-
-type fastModeSettingsStore interface {
-	SetFastMode(enabled bool) error
-}
-
-type webSearchSettingsStore interface {
-	SetWebSearchEnabled(enabled bool) error
 }
 
 type Interactive struct {
@@ -622,25 +505,11 @@ type Interactive struct {
 	rend            *tui.Renderer
 
 	mu sync.Mutex
-	// --- L16 SHIM: DOMAIN fields from the R1 table (agent, agentMu, queued,
-	// runCtx, pending*, autoCompacting,
-	// goalStatus, cumUsage,
-	// activity, lastCtxInput, busy, cancelTurn). In Port mode they are
-	// either unused or written only as view projections of session.Info
-	// (busy, cumUsage, lastCtxInput, goalStatus, activity label). L16
-	// deletes the remaining readers in its files, then these fields.
-	agent *core.Agent
-	// agentMu serializes live registry replacement with side-dialog
-	// snapshots, whose copied-agent constructor reads the registry field.
-	agentMu sync.Mutex
-	// webSearchPolicyGeneration invalidates a resolve that began before a
-	// session policy transition. The final registry commit compares its captured
-	// value while agentMu and mu serialize it with live-agent replacement.
-	webSearchPolicyGeneration atomic.Uint64
-	// managedAutoSubagentsAddenda records exact prompt blocks appended by
-	// auto-subagents. Disable only removes these owned occurrences, leaving
-	// identical text that came from the user's base prompt untouched.
-	managedAutoSubagentsAddenda []string
+	// --- L16 SHIM: DOMAIN fields from the R1 table (queued, runCtx,
+	// pending*, autoCompacting, goalStatus, cumUsage, activity,
+	// lastCtxInput, busy, cancelTurn). In Port mode they are either unused
+	// or written only as view projections of session.Info (busy, cumUsage,
+	// lastCtxInput, goalStatus, activity label).
 	// stream owns the paced live assistant text and decides how much of
 	// the transcript is visible while that text is on screen.
 	stream       streamPresenter
@@ -665,7 +534,6 @@ type Interactive struct {
 	planTotal          int
 	planSnapshots      map[string]core.PlanUpdate
 	planRevision       uint64
-	reloadStatusSeq    uint64
 	// Transient OK status (see status_flash.go).
 	statusFlashSeq    uint64
 	statusFlashMsg    string
@@ -1028,27 +896,6 @@ func NewInteractive(cfg InteractiveConfig) *Interactive {
 		baseURL, _, err := cfg.LlamaCPPConfig()
 		i.llamaConfigured = err == nil && baseURL != ""
 	}
-	i.managedAutoSubagentsAddenda = autoSubagentsAddenda(cfg, cfg.Port != nil, cfg.AutoSubagentsEnabled != nil && *cfg.AutoSubagentsEnabled)
-	if cfg.Agent != nil {
-		i.agent = cfg.Agent
-		i.view.Messages = filterHiddenTranscriptMessages(cfg.Agent.Messages())
-		i.cumUsage = cfg.Agent.Cost()
-		// Rehydrate the "context used" gauge from the last persisted
-		// turn. Without this the status bar reads 0.0% after a resume
-		// until the next turn lands a usage event.
-		if last := cfg.Agent.LastTurnUsage(); last.InputTokens > 0 || last.CacheReadTokens > 0 || last.CacheWriteTokens > 0 {
-			i.lastCtxInput = last.InputTokens + last.CacheReadTokens + last.CacheWriteTokens
-		}
-		// Cap the first paint at the tail of the transcript so
-		// resuming a multi-thousand-message session doesn't block
-		// on rendering every prior turn before showing anything.
-		if len(i.view.Messages) > initialResumeTailLimit {
-			i.view.TailLimit = initialResumeTailLimit
-		}
-		i.seedPlanState()
-	}
-	i.sessionTitle = core.NormalizeSessionTitle(cfg.InitialSessionTitle)
-	i.stripLocalSubagentTools()
 	i.portMode.Store(cfg.Port != nil)
 	i.finderSources = i.defaultFinderSources
 	i.ed.GhostStyle = nextPromptGhostStyle(i.cfg.Theme)
@@ -1251,28 +1098,6 @@ func (i *Interactive) Run(ctx context.Context) error {
 	i.welcomeStart = time.Now()
 	i.mu.Unlock()
 	time.AfterFunc(welcomeVersionDuration, i.invalidate)
-
-	// If the agent was constructed with a pre-loaded transcript
-	// (--continue, --resume, --session) pin the viewport at the
-	// bottom so the most recent reply (and any prompt the user just
-	// typed) is fully visible. Earlier behaviour parked the view at
-	// the last user turn, which could leave the latest message clipped
-	// off the bottom of the page on long sessions.
-	if i.agent != nil {
-		if msgs := i.agent.Messages(); len(msgs) > 0 {
-			i.scrollToBottom()
-		}
-	}
-
-	// No credential at startup? Auto-open the login dialog, and mark
-	// the status line. The user can Esc out of the dialog if they
-	// want to dismiss it (e.g. to check /help or /exit first).
-	if i.agent == nil && i.port == nil {
-		i.statusErr = "not logged in. pick a login method below or press esc to dismiss."
-		i.mu.Lock()
-		i.dialog.Open(i.cfg.ZutHome)
-		i.mu.Unlock()
-	}
 
 	// The appearance-aware source is the only stdin reader. It consumes only
 	// replies for queries currently in flight, keeps bracketed-paste payload
@@ -1711,12 +1536,6 @@ const ctrlCExitWindow = 2 * time.Second
 // SetSubagentSessionScope redraws after a host session transition. Resident
 // children retain their explicit parent session in their durable journal.
 
-// ApplyChangedCWD is called by hosts after a successful /cd hook that do
-// not provide startup context metadata.
-
-// ApplyChangedCWDWithStartupContext swaps a rebuilt agent and its display-only
-// startup context into the running TUI after a successful /cd hook.
-
 // SubmitSlash runs text as a slash command in the TUI as if the user
 // had typed it. text must start with '/' — callers that hand it
 // plain prose silently get a no-op so a misbehaving extension can't
@@ -1758,10 +1577,6 @@ const modalBackdropDimPercent = 50
 // setInputCursorDimmed updates the terminal-owned cursor only when its layer
 // changes. Reapplying cursor controls on every redraw can reset its blink
 // timing before the terminal completes a normal blink cycle.
-
-// stripWebSearchTool removes the callable web_search entry from the live
-// registry without asking the resolver to run again. It is the fail-closed
-// fallback when persistence rollback fails after a refresh failure.
 
 // buildStudyPrompt returns the canned prompt the /study command
 // submits to the agent.
@@ -1831,15 +1646,14 @@ const modalBackdropDimPercent = 50
 // empty dialog.
 
 // doLogout clears credentials for the given provider (or all providers)
-// from auth.json. If the active agent was using those credentials, it
-// is torn down so the user is forced through /login before their next
-// prompt.
+// from auth.json, then asks the attached daemon session to reload its
+// credentials.
 //
 // target: "anthropic" | "openai" | "kimi" | "github-copilot" | "all"
 
-// applyModelSelection switches the active model (and provider, if the
-// new model belongs to a different one). It rebuilds the underlying
-// client when needed so the provider wire-protocol matches.
+// applyModelSelection asks the attached daemon session to switch model
+// (and provider, if the new model belongs to a different one).
+
 // cancelAndWaitForIdle cancels the active turn (if any) and blocks
 // briefly until the turn goroutine has updated i.busy = false. Used
 // before destructive slash commands so transcript-mutating work
@@ -1872,13 +1686,8 @@ const modalBackdropDimPercent = 50
 // assumed to hold i.mu (the name is a mild reminder; this function
 // itself doesn't touch shared state beyond the slice it's handed).
 
-// applySessionSelection loads the given session via the cli-provided
-// callback and snaps the viewport to the bottom (the latest message)
-// so the user lands at the live tail of the resumed conversation.
-
-// swapModel applies a /model selection (or a rescue selection) using
-// the supplied builder. rescue=true tags the success message so the
-// user can see that launch-time overrides were ignored.
+// applySessionSelection asks the daemon to resume the session at path and
+// attaches to it.
 
 // runCompact asks the daemon to compact; session events project progress.
 
@@ -1930,35 +1739,12 @@ const ShellEscapeTimeoutSeconds = 600
 // usage past the auto-compact threshold. Must be called with i.mu
 // held; it reads lastCtxInput and the current model's context window.
 
-// WebSearchPolicyGeneration returns the generation a resolver must present at
-// its final interactive commit. Policy transitions advance it before changing
-// the gate or generic-child ceiling.
-
-// ApplyAgentPromptConfig commits a resolved prompt and tool registry only if
-// ag is still the live interactive agent. Callers without a long-running
-// resolve use the current policy generation.
-
-// ApplyAgentPromptConfigAtWebSearchGeneration additionally rejects a registry
-// resolved before a web-search policy transition. This final check is made in
-// the same critical section as live-agent replacement and the core prompt swap.
-
-// prepareReplacementAgentLocked applies session-wide capability policy before
-// ag becomes visible to prompt submission. The caller holds agentMu and i.mu.
-
 // DeferUntilIdle runs work immediately when the interactive agent is idle,
 // or after the current turn/compaction/shell operation releases the busy
 // state. Callbacks run outside i.mu.
 
-// Agent returns the current agent, if any. Used by cli.go to flush the
-// final transcript to the session file.
-
 // silence unused import in some build configs
 var _ = fmt.Sprintf
-
-// runReloadExt triggers a live reload of every extension (discovered
-// + explicit). Runs on a goroutine so the TUI stays responsive; the
-// Manager.Reload takes a couple of hundred ms to shut down subprocs
-// and respawn them. Shows a temporary status line throughout.
 
 // Confirm implements core.Confirmer. The agent goroutine calls
 // this synchronously before every tool invocation when --no-yolo is
@@ -1988,39 +1774,6 @@ var _ = fmt.Sprintf
 
 // telegramDisconnect stops the bridge. No-op when already stopped.
 
-// refreshToolsAfterTelegram restores normal tools only through a successful
-// resolver refresh. Failure removes Telegram-only tools but leaves web_search
-// revoked in the live registry, stale snapshots, and generic-child policy.
-
-// telegramSenderAdapter wraps the bridge so the tools package can
-// drive it without importing telegram directly. The Active() check
-// is forwarded to the bridge so the tool can fail clearly with a
-// model-readable error when the user disconnected mid-turn.
-type telegramSenderAdapter struct {
-	bridge *telegram.Bridge
-}
-
-// autoSubagentsAddenda returns the prompt blocks owned by subagent prompting,
-// in the same order Resolve appends them to a new agent. The profile manifest
-// is independent of strict orchestration and remains available in on-demand
-// mode whenever the primary agent can spawn a worker.
-
-// removeLastAutoSubagentsAddendum removes one occurrence of a block known to
-// have been appended by auto-subagents. Resolve appends owned blocks at the
-// end, so removing the last occurrence preserves an identical base block.
-
-// applyAutoSubagentsSystemPrompt swaps the prompt blocks owned by subagent
-// prompting on the running agent. Toggling strict orchestration changes the
-// delegation guidance while retaining the profile manifest when usable.
-
-// applyTelegramTools registers (active=true) or removes (active=false)
-// the telegram_send_image and telegram_send_file tools on the running
-// agent so the model only sees them while the bridge is connected.
-// Snapshots and mutates the live tool registry so any extension or
-// /reload-ext additions made while Telegram is connected survive a
-// later /telegram disconnect. The two Telegram entries are always replaced;
-// web_search is additionally stripped only while the external bridge is active.
-
 // telegramStatus writes a one-liner describing the bridge state.
 // Reports on both the in-tui bridge and the background daemon so
 // the user isn't confused when the daemon owns the poll loop.
@@ -2044,9 +1797,8 @@ type telegramHost struct{ iv *Interactive }
 // expands a leading `~` and creates any missing parent directories.
 
 // doSessionImport copies the .zutsession file at src into the
-// running cwd's sessions directory and loads it as the active
-// session, same as picking it in the Finder. When src is empty we ask
-// the user to pass a path (no usable default here).
+// running cwd's sessions directory; the user opens it with /find.
+// When src is empty we ask the user to pass a path (no usable default here).
 
 // defaultExportDir returns ~/Downloads when it exists, or ~ as a
 // fallback, or /tmp on exotic machines with no home dir.
@@ -2064,10 +1816,6 @@ type telegramHost struct{ iv *Interactive }
 // so status messages read cleanly. Falls back to the raw path when
 // the home dir is unknown.
 
-// doSessionFork opens the /jump turn picker in "fork mode". The
-// next selection branches the current session at that user turn
-// instead of scrolling the viewport to it.
-
 // doSessionTree opens the current session family after the shared
 // fail-closed gate succeeds. It intentionally does not fall back to the
 // in-memory transcript: a tree that cannot be persisted and reloaded cannot
@@ -2079,13 +1827,12 @@ type telegramHost struct{ iv *Interactive }
 
 // applySessionTreeTarget checks out a structured dialog target. The target's
 // source and effective indices come from the same preflight snapshot the
-// dialog rendered, while the live read below preserves compatibility with
-// the existing LoadSession(path) error callback.
+// dialog rendered; the daemon creates the hidden branch.
 
-// applyForkSelection branches the current session at msgIdx+1 (so
-// the selected user message and everything before it is included
-// in the new branch), then switches the running agent to the new
-// file. Called from the jump-dialog handler when pendingFork=true.
+// applyForkSelection asks the daemon to fork the current session at
+// msgIdx+1 (so the selected user message and everything before it is
+// included) and attaches to the fork. Called from the jump-dialog handler
+// when pendingFork=true.
 
 // formatInt is a tiny strconv.Itoa shim; keeps the handler above
 // from needing a strconv import just for one call.
