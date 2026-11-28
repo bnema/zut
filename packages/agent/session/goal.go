@@ -84,6 +84,7 @@ func clonePlan(p map[string]core.PlanUpdate) map[string]core.PlanUpdate {
 	out := make(map[string]core.PlanUpdate, len(p))
 	for k, v := range p {
 		v.Plan = append([]core.PlanStep(nil), v.Plan...)
+		v.Changed = append([]int(nil), v.Changed...)
 		if v.Explanation != nil {
 			text := *v.Explanation
 			v.Explanation = &text

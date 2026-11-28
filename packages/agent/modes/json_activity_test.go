@@ -88,7 +88,11 @@ func TestEventToJSONPlanUpdate(t *testing.T) {
 	event := EventToJSON(core.EvPlanUpdate{CallID: "call-7", Update: core.PlanUpdate{
 		Explanation: &explanation,
 		Plan:        []core.PlanStep{{Step: "Implement", Status: core.PlanInProgress}},
+		Changed:     []int{0},
 	}})
+	if changed, ok := event["changed"].([]int); !ok || len(changed) != 1 || changed[0] != 0 {
+		t.Fatalf("changed = %#v, want [0]", event["changed"])
+	}
 	if event["type"] != "plan_update" || event["explanation"] != "Discovery complete" || event["id"] != "call-7" {
 		t.Fatalf("plan event = %#v", event)
 	}
@@ -102,6 +106,9 @@ func TestEventToJSONPlanUpdate(t *testing.T) {
 	}
 	if _, ok := withoutExplanation["id"]; ok {
 		t.Fatalf("missing call id = %#v, want omitted", withoutExplanation["id"])
+	}
+	if _, ok := withoutExplanation["changed"]; ok {
+		t.Fatalf("full-list update changed = %#v, want omitted", withoutExplanation["changed"])
 	}
 }
 

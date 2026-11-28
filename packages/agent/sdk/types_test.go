@@ -44,12 +44,16 @@ func TestToEventPreservesPlanUpdate(t *testing.T) {
 			{Step: "Implement", Status: core.PlanInProgress},
 			{Step: "Verify", Status: core.PlanPending},
 		},
+		Changed: []int{1},
 	}})
 	if event.Type != "plan_update" || event.ID != "call-7" || event.Explanation == nil || *event.Explanation != explanation {
 		t.Fatalf("plan event = %#v", event)
 	}
 	if event.Plan == nil || len(*event.Plan) != 2 || (*event.Plan)[0].Status != "in_progress" {
 		t.Fatalf("plan payload = %#v", event.Plan)
+	}
+	if len(event.Changed) != 1 || event.Changed[0] != 1 {
+		t.Fatalf("changed = %#v, want [1]", event.Changed)
 	}
 
 	empty := toEvent(core.EvPlanUpdate{Update: core.PlanUpdate{Plan: []core.PlanStep{}}})
@@ -62,6 +66,9 @@ func TestToEventPreservesPlanUpdate(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), `"id"`) {
 		t.Fatalf("call id should be omitted when empty: %s", encoded)
+	}
+	if strings.Contains(string(encoded), `"changed"`) {
+		t.Fatalf("changed should be omitted for a full-list update: %s", encoded)
 	}
 }
 

@@ -250,3 +250,138 @@ func TestViewCachedPlanRowInvalidatesOnRevision(t *testing.T) {
 		t.Fatalf("second render omitted the new checklist: %q", second)
 	}
 }
+
+// TestViewRendersOnlyChangedPlanSteps guards the compact display: an update
+// snapshot lists only the steps it touched, numbered by their place in the
+// checklist, with a completed/total counter, instead of the full list.
+func TestViewRendersOnlyChangedPlanSteps(t *testing.T) {
+	callID := "plan-1"
+	view := &View{
+		Theme:    Dark,
+		Messages: planTestMessages(callID, "plan", `{"action":"update"}`),
+		PlanUpdates: map[string]core.PlanUpdate{
+			callID: {
+				Plan: []core.PlanStep{
+					{Step: "Map the implementation", Status: core.PlanCompleted},
+					{Step: "Add the built-in tool", Status: core.PlanCompleted},
+					{Step: "Verify the behavior", Status: core.PlanInProgress},
+					{Step: "Open the MR", Status: core.PlanPending},
+				},
+				Changed: []int{1, 2},
+			},
+		},
+	}
+
+	plain := stripANSI(strings.Join(view.Build(60), "\n"))
+	for _, want := range []string{"Updated Plan · 2/4 done", "✓ 2. Add the built-in tool", "□ 3. Verify the behavior"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("compact plan omitted %q:\n%s", want, plain)
+		}
+	}
+	for _, unwanted := range []string{"Map the implementation", "Open the MR"} {
+		if strings.Contains(plain, unwanted) {
+			t.Fatalf("compact plan repeated untouched step %q:\n%s", unwanted, plain)
+		}
+	}
+}
+
+// TestViewRendersFullPlanForOutOfRangeChanged keeps a corrupt snapshot visible:
+// indices that do not fit the plan fall back to the full checklist.
+func TestViewRendersFullPlanForOutOfRangeChanged(t *testing.T) {
+	callID := "plan-1"
+	view := &View{
+		Theme:    Dark,
+		Messages: planTestMessages(callID, "plan", `{"action":"update"}`),
+		PlanUpdates: map[string]core.PlanUpdate{
+			callID: {Plan: []core.PlanStep{
+				{Step: "one", Status: core.PlanPending},
+				{Step: "two", Status: core.PlanPending},
+				{Step: "three", Status: core.PlanPending},
+			}},
+		},
+	}
+	for _, changed := range [][]int{{5}, {-1}} {
+		update := view.PlanUpdates[callID]
+		update.Changed = changed
+		view.PlanUpdates[callID] = update
+		view.PlanRevision++
+		plain := stripANSI(strings.Join(view.Build(60), "\n"))
+		if !strings.Contains(plain, "□ one") || !strings.Contains(plain, "□ three") || strings.Contains(plain, "done") {
+			t.Fatalf("changed %v did not fall back to the full list:\n%s", changed, plain)
+		}
+	}
+}
+
+// TestViewCompactPlanFitsNarrowWidths sweeps narrow terminals: no compact plan
+// row may exceed the width, numbered continuations align under the step text,
+// and an explanation still renders above the touched steps.
+func TestViewCompactPlanFitsNarrowWidths(t *testing.T) {
+	explanation := "Moving on"
+	update := core.PlanUpdate{
+		Explanation: &explanation,
+		Plan: []core.PlanStep{
+			{Step: "one", Status: core.PlanCompleted},
+			{Step: "two", Status: core.PlanPending},
+			{Step: "a much longer step text that has to wrap onto several rows", Status: core.PlanInProgress},
+		},
+		Changed: []int{2},
+	}
+	view := &View{Theme: Dark}
+	for width := 16; width <= 40; width++ {
+		for _, line := range view.renderPlanUpdate(update, width) {
+			if got := visibleWidth(line); got > width {
+				t.Fatalf("width %d: row %q is %d cells", width, stripANSI(line), got)
+			}
+		}
+	}
+
+	plain := stripANSI(strings.Join(view.renderPlanUpdate(update, 30), "\n"))
+	if !strings.Contains(plain, "Moving on") || !strings.Contains(plain, "□ 3. a much") {
+		t.Fatalf("compact plan with explanation:\n%s", plain)
+	}
+	// Rows: header, explanation, first step row, then continuations. Each
+	// continuation sits under the step text: the 4-cell body prefix plus the
+	// 5-cell "□ 3. " marker.
+	lines := strings.Split(plain, "\n")
+	if len(lines) < 4 {
+		t.Fatalf("long step did not wrap at width 30:\n%s", plain)
+	}
+	for _, line := range lines[3:] {
+		if !strings.HasPrefix(line, strings.Repeat(" ", 9)) || line[9] == ' ' {
+			t.Fatalf("continuation %q is not aligned under the step text:\n%s", line, plain)
+		}
+	}
+}
+
+// TestViewCompactPlanNumbersUniformly keeps a listing that crosses a digit
+// boundary consistent: at every narrow width its rows are all numbered or all
+// unnumbered.
+func TestViewCompactPlanNumbersUniformly(t *testing.T) {
+	plan := make([]core.PlanStep, 12)
+	for idx := range plan {
+		plan[idx] = core.PlanStep{Step: fmt.Sprintf("s%d", idx+1), Status: core.PlanPending}
+	}
+	update := core.PlanUpdate{Plan: plan, Changed: []int{8, 9}}
+	view := &View{Theme: Dark}
+	for width := 14; width <= 22; width++ {
+		lines := view.renderPlanUpdate(update, width)
+		nine := strings.Contains(stripANSI(lines[1]), "9. ")
+		ten := strings.Contains(stripANSI(lines[2]), "10. ")
+		if nine != ten {
+			t.Fatalf("width %d mixes numbered and unnumbered rows: %q / %q", width, stripANSI(lines[1]), stripANSI(lines[2]))
+		}
+	}
+}
+
+// TestViewPlanTouchingEveryStepRendersFull keeps the first add, which touches
+// every step, looking like a normal full checklist.
+func TestViewPlanTouchingEveryStepRendersFull(t *testing.T) {
+	view := &View{Theme: Dark}
+	plain := stripANSI(strings.Join(view.renderPlanUpdate(core.PlanUpdate{
+		Plan:    []core.PlanStep{{Step: "one", Status: core.PlanPending}, {Step: "two", Status: core.PlanPending}},
+		Changed: []int{0, 1},
+	}, 60), "\n"))
+	if strings.Contains(plain, "done") || strings.Contains(plain, "1. ") || !strings.Contains(plain, "□ two") {
+		t.Fatalf("plan touching every step did not render as the full list:\n%s", plain)
+	}
+}

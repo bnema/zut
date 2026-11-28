@@ -14,10 +14,17 @@ import (
 type PlanOperation struct {
 	Action      string
 	Explanation *string
-	Steps       []PlanStep     // set, add
-	Index       int            // update, remove (1-based)
-	Text        *string        // update
-	Status      PlanStepStatus // update
+	Steps       []PlanStep       // set, add
+	Index       int              // remove (1-based)
+	Updates     []PlanStepUpdate // update
+}
+
+// PlanStepUpdate edits one existing step. Index is 1-based; Text and Status are
+// optional, but at least one must be set.
+type PlanStepUpdate struct {
+	Index  int
+	Text   *string
+	Status PlanStepStatus
 }
 
 // SessionPlan is the agent-owned checklist persisted in session metadata.
@@ -88,6 +95,7 @@ func (a *Agent) previewPlanOperationLocked(op PlanOperation) (PlanUpdate, error)
 	}
 
 	plan := clonePlanSteps(a.plan)
+	var changed []int
 	switch op.Action {
 	case "set":
 		// A replace must say what it replaces: an omitted or empty step list used
@@ -102,22 +110,14 @@ func (a *Agent) previewPlanOperationLocked(op PlanOperation) (PlanUpdate, error)
 		if len(op.Steps) == 0 {
 			return PlanUpdate{}, fmt.Errorf("plan: steps are required for add")
 		}
+		changed = appendedPlanIndices(len(plan), len(op.Steps))
 		plan = append(plan, defaultPlanStepStatuses(clonePlanSteps(op.Steps))...)
 	case "update":
-		if op.Index < 1 || op.Index > len(plan) {
-			return PlanUpdate{}, fmt.Errorf("plan: index %d out of range (plan has %d steps)", op.Index, len(plan))
+		var err error
+		plan, changed, err = applyPlanStepUpdates(plan, op.Updates)
+		if err != nil {
+			return PlanUpdate{}, err
 		}
-		if op.Status == "" && op.Text == nil {
-			return PlanUpdate{}, fmt.Errorf("plan: update requires status or step")
-		}
-		step := plan[op.Index-1]
-		if op.Text != nil {
-			step.Step = *op.Text
-		}
-		if op.Status != "" {
-			step.Status = op.Status
-		}
-		plan[op.Index-1] = step
 	case "remove":
 		if op.Index < 1 || op.Index > len(plan) {
 			return PlanUpdate{}, fmt.Errorf("plan: index %d out of range (plan has %d steps)", op.Index, len(plan))
@@ -137,7 +137,52 @@ func (a *Agent) previewPlanOperationLocked(op PlanOperation) (PlanUpdate, error)
 	if err := validatePlanSteps(plan); err != nil {
 		return PlanUpdate{}, err
 	}
-	return PlanUpdate{Explanation: op.Explanation, Plan: plan}, nil
+	return PlanUpdate{Explanation: op.Explanation, Plan: plan, Changed: changed}, nil
+}
+
+// applyPlanStepUpdates applies every entry of an update call to a copy of plan,
+// all or nothing. Every index refers to the plan before the call; update never
+// adds or removes steps, so indices cannot shift between entries. It returns
+// the 0-based indices it changed, in entry order. Live execution and transcript
+// replay share it so a bulk update materializes identically in both.
+func applyPlanStepUpdates(plan []PlanStep, updates []PlanStepUpdate) ([]PlanStep, []int, error) {
+	if len(updates) == 0 {
+		return nil, nil, fmt.Errorf("plan: updates are required for update")
+	}
+	next := clonePlanSteps(plan)
+	changed := make([]int, 0, len(updates))
+	seen := make(map[int]bool, len(updates))
+	for _, update := range updates {
+		if update.Index < 1 || update.Index > len(next) {
+			return nil, nil, fmt.Errorf("plan: index %d out of range (plan has %d steps)", update.Index, len(next))
+		}
+		if seen[update.Index] {
+			return nil, nil, fmt.Errorf("plan: index %d appears more than once in updates", update.Index)
+		}
+		seen[update.Index] = true
+		if update.Status == "" && update.Text == nil {
+			return nil, nil, fmt.Errorf("plan: update for index %d requires status or step", update.Index)
+		}
+		step := &next[update.Index-1]
+		if update.Text != nil {
+			step.Step = *update.Text
+		}
+		if update.Status != "" {
+			step.Status = update.Status
+		}
+		changed = append(changed, update.Index-1)
+	}
+	return next, changed, nil
+}
+
+// appendedPlanIndices returns the 0-based indices of count steps appended to a
+// plan of length start.
+func appendedPlanIndices(start, count int) []int {
+	indices := make([]int, count)
+	for idx := range indices {
+		indices[idx] = start + idx
+	}
+	return indices
 }
 
 // validatePlanSteps rejects steps that cannot be rendered or persisted: empty

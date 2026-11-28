@@ -52,8 +52,8 @@ func TestPreviewPlanOperationDoesNotMutate(t *testing.T) {
 	operations := []PlanOperation{
 		{Action: "set", Steps: []PlanStep{planStep("only", PlanPending)}},
 		{Action: "add", Steps: []PlanStep{planStep("third", PlanPending)}},
-		{Action: "update", Index: 2, Status: PlanCompleted},
-		{Action: "update", Index: 1, Text: &text},
+		{Action: "update", Updates: []PlanStepUpdate{{Index: 2, Status: PlanCompleted}}},
+		{Action: "update", Updates: []PlanStepUpdate{{Index: 1, Text: &text}, {Index: 2, Status: PlanCompleted}}},
 		{Action: "remove", Index: 1},
 		{Action: "clear"},
 		{Action: "show"},
@@ -76,7 +76,7 @@ func TestPreviewPlanOperationAllowsParallelInProgress(t *testing.T) {
 		planStep("third", PlanPending),
 	})
 
-	update, err := agent.previewPlanOperation(PlanOperation{Action: "update", Index: 3, Status: PlanInProgress})
+	update, err := agent.previewPlanOperation(PlanOperation{Action: "update", Updates: []PlanStepUpdate{{Index: 3, Status: PlanInProgress}}})
 	if err != nil {
 		t.Fatalf("update: %v", err)
 	}
@@ -114,23 +114,38 @@ func TestPreviewPlanOperationErrors(t *testing.T) {
 		},
 		{
 			name: "update index out of range",
-			op:   PlanOperation{Action: "update", Index: 4, Status: PlanCompleted},
+			op:   PlanOperation{Action: "update", Updates: []PlanStepUpdate{{Index: 4, Status: PlanCompleted}}},
 			want: "plan: index 4 out of range (plan has 3 steps)",
 		},
 		{
 			name: "update index zero",
-			op:   PlanOperation{Action: "update", Index: 0, Status: PlanCompleted},
+			op:   PlanOperation{Action: "update", Updates: []PlanStepUpdate{{Index: 0, Status: PlanCompleted}}},
 			want: "plan: index 0 out of range (plan has 3 steps)",
 		},
 		{
+			name: "update without entries",
+			op:   PlanOperation{Action: "update"},
+			want: "plan: updates are required for update",
+		},
+		{
 			name: "update without status or text",
-			op:   PlanOperation{Action: "update", Index: 2},
-			want: "plan: update requires status or step",
+			op:   PlanOperation{Action: "update", Updates: []PlanStepUpdate{{Index: 2}}},
+			want: "plan: update for index 2 requires status or step",
 		},
 		{
 			name: "update with blank text",
-			op:   PlanOperation{Action: "update", Index: 2, Text: &blank},
+			op:   PlanOperation{Action: "update", Updates: []PlanStepUpdate{{Index: 2, Text: &blank}}},
 			want: "plan: step text is required",
+		},
+		{
+			name: "update with duplicate index",
+			op:   PlanOperation{Action: "update", Updates: []PlanStepUpdate{{Index: 1, Status: PlanCompleted}, {Index: 1, Status: PlanPending}}},
+			want: "plan: index 1 appears more than once in updates",
+		},
+		{
+			name: "update with one bad entry changes nothing",
+			op:   PlanOperation{Action: "update", Updates: []PlanStepUpdate{{Index: 1, Status: PlanCompleted}, {Index: 7, Status: PlanCompleted}}},
+			want: "plan: index 7 out of range (plan has 3 steps)",
 		},
 		{
 			name: "remove index out of range",
@@ -164,7 +179,7 @@ func TestPreviewPlanOperationErrors(t *testing.T) {
 		},
 		{
 			name: "update unknown status",
-			op:   PlanOperation{Action: "update", Index: 2, Status: PlanStepStatus("done")},
+			op:   PlanOperation{Action: "update", Updates: []PlanStepUpdate{{Index: 2, Status: PlanStepStatus("done")}}},
 			want: `plan: unknown status "done"`,
 		},
 	}
@@ -255,14 +270,23 @@ func TestPreviewThenCommitAppliesActions(t *testing.T) {
 		{
 			name:  "update status",
 			start: []PlanStep{planStep("first", PlanPending), planStep("second", PlanPending)},
-			op:    PlanOperation{Action: "update", Index: 2, Status: PlanCompleted},
+			op:    PlanOperation{Action: "update", Updates: []PlanStepUpdate{{Index: 2, Status: PlanCompleted}}},
 			want:  []PlanStep{planStep("first", PlanPending), planStep("second", PlanCompleted)},
 		},
 		{
 			name:  "update text",
 			start: []PlanStep{planStep("first", PlanPending)},
-			op:    PlanOperation{Action: "update", Index: 1, Text: &text},
+			op:    PlanOperation{Action: "update", Updates: []PlanStepUpdate{{Index: 1, Text: &text}}},
 			want:  []PlanStep{planStep("renamed", PlanPending)},
+		},
+		{
+			name:  "update several steps at once",
+			start: []PlanStep{planStep("first", PlanInProgress), planStep("second", PlanPending), planStep("third", PlanPending)},
+			op: PlanOperation{Action: "update", Updates: []PlanStepUpdate{
+				{Index: 1, Status: PlanCompleted},
+				{Index: 2, Status: PlanInProgress, Text: &text},
+			}},
+			want: []PlanStep{planStep("first", PlanCompleted), planStep("renamed", PlanInProgress), planStep("third", PlanPending)},
 		},
 		{
 			name:  "remove",
@@ -347,9 +371,8 @@ func TestAgentPlanStateIsConcurrencySafe(t *testing.T) {
 				agent.SetPlan([]PlanStep{planStep("first", PlanPending)})
 				_ = agent.CurrentPlan()
 				if update, err := agent.previewPlanOperation(PlanOperation{
-					Action: "update",
-					Index:  1,
-					Status: PlanCompleted,
+					Action:  "update",
+					Updates: []PlanStepUpdate{{Index: 1, Status: PlanCompleted}},
 				}); err == nil {
 					agent.commitPlanUpdate(update)
 				}
@@ -958,5 +981,85 @@ func TestPlanUpdateSnapshotsRebuildsPerCallChecklists(t *testing.T) {
 	delta.Plan[0].Step = "mutated"
 	if legacy.Plan[0].Step != "one" {
 		t.Fatalf("snapshots share a backing slice: legacy = %#v", legacy.Plan)
+	}
+}
+
+// TestPlanUpdateSnapshotsReplaysBulkAndSingleUpdates guards resume, fork, and
+// import parity: a bulk update must replay exactly as it ran live, an update
+// with one bad entry must replay as a no-op, and sessions written before bulk
+// updates keep replaying their single index/status/step form.
+func TestPlanUpdateSnapshotsReplaysBulkAndSingleUpdates(t *testing.T) {
+	call := func(id, args string, isError bool) []provider.Message {
+		return []provider.Message{
+			{Role: provider.RoleAssistant, Content: []provider.Content{provider.ToolCallBlock{ID: id, Name: planToolName, Arguments: []byte(args)}}},
+			{Role: provider.RoleTool, Content: []provider.Content{provider.ToolResultBlock{CallID: id, IsError: isError, Content: []provider.Content{provider.TextBlock{Text: "Plan updated"}}}}},
+		}
+	}
+	var messages []provider.Message
+	messages = append(messages, call("set", `{"action":"set","steps":[{"step":"one","status":"in_progress"},{"step":"two"},{"step":"three"}]}`, false)...)
+	messages = append(messages, call("bulk", `{"action":"update","updates":[{"index":1,"status":"completed"},{"index":2,"status":"in_progress","step":"two!"}]}`, false)...)
+	messages = append(messages, call("bad", `{"action":"update","updates":[{"index":3,"status":"completed"},{"index":9,"status":"completed"}]}`, false)...)
+	messages = append(messages, call("dup", `{"action":"update","updates":[{"index":3,"status":"completed"},{"index":3,"status":"pending"}]}`, false)...)
+	messages = append(messages, call("old", `{"action":"update","index":3,"status":"in_progress"}`, false)...)
+
+	steps, snapshots := replayPlanOps(messages)
+
+	bulk := snapshots["bulk"]
+	wantBulk := []PlanStep{planStep("one", PlanCompleted), planStep("two!", PlanInProgress), planStep("three", PlanPending)}
+	if !slices.Equal(bulk.Plan, wantBulk) || !slices.Equal(bulk.Changed, []int{0, 1}) {
+		t.Fatalf("bulk snapshot = %#v, want plan %#v changed [0 1]", bulk, wantBulk)
+	}
+	for _, id := range []string{"bad", "dup"} {
+		if snap, ok := snapshots[id]; ok {
+			t.Fatalf("invalid update %q produced a snapshot: %#v", id, snap)
+		}
+	}
+	if snap := snapshots["set"]; snap.Changed != nil {
+		t.Fatalf("set snapshot changed = %#v, want nil so it renders in full", snap.Changed)
+	}
+	want := []PlanStep{planStep("one", PlanCompleted), planStep("two!", PlanInProgress), planStep("three", PlanInProgress)}
+	if !slices.Equal(steps, want) {
+		t.Fatalf("replayed plan = %#v, want %#v", steps, want)
+	}
+	if !slices.Equal(snapshots["old"].Changed, []int{2}) {
+		t.Fatalf("legacy update changed = %#v, want [2]", snapshots["old"].Changed)
+	}
+}
+
+// TestPlanChangedMatchesBetweenLiveAndReplay runs one operation sequence through
+// the live preview/commit path and through transcript replay. Both must yield
+// the same plan and the same changed indices after every step, because the TUI
+// renders live snapshots and replayed ones the same way.
+func TestPlanChangedMatchesBetweenLiveAndReplay(t *testing.T) {
+	renamed := "renamed"
+	ops := []struct {
+		op          PlanOperation
+		wantChanged []int
+	}{
+		{PlanOperation{Action: "set", Steps: []PlanStep{planStep("a", PlanInProgress), planStep("b", PlanPending)}}, nil},
+		{PlanOperation{Action: "add", Steps: []PlanStep{planStep("c", PlanPending), planStep("d", PlanPending)}}, []int{2, 3}},
+		{PlanOperation{Action: "update", Updates: []PlanStepUpdate{{Index: 3, Status: PlanInProgress}, {Index: 1, Status: PlanCompleted, Text: &renamed}}}, []int{2, 0}},
+		{PlanOperation{Action: "remove", Index: 2}, nil},
+		{PlanOperation{Action: "clear"}, nil},
+	}
+	agent := &Agent{}
+	var replayed []PlanStep
+	for _, tt := range ops {
+		live, err := agent.previewPlanOperation(tt.op)
+		if err != nil {
+			t.Fatalf("%s: preview: %v", tt.op.Action, err)
+		}
+		agent.commitPlanUpdate(live)
+		next, touched, ok := applyPlanOperation(replayed, tt.op)
+		if !ok {
+			t.Fatalf("%s: replay rejected an operation live accepted", tt.op.Action)
+		}
+		replayed = next
+		if !slices.Equal(live.Changed, tt.wantChanged) || !slices.Equal(touched, tt.wantChanged) {
+			t.Fatalf("%s: changed live=%v replay=%v, want %v", tt.op.Action, live.Changed, touched, tt.wantChanged)
+		}
+		if !slices.Equal(live.Plan, replayed) {
+			t.Fatalf("%s: plan live=%#v replay=%#v", tt.op.Action, live.Plan, replayed)
+		}
 	}
 }

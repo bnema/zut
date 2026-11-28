@@ -207,6 +207,10 @@ type PlanStep struct {
 type PlanUpdate struct {
 	Explanation *string    `json:"explanation"`
 	Plan        []PlanStep `json:"plan"`
+	// Changed lists the 0-based indices in Plan that an add or update call
+	// touched, so a host can render only those steps. It is nil for set,
+	// remove, and clear, whose result should be shown in full.
+	Changed []int `json:"changed,omitempty"`
 }
 
 // EvPlanUpdate reports a successful plan call before its tool result.
