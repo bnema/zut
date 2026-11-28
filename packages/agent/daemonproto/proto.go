@@ -9,7 +9,7 @@ import (
 )
 
 // ProtocolVersion is the required wire protocol version.
-const ProtocolVersion = 3
+const ProtocolVersion = 4
 
 // UnsupportedPortMethod prefixes the error a daemon returns for a port method
 // it does not implement; clients use it to detect older daemons.

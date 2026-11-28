@@ -17,8 +17,8 @@ version mismatch prints `daemon is running zut <v>; run "zut daemon restart"`
 and continues. `client_kind` is `tui`, `headless`, `cli`, or `bot`.
 
 ```json
-{"id":"1","type":"hello","protocol_version":3,"client_version":"0.0.0-dev","client_kind":"tui","pid":123}
-{"id":"1","type":"result","ok":true,"data":{"protocol_version":3,"daemon_version":"0.0.0-dev"}}
+{"id":"1","type":"hello","protocol_version":4,"client_version":"0.0.0-dev","client_kind":"tui","pid":123}
+{"id":"1","type":"result","ok":true,"data":{"protocol_version":4,"daemon_version":"0.0.0-dev"}}
 ```
 
 ## Requests
@@ -240,10 +240,8 @@ writes is held until it completes (an unfinishable one ends as U+FFFD), and the
 the session publishes is coalesced, so one event can carry several lines; all
 of it is published before the shell context message and the `run_shell` reply.
 
-`append_shell_context` was removed: the daemon now runs `!command` itself.
-Older TUIs that ran `!command` locally and sent the output with it get an
-`unsupported port method` error and must be upgraded; the daemon never
-accepts client-executed shell output into the transcript.
+The daemon runs `!command` itself and never accepts client-executed shell
+output into the transcript; there is no `append_shell_context` request.
 
 The client marks `run_shell` requests with `"cancellable":true`. On context
 cancellation it sends a `{"type":"cancel_request","request_id":"…"}`
