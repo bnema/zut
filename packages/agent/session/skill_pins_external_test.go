@@ -115,7 +115,10 @@ func (h *pinHarness) waitIdle(t *testing.T) {
 	require.NoError(t, err)
 	for {
 		select {
-		case ev := <-events:
+		case ev, ok := <-events:
+			if !ok {
+				t.Fatal("subscription closed before the session became idle")
+			}
 			if ev.Kind == session.EvInfo && ev.Data.(session.InfoEvent).Info.Run == session.RunStateIdle {
 				return
 			}
@@ -307,7 +310,10 @@ func requireInfoPins(t *testing.T, ctx context.Context, events <-chan session.Ev
 	t.Helper()
 	for {
 		select {
-		case ev := <-events:
+		case ev, ok := <-events:
+			if !ok {
+				t.Fatal("subscription closed before an EvInfo with the expected pins")
+			}
 			if ev.Kind == session.EvInfo && assert.ObjectsAreEqual(want, ev.Data.(session.InfoEvent).Info.SkillPins) {
 				return
 			}

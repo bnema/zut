@@ -503,11 +503,15 @@ func TestFinderPortResumeKeepsLiveJail(t *testing.T) {
 		path := newTreeTestSession(t, root, cwd, finderExecMessages())
 		specs := expectPortCreate(t, client, path)
 		i.portResumeSession(path, cwd)
-		spec := <-specs
-		require.Equal(t, jailed, spec.Jail)
 		res := awaitResumeResult(t, i)
 		require.Error(t, res.err)
 		i.applySessionResult(context.Background(), res)
+		select {
+		case spec := <-specs:
+			require.Equal(t, jailed, spec.Jail)
+		default:
+			t.Fatal("resume did not create a session")
+		}
 	}
 }
 

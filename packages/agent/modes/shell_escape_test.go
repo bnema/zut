@@ -94,20 +94,18 @@ func TestShellEscapeEscCancelsRunShell(t *testing.T) {
 		close(cancelled)
 		return session.ShellResult{Cancelled: true}, nil
 	}).Once()
-	i.startShellEscape(context.Background(), "sleep 100")
+	// The test context releases the mock if Esc stops cancelling it.
+	i.startShellEscape(t.Context(), "sleep 100")
 	waitSignal(t, entered, "RunShell")
-	finished := make(chan struct{})
 	i.mu.Lock()
 	i.applyInfoLocked(session.Info{ID: "shell", Run: session.RunStateRunning})
-	// Idle work runs after the shell goroutine clears shellRunning.
-	i.pendingIdleWork = append(i.pendingIdleWork, func() { close(finished) })
 	i.mu.Unlock()
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyEsc})
 	waitSignal(t, cancelled, "RunShell context cancellation")
-	waitSignal(t, finished, "shell completion")
+	// The shell goroutine clears shellRunning with the status it reports.
+	waitStatusErr(t, i, "shell command cancelled")
 	i.mu.Lock()
 	require.False(t, i.shellRunning)
-	require.Equal(t, "shell command cancelled", i.statusErr)
 	i.mu.Unlock()
 	port.AssertNotCalled(t, "SlideBackQueued", mock.Anything)
 }
