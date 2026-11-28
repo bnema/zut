@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -18,18 +19,21 @@ import (
 // pause_turn response holding a dangling server_tool_use makes core re-send
 // with that assistant message replayed verbatim and the advisor tool kept.
 func TestServerAdvisorPauseTurnResumes(t *testing.T) {
-	t.Run("stable context", func(t *testing.T) { testServerAdvisorPauseTurnResumes(t, false) })
+	t.Run("stable context", func(t *testing.T) { testServerAdvisorPauseTurnResumes(t, false, false) })
 	// Host context that changes between the pause and the resume must not be
 	// injected between the paused call and its continuation.
-	t.Run("changing context", func(t *testing.T) { testServerAdvisorPauseTurnResumes(t, true) })
+	t.Run("changing context", func(t *testing.T) { testServerAdvisorPauseTurnResumes(t, true, false) })
+	// A follow-up steered in during the pause waits for the continuation.
+	t.Run("queued steer", func(t *testing.T) { testServerAdvisorPauseTurnResumes(t, false, true) })
 }
 
-func testServerAdvisorPauseTurnResumes(t *testing.T, changingContext bool) {
+func testServerAdvisorPauseTurnResumes(t *testing.T, changingContext, steer bool) {
 	const useRaw = `{"type":"server_tool_use","id":"srvtoolu_test1","name":"advisor","input":{}}`
 	var (
 		mu     sync.Mutex
 		bodies []map[string]any
 	)
+	queue, queued := make(chan struct{}), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		var body map[string]any
@@ -41,6 +45,10 @@ func testServerAdvisorPauseTurnResumes(t *testing.T, changingContext bool) {
 		n := len(bodies)
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
+		if n == 1 && steer {
+			queue <- struct{}{}
+			<-queued
+		}
 		if n == 1 {
 			fmt.Fprint(w, "event: content_block_start\ndata: {\"index\":0,\"content_block\":"+useRaw+"}\n\n"+
 				"event: content_block_delta\ndata: {\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\"}}\n\n"+
@@ -60,6 +68,13 @@ func testServerAdvisorPauseTurnResumes(t *testing.T, changingContext bool) {
 	a := NewAgent(provider.NewAnthropic("synthetic-key", srv.URL), "claude-sonnet-5-5", "system", Registry{})
 	a.MaxRetries = 0
 	a.SetServerAdvisor(&provider.NativeAdvisor{Model: "claude-opus-5-5"})
+	if steer {
+		go func() {
+			<-queue
+			a.QueueMessage("steer", nil)
+			queued <- struct{}{}
+		}()
+	}
 	if changingContext {
 		calls := 0
 		a.HostContext = func(context.Context) string {
@@ -70,8 +85,13 @@ func testServerAdvisorPauseTurnResumes(t *testing.T, changingContext bool) {
 	if err := a.Prompt(context.Background(), "hello", nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	if len(bodies) != 2 {
-		t.Fatalf("requests = %d, want 2", len(bodies))
+	wantRequests := 2
+	if steer {
+		// The steer is delivered after the continuation, as its own turn step.
+		wantRequests = 3
+	}
+	if len(bodies) != wantRequests {
+		t.Fatalf("requests = %d, want %d", len(bodies), wantRequests)
 	}
 	second := bodies[1]
 	tools, _ := second["tools"].([]any)
@@ -91,6 +111,14 @@ func testServerAdvisorPauseTurnResumes(t *testing.T, changingContext bool) {
 	_ = json.Unmarshal([]byte(useRaw), &want)
 	if !reflect.DeepEqual(content[0], want) {
 		t.Fatalf("server_tool_use not replayed verbatim (cache_control injected?): %v", content[0])
+	}
+	if steer {
+		third := bodies[2]["messages"].([]any)
+		lastUser := third[len(third)-1].(map[string]any)
+		if lastUser["role"] != "user" || !strings.Contains(fmt.Sprint(lastUser["content"]), "steer") {
+			t.Fatalf("steer not delivered after the continuation: %v", lastUser)
+		}
+		return
 	}
 	final := a.Messages()
 	if got := final[len(final)-1]; got.Role != provider.RoleAssistant || len(got.Content) != 2 {

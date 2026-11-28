@@ -79,6 +79,10 @@ type Agent struct {
 	// recover.
 	CacheTTL string
 
+	// deferredTurnContext holds extension turn context withheld while a
+	// native server tool call awaits its continuation. Guarded by mu.
+	deferredTurnContext string
+
 	// serverAdvisor is passed through as Request.Advisor on executor turns
 	// only (not compaction or titles). Guarded by mu.
 	serverAdvisor *provider.NativeAdvisor
@@ -488,6 +492,25 @@ func (a *Agent) drainQueuedMessages() []queuedMessage {
 	return out
 }
 
+// deliverQueuedAtBoundary appends queued follow-ups before the next model
+// call. While a native server tool call awaits its pause_turn continuation,
+// follow-ups stay queued: a user message between the call and its
+// continuation would abandon it.
+func (a *Agent) deliverQueuedAtBoundary(sink func(AgentEvent)) {
+	if a.QueuedMessageCount() == 0 {
+		return
+	}
+	a.mu.Lock()
+	pending := awaitingServerToolResume(a.messages)
+	a.mu.Unlock()
+	if pending && a.requestServerAdvisor() != nil {
+		return
+	}
+	if queued := a.drainQueuedMessages(); len(queued) > 0 {
+		a.appendQueuedAsUser(queued, sink)
+	}
+}
+
 func (a *Agent) appendQueuedAsUser(messages []queuedMessage, sink func(AgentEvent)) {
 	for _, queued := range messages {
 		accepted := queued.accepted
@@ -809,9 +832,7 @@ func (a *Agent) runSteps(ctx context.Context, sink func(AgentEvent), requestCont
 		// any previous tool batch has completed (or skipped unstarted calls) and its
 		// results have been appended, but no new provider request has
 		// started yet.
-		if pending := a.drainQueuedMessages(); len(pending) > 0 {
-			a.appendQueuedAsUser(pending, sink)
-		}
+		a.deliverQueuedAtBoundary(sink)
 		if w := a.Watcher(); w != nil {
 			a.foldWatcherUsage(w, sink)
 		}
@@ -930,9 +951,7 @@ func (a *Agent) runSteps(ctx context.Context, sink func(AgentEvent), requestCont
 			}
 			// A retry is also a safe boundary for follow-ups queued during
 			// the failed stream; do not leave them for turn completion.
-			if pending := a.drainQueuedMessages(); len(pending) > 0 {
-				a.appendQueuedAsUser(pending, sink)
-			}
+			a.deliverQueuedAtBoundary(sink)
 		}
 		if err != nil {
 			return err

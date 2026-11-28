@@ -238,6 +238,9 @@ type anthRequest struct {
 	advisorBeta bool
 	// cacheTTLBeta requests the extended cache TTL beta header. Not serialized.
 	cacheTTLBeta bool
+	// sent is the transcript after server-block filtering, i.e. what the
+	// wire request carries. Not serialized.
+	sent []Message
 }
 
 // anthropicExtendedCacheTTLBeta enables the 1h cache_control ttl, as the
@@ -249,7 +252,7 @@ const anthropicExtendedCacheTTLBeta = "extended-cache-ttl-2025-04-11"
 // cache TTL and the allowance headers, are limited to it: a custom gateway
 // using the anthropic provider id may neither support nor report them.
 func (c *anthropicClient) claudeSubscription() bool {
-	return c.oauthTok != "" && c.firstPartyAnthropic() && strings.TrimRight(c.baseURL, "/") == anthropicDefaultBaseURL
+	return c.oauthTok != "" && c.firstPartyAnthropic() && anthropicMessagesURL(c.baseURL) == anthropicMessagesURL(anthropicDefaultBaseURL)
 }
 
 // anthCacheCreation splits cache writes by TTL.
@@ -465,6 +468,7 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 	// reject replayed server blocks that reference that name.
 	replay := firstParty && (advisor || !hasToolNamed(req.Tools, AdvisorToolName))
 	messages, hasServer = prepareAnthServerBlocks(messages, replay, advisor)
+	out.sent = messages
 	if hasServer {
 		out.advisorBeta = true
 	}
@@ -722,7 +726,11 @@ func (c *anthropicClient) Stream(ctx context.Context, req Request) (<-chan Event
 	}
 
 	out := make(chan Event, 16)
-	go c.runStream(ctx, resp, req, out)
+	// Track pending server calls against what was actually sent: filtering
+	// may have dropped a call that can no longer be resumed.
+	streamReq := req
+	streamReq.Messages = wire.sent
+	go c.runStream(ctx, resp, streamReq, out)
 	return out, nil
 }
 

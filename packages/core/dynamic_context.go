@@ -14,6 +14,26 @@ const internalContextMarker = "internal_context"
 // stable top-level instructions so changing time or extension state cannot
 // rewrite the instruction cache prefix.
 func (a *Agent) appendDynamicContext(hostContext, turnContext string) {
+	// A native server tool call paused with pause_turn must be resumed by the
+	// very next request, with only tool results after it; a new reminder in
+	// between would abandon it. Host and time context are recomputed at every
+	// boundary, but one-shot extension context is kept until it can be sent.
+	a.mu.Lock()
+	pending := awaitingServerToolResume(a.messages)
+	a.mu.Unlock()
+	// Only a request that carries the native advisor resumes the call;
+	// without it the adapter drops the pending call, so nothing to protect.
+	deferNow := pending && a.requestServerAdvisor() != nil
+	a.mu.Lock()
+	if deferNow {
+		a.deferredTurnContext = joinTurnContext(a.deferredTurnContext, turnContext)
+		a.mu.Unlock()
+		return
+	}
+	turnContext = joinTurnContext(a.deferredTurnContext, turnContext)
+	a.deferredTurnContext = ""
+	a.mu.Unlock()
+
 	parts := make([]string, 0, 3)
 	if timeContext := a.providerTimeContext().developerText(); timeContext != "" {
 		parts = append(parts, timeContext)
@@ -37,13 +57,6 @@ func (a *Agent) appendDynamicContext(hostContext, turnContext string) {
 	}
 
 	a.mu.Lock()
-	// A paused provider-side tool call must be resumed by the very next
-	// request, with only tool results after it. Defer a changed snapshot to
-	// the next model boundary instead of breaking that continuation.
-	if awaitingServerToolResume(a.messages) {
-		a.mu.Unlock()
-		return
-	}
 	for i := len(a.messages) - 1; i >= 0; i-- {
 		if !isInternalContextMessage(a.messages[i]) {
 			continue
@@ -75,6 +88,17 @@ func (a *Agent) appendDynamicContext(hostContext, turnContext string) {
 		return
 	}
 	a.fireMessageAppended(message)
+}
+
+func joinTurnContext(a, b string) string {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	switch {
+	case a == "":
+		return b
+	case b == "" || a == b:
+		return a
+	}
+	return a + "\n\n" + b
 }
 
 // awaitingServerToolResume reports whether the latest assistant message,

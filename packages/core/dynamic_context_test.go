@@ -32,6 +32,52 @@ func TestDynamicContextComposesHostAndExtensionContext(t *testing.T) {
 	}
 }
 
+// A paused native server tool call defers new context to the first boundary
+// after it resolves; one-shot extension context must still reach the model.
+func TestDynamicContextDeferredWhileNativeServerCallPending(t *testing.T) {
+	paused := provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{
+		provider.ServerToolBlock{Provider: "anthropic", Kind: provider.ServerToolKindUse, ID: "srv-1"},
+	}}
+	contextRows := func(a *Agent) []string {
+		var out []string
+		for _, m := range a.Messages() {
+			if isInternalContextMessage(m) {
+				out = append(out, internalContextText(m))
+			}
+		}
+		return out
+	}
+
+	t.Run("native advisor defers then delivers", func(t *testing.T) {
+		a := NewAgent(&compactLifecycleClient{}, "test-model", "system", Registry{})
+		a.SetServerAdvisor(&provider.NativeAdvisor{Model: "advisor"})
+		a.RestoreMessages([]provider.Message{{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "task"}}}, paused})
+		a.appendDynamicContext("", "one-shot")
+		if rows := contextRows(a); len(rows) != 0 {
+			t.Fatalf("context rows during pause = %q, want none", rows)
+		}
+		// The continuation resolved the call; the next boundary has no new
+		// extension context of its own.
+		a.RestoreMessages(append(a.Messages(), provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{
+			provider.ServerToolBlock{Provider: "anthropic", Kind: provider.ServerToolKindAdvisorResult, ID: "srv-1"},
+		}}))
+		a.appendDynamicContext("", "")
+		rows := contextRows(a)
+		if len(rows) != 1 || !strings.Contains(rows[0], "one-shot") {
+			t.Fatalf("context rows = %q, want the deferred extension context", rows)
+		}
+	})
+
+	t.Run("no native advisor does not defer", func(t *testing.T) {
+		a := NewAgent(&compactLifecycleClient{}, "test-model", "system", Registry{})
+		a.RestoreMessages([]provider.Message{{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "task"}}}, paused})
+		a.appendDynamicContext("", "context")
+		if rows := contextRows(a); len(rows) != 1 {
+			t.Fatalf("context rows = %q, want the context delivered", rows)
+		}
+	})
+}
+
 func TestFirstDynamicContextPersistsAsTranscriptReplacement(t *testing.T) {
 	client := &compactLifecycleClient{}
 	agent := NewAgent(client, "test-model", "system", Registry{})
