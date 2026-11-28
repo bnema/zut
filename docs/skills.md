@@ -61,6 +61,9 @@ first `SKILL.md` it finds for each unique name:
 | `./.agents/skills/<name>/SKILL.md` | project (agent-compat) |
 | `~/.agents/skills/<name>/SKILL.md` | global (agent-compat) |
 
+Discovery skips `SKILL.md` files larger than 256 KiB (including frontmatter)
+and reports a load warning rather than loading partial instructions.
+
 The compat paths are deliberate: a `SKILL.md` written for an existing
 skill ecosystem works in zut unchanged. Drop your existing
 `.claude/skills/` or `.agents/skills/` directories into a project and

@@ -324,7 +324,12 @@ func (c *Conn) handle(ctx, replyCtx context.Context, r Request) {
 			res.Error = "encode result data: " + err.Error()
 		}
 	}
-	if err = c.write(replyCtx, res); err != nil {
+	err = c.write(replyCtx, res)
+	if errors.Is(err, ErrFrameTooLarge) {
+		// writeBytes checks the limit before writing any bytes.
+		err = c.write(replyCtx, Result{ID: r.ID, Type: "result", Error: "result too large"})
+	}
+	if err != nil {
 		c.Close()
 	}
 }

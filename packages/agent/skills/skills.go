@@ -30,6 +30,7 @@ package skills
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -644,10 +645,21 @@ func searchDirs(zutHome, cwd, userHome string, extraDirs ...string) []location {
 	return out
 }
 
+// MaxSkillBytes caps the size of a SKILL.md file, including frontmatter.
+const MaxSkillBytes = 256 << 10
+
 func load(path, source string) (*Skill, error) {
-	raw, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, MaxSkillBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > MaxSkillBytes {
+		return nil, fmt.Errorf("skill file exceeds %d bytes", MaxSkillBytes)
 	}
 	front, body := splitFrontmatter(string(raw))
 	s := &Skill{
