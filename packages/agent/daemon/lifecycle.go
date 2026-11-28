@@ -532,6 +532,42 @@ func (d *Daemon) stopTimeout() time.Duration {
 	return defaultStopTimeout
 }
 
+// changeCWD serializes the workspace switch and lock handoff with fork,
+// resume, and close operations.
+func (d *Daemon) changeCWD(ctx context.Context, c *client, id session.ID, path string) error {
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
+	if d.isStopping() {
+		return ErrStopping
+	}
+	if err := c.checkControl(id); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	e := d.lookup(id)
+	// Once admitted, wait for the outcome even if the client disconnects.
+	// ChangeCWD can also report a tool refresh error after switching files.
+	err := e.h.ChangeCWD(context.WithoutCancel(ctx), path)
+	newPath := e.h.Info().SessionPath
+	parentPath := normParentPath(newPath)
+	if parentPath == e.parentPath {
+		return err
+	}
+	lock, lockErr := lockSessionFile(newPath)
+	if lockErr != nil {
+		d.log.Warn("move session file lock after changing directory", "session", id, "err", lockErr)
+		return err
+	}
+	old := e.lock
+	e.lock, e.parentPath = lock, parentPath
+	if closeErr := old.Close(); closeErr != nil {
+		d.log.Warn("release previous session file lock", "session", id, "err", closeErr)
+	}
+	return err
+}
+
 // clear implements D9: create a successor with the same launch configuration
 // and current provider/model/reasoning, close the old session with reason
 // cleared and move the controlling client to the successor. The successor

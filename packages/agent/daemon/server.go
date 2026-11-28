@@ -559,6 +559,8 @@ func (c *client) port(ctx context.Context, req daemonproto.PortRequest) (any, er
 	case "subscribe":
 		_, err := c.d.attach(c, req.Session, p.AfterSeq, false)
 		return nil, err
+	case "change_cwd":
+		return nil, c.d.changeCWD(ctx, c, req.Session, p.Path)
 	}
 	if err := c.checkControl(req.Session); err != nil {
 		return nil, err
@@ -608,8 +610,6 @@ func (c *client) port(ctx context.Context, req daemonproto.PortRequest) (any, er
 			return nil, err
 		}
 		return nil, h.SetGoal(ctx, g)
-	case "change_cwd":
-		return nil, h.ChangeCWD(ctx, p.Path)
 	case "set_jail":
 		return nil, h.SetJail(ctx, p.Enabled)
 	case "set_title":
