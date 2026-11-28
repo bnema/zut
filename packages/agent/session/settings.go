@@ -61,6 +61,11 @@ func (c *Controller) replaceAgent(ag *core.Agent) {
 		ag.SeedLastTurnUsage(old.LastTurnUsage())
 	}
 	c.settings.replaceErr = c.turnSeam.setAgent(ag)
+	if c.settings.replaceErr == nil {
+		// A model swap, credential reload, or rescue can change the account;
+		// the next response reports the new allowance.
+		c.turn.projection.Limits = provider.SubscriptionLimits{}
+	}
 }
 func (c *Controller) swapModel(p, m string) error {
 	if c.deps.AgentBuilder == nil {

@@ -72,8 +72,9 @@ type EventInterceptResponseFromExt struct {
 	Reason       string          `json:"reason,omitempty"`
 	ModifiedArgs json.RawMessage `json:"modified_args,omitempty"`
 	ReplaceText  string          `json:"replace_text,omitempty"`
-	// Context is hidden, bounded context for the upcoming model turn. It is
-	// not appended to the transcript or shown as a user message.
+	// Context is hidden, bounded context for the model. It is not shown as a
+	// user message; the host persists it as a host-context transcript row when
+	// it changes, so later requests and get_messages still include it.
 	Context string `json:"context,omitempty"`
 }
 

@@ -23,22 +23,31 @@ func TestExternalUsageKeepsContextUsed(t *testing.T) {
 	require.Equal(t, 0.25, usage.CostUSD)
 }
 
-func TestUsageLimitsReachInfoOnlyForTheActiveProvider(t *testing.T) {
+func TestUsageLimitsFollowTheLiveAgent(t *testing.T) {
 	c, ctx := newTestController(t)
 	limits := provider.SubscriptionLimits{Provider: "anthropic", SevenDay: provider.LimitWindow{Known: true, Utilization: 0.4}}
-	var active, other *provider.SubscriptionLimits
+	var first, kept, replaced *provider.SubscriptionLimits
+	var published bool
 	require.NoError(t, c.call(ctx, func() {
-		c.deps.Provider = "anthropic"
-		c.applyAgentEvent(core.EvUsage{Usage: provider.Usage{InputTokens: 1}, Limits: &limits})
+		before := c.turn.projection
+		c.applyAgentEvent(core.EvUsage{Limits: &limits})
+		published = projectionChanged(before, c.turn.projection)
+		c.updateInfo()
+		first = c.Info().Limits
 		// A later response without headers keeps the last snapshot.
 		c.applyAgentEvent(core.EvUsage{Usage: provider.Usage{InputTokens: 1}})
-		active = c.Info().Limits
-		c.deps.Provider = "openai-codex"
 		c.updateInfo()
-		other = c.Info().Limits
+		kept = c.Info().Limits
+		// A model swap, credential reload, or rescue replaces the agent and
+		// may change the account.
+		c.replaceAgent(core.NewAgent(nil, "m", "", core.Registry{}))
+		c.updateInfo()
+		replaced = c.Info().Limits
 	}))
-	require.Equal(t, &limits, active)
-	require.Nil(t, other)
+	require.True(t, published, "a limits-only change must publish Info")
+	require.Equal(t, &limits, first)
+	require.Equal(t, &limits, kept)
+	require.Nil(t, replaced)
 }
 
 func TestGoalCountsExternalUsageOnce(t *testing.T) {

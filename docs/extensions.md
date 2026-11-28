@@ -390,7 +390,7 @@ Reply to an `event_intercept` from the host. All fields default to
 | `reason` | refusal text (on block) or pass-through note. |
 | `modified_args` | for `tool_call`: rewritten JSON args the tool will actually see. Must be a valid JSON object. Ignored when `block` is true. Rewrites replace the complete argument object; for `bash`, preserve the required positive integer `timeout` when changing `command`. |
 | `replace_text` | for `assistant_message`: replaces the user-visible text. The model's original output still lives in the transcript. Ignored when `block` is true. |
-| `context` | for `turn_start`: bounded hidden context sent only in the upcoming provider request. It is not a user message and is not persisted in the transcript. |
+| `context` | for `turn_start`: bounded hidden context for the model. It is not shown as a user message. zut stores it as a host-context row in the session transcript, only when it differs from the previous one, so later requests still include it and `get_messages` returns it. Do not put secrets or one-request values in it. |
 
 Missing the response within 5s is treated as "allow" (i.e. an
 unresponsive extension never stalls the agent). When multiple

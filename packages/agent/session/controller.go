@@ -309,8 +309,7 @@ func (c *Controller) updateInfo() {
 		info.ContextUsed = projection.ContextUsed
 		info.ContextMax = projection.ContextMax
 		info.LastUserInputAt = projection.LastUserInputAt
-		// A snapshot from another provider describes a different account.
-		if limits := projection.Limits; limits.Provider != "" && limits.Provider == c.deps.Provider {
+		if limits := projection.Limits; limits.Provider != "" {
 			info.Limits = &limits
 		}
 	}
@@ -355,6 +354,10 @@ func (c *Controller) Info() Info {
 	if info.PlanStep != nil {
 		step := *info.PlanStep
 		info.PlanStep = &step
+	}
+	if info.Limits != nil {
+		limits := *info.Limits
+		info.Limits = &limits
 	}
 	return info
 }
