@@ -1058,6 +1058,8 @@ func (i *Interactive) mirrorPortSetting(key string, patch session.SettingsPatch,
 		dst, val = &i.cfg.WebSearchEnabled, patch.WebSearchEnabled
 	case "auto_subagents_enabled":
 		dst, val = &i.cfg.AutoSubagentsEnabled, patch.AutoSubagentsEnabled
+	case "jail_by_default":
+		dst, val = &i.cfg.JailByDefault, patch.JailByDefault
 	default:
 		return
 	}
@@ -1081,8 +1083,11 @@ func (i *Interactive) mirrorPortSetting(key string, patch session.SettingsPatch,
 }
 
 func settingStatusLabel(key string) string {
-	if key == "web_search_enabled" {
+	switch key {
+	case "web_search_enabled":
 		return "web search"
+	case "jail_by_default":
+		return "jail by default"
 	}
 	return "subagent orchestrator"
 }

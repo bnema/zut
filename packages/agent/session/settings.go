@@ -171,6 +171,14 @@ func (c *Controller) ApplySettings(ctx context.Context, p SettingsPatch) error {
 			}
 		}
 		setSetting(&c.deps.JailByDefault, p.JailByDefault)
+		// The default also applies to the current session immediately.
+		if p.JailByDefault != nil && c.deps.Sandbox != nil {
+			if *p.JailByDefault {
+				c.deps.Sandbox.Lock()
+			} else {
+				c.deps.Sandbox.Unlock()
+			}
+		}
 		if p.WebSearchEnabled != nil && c.deps.SettingsStore != nil {
 			if err := c.deps.SettingsStore.SetWebSearchEnabled(*p.WebSearchEnabled); err != nil {
 				return err

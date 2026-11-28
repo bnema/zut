@@ -21,5 +21,8 @@ func TestJailByDefaultSettingSendsSessionPatch(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("ApplySettings was not called")
 		}
+		drainLoopCall(t, i)
+		require.NotNil(t, i.cfg.JailByDefault, "settings dialog mirrors the applied default")
+		require.Equal(t, enabled, *i.cfg.JailByDefault)
 	}
 }

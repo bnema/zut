@@ -115,7 +115,9 @@ inserting it into the editor.
 
 - `jailed`: the live tool sandbox lock state. `false` means unlocked;
   omission means unknown. `set_jail` changes the current session only, not
-  the `jail_by_default` setting for new sessions.
+  the `jail_by_default` setting for new sessions. Applying
+  `jail_by_default` through `apply_settings` persists the default and also
+  sets the current session's lock to the same value.
 - `no_yolo`: the session was launched with `--no-yolo`.
 - `sessions_disabled`: the session was launched with `--no-session`, so no
   session file is persisted.

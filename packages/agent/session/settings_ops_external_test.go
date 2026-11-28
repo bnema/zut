@@ -139,6 +139,29 @@ func TestSetJailChangesLiveStateWithoutPersisting(t *testing.T) {
 	require.False(t, *initial.Jailed)
 }
 
+// jail_by_default persists the default and also applies it to the live session.
+func TestApplyJailByDefaultUpdatesLiveSandbox(t *testing.T) {
+	settings := sessionmocks.NewMockSettingsStore(t)
+	sandbox := sessionmocks.NewMockJailSandbox(t)
+	locked, defaultJail := false, false
+	sandbox.EXPECT().Locked().RunAndReturn(func() bool { return locked }).Maybe()
+	sandbox.EXPECT().Lock().Run(func() { locked = true }).Once()
+	sandbox.EXPECT().Unlock().Run(func() { locked = false }).Once()
+	settings.EXPECT().SetJailByDefault(true).Return(nil).Once()
+	settings.EXPECT().SetJailByDefault(false).Return(nil).Once()
+	h := session.NewLane9Harness(t, session.Deps{Sandbox: sandbox, SettingsStore: settings, JailByDefault: &defaultJail}, opsAgent(t, "m"))
+	events, err := h.C.Subscribe(h.Ctx, 0)
+	require.NoError(t, err)
+	for _, enabled := range []bool{true, false} {
+		v := enabled
+		require.NoError(t, h.C.ApplySettings(h.Ctx, session.SettingsPatch{JailByDefault: &v}))
+		info := waitInfo(t, h, events)
+		require.NotNil(t, info.Jailed)
+		require.Equal(t, enabled, *info.Jailed)
+		require.Equal(t, enabled, defaultJail)
+	}
+}
+
 func TestSetJailRequiresSandbox(t *testing.T) {
 	h := session.NewLane9Harness(t, session.Deps{}, opsAgent(t, "m"))
 	require.ErrorContains(t, h.C.SetJail(h.Ctx, true), "sandbox unavailable")
