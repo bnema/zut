@@ -16,6 +16,7 @@ func TestConfirmGateRememberAllAndEmission(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ext := sessionmocks.NewMockExtensionHost(t)
+	ext.EXPECT().Commands().Return(nil).Once()
 	ext.EXPECT().EmitEvent(extproto.EventFromHost{Event: "tool_confirmation_requested", ToolName: "bash", ToolPreview: "hi"}).Once()
 	c, confirmer := ConfirmTestSetup(ctx, Deps{Extensions: ext}, true)
 	gate := core.NewConfirmGate(confirmer)

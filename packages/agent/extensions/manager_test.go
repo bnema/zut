@@ -422,14 +422,27 @@ func TestManagerSpawnAndInvoke(t *testing.T) {
 	hooks := &stubHooks{}
 	mgr := New(tmp, "", "0.0.0-test", "anthropic", "claude-opus-4-7", hooks)
 
+	changed := make(chan struct{}, 1)
+	mgr.SetOnCommandsChanged(func() {
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
+	})
+	waitChange := func() {
+		t.Helper()
+		select {
+		case <-changed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing command catalog notification")
+		}
+	}
 	if errs := mgr.Discover(context.Background()); len(errs) > 0 {
 		t.Fatalf("discover errors: %v", errs)
 	}
 	defer mgr.Stop(2 * time.Second)
 
-	// Give the extension a beat to send register_command frames after
-	// the hello handshake.
-	time.Sleep(150 * time.Millisecond)
+	waitChange()
 
 	cmds := mgr.Commands()
 	found := false
@@ -458,6 +471,11 @@ func TestManagerSpawnAndInvoke(t *testing.T) {
 	}
 	if resp.Display != "pong" {
 		t.Errorf("expected display=pong, got %q", resp.Display)
+	}
+	mgr.Stop(2 * time.Second)
+	waitChange()
+	if cmds := mgr.Commands(); len(cmds) != 0 {
+		t.Fatalf("commands after exit: %v", cmds)
 	}
 }
 

@@ -133,7 +133,9 @@ func (i *Interactive) maybeRequestNextPromptLocked(end *core.EvTurnEnd) {
 			defer finished()
 		}
 		text, err := port.PredictNextPrompt(ctx)
-		if err != nil || text == "" {
+		// A cancelled request never posts, even if the port still answered:
+		// select would otherwise pick randomly between the send and Done.
+		if err != nil || text == "" || ctx.Err() != nil {
 			return
 		}
 		apply := func() { i.applyNextPrompt(version, text) }

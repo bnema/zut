@@ -255,7 +255,7 @@ func TestChatArchiveBudgetFrozenAtApply(t *testing.T) {
 	for range 5 {
 		i.view.Messages = append(i.view.Messages, jumpTextMsg(provider.RoleUser, "live"))
 	}
-	i.stableChatCacheValid = false
+	i.chatCache.stable.invalidate()
 	i.mu.Unlock()
 	require.Contains(t, archiveChat(i), "archived row 022")
 	require.Contains(t, archiveChat(i), "22 older messages")

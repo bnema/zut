@@ -1,16 +1,20 @@
 package session_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/provider/providermocks"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -111,13 +115,57 @@ func TestChangeCWDRejectsWithoutStore(t *testing.T) {
 	require.Equal(t, "/base", h.C.Info().CWD)
 }
 
-func TestSetJailPersists(t *testing.T) {
+func TestSetJailChangesLiveStateWithoutPersisting(t *testing.T) {
+	settings := sessionmocks.NewMockSettingsStore(t) // No writes expected.
+	sandbox := sessionmocks.NewMockJailSandbox(t)
+	locked, defaultJail := false, false
+	sandbox.EXPECT().Locked().RunAndReturn(func() bool { return locked }).Maybe()
+	sandbox.EXPECT().Lock().Run(func() { locked = true }).Once()
+	sandbox.EXPECT().Unlock().Run(func() { locked = false }).Once()
+	h := session.NewLane9Harness(t, session.Deps{Sandbox: sandbox, SettingsStore: settings, JailByDefault: &defaultJail}, opsAgent(t, "m"))
+	initial := h.C.Info()
+	require.NotNil(t, initial.Jailed)
+	require.False(t, *initial.Jailed)
+	events, err := h.C.Subscribe(h.Ctx, 0)
+	require.NoError(t, err)
+	for _, enabled := range []bool{true, false} {
+		require.NoError(t, h.C.SetJail(h.Ctx, enabled))
+		info := waitInfo(t, h, events)
+		require.NotNil(t, info.Jailed)
+		require.Equal(t, enabled, *info.Jailed)
+		require.Equal(t, info.Jailed, h.C.Info().Jailed)
+	}
+	require.False(t, defaultJail)
+	require.False(t, *initial.Jailed)
+}
+
+// jail_by_default persists the default and also applies it to the live session.
+func TestApplyJailByDefaultUpdatesLiveSandbox(t *testing.T) {
 	settings := sessionmocks.NewMockSettingsStore(t)
+	sandbox := sessionmocks.NewMockJailSandbox(t)
+	locked, defaultJail := false, false
+	sandbox.EXPECT().Locked().RunAndReturn(func() bool { return locked }).Maybe()
+	sandbox.EXPECT().Lock().Run(func() { locked = true }).Once()
+	sandbox.EXPECT().Unlock().Run(func() { locked = false }).Once()
 	settings.EXPECT().SetJailByDefault(true).Return(nil).Once()
-	jail := false
-	h := session.NewLane9Harness(t, session.Deps{SettingsStore: settings, JailByDefault: &jail}, opsAgent(t, "m"))
-	require.NoError(t, h.C.SetJail(h.Ctx, true))
-	require.True(t, jail)
+	settings.EXPECT().SetJailByDefault(false).Return(nil).Once()
+	h := session.NewLane9Harness(t, session.Deps{Sandbox: sandbox, SettingsStore: settings, JailByDefault: &defaultJail}, opsAgent(t, "m"))
+	events, err := h.C.Subscribe(h.Ctx, 0)
+	require.NoError(t, err)
+	for _, enabled := range []bool{true, false} {
+		v := enabled
+		require.NoError(t, h.C.ApplySettings(h.Ctx, session.SettingsPatch{JailByDefault: &v}))
+		info := waitInfo(t, h, events)
+		require.NotNil(t, info.Jailed)
+		require.Equal(t, enabled, *info.Jailed)
+		require.Equal(t, enabled, defaultJail)
+	}
+}
+
+func TestSetJailRequiresSandbox(t *testing.T) {
+	h := session.NewLane9Harness(t, session.Deps{}, opsAgent(t, "m"))
+	require.ErrorContains(t, h.C.SetJail(h.Ctx, true), "sandbox unavailable")
+	require.Nil(t, h.C.Info().Jailed)
 }
 
 func TestSetTitleNormalizesAndPublishes(t *testing.T) {
@@ -229,7 +277,9 @@ func TestChangeCWDRefreshFailureStillApplied(t *testing.T) {
 	refresh := sessionmocks.NewMockToolRefresher(t)
 	boom := errors.New("boom")
 	refresh.EXPECT().RefreshTools().Return(boom).Once()
-	h := session.NewLane9Harness(t, session.Deps{CWD: "/base", SessionStore: store, ToolRefresher: refresh}, opsAgent(t, "m"))
+	builder := sessionmocks.NewMockAgentBuilder(t)
+	builder.EXPECT().BuildAgent().Return(opsAgent(t, "m"), "p", "m", nil).Once()
+	h := session.NewLane9Harness(t, session.Deps{CWD: "/base", SessionStore: store, ToolRefresher: refresh, AgentBuilder: builder}, opsAgent(t, "m"))
 	events, err := h.C.Subscribe(h.Ctx, 0)
 	require.NoError(t, err)
 	err = h.C.ChangeCWD(h.Ctx, "child")
@@ -239,21 +289,64 @@ func TestChangeCWDRefreshFailureStillApplied(t *testing.T) {
 	require.Equal(t, "/base/child", waitInfo(t, h, events).CWD)
 }
 
+// The fresh transcript after /cd starts untitled and without a checklist.
+func TestChangeCWDResetsTitleAndPlan(t *testing.T) {
+	store := sessionmocks.NewMockSessionStore(t)
+	store.EXPECT().CurrentSessionPath().Return("").Maybe()
+	store.EXPECT().InitialPlanSnapshots().Return(map[string]core.PlanUpdate{"c1": {}}).Once()
+	store.EXPECT().CurrentGoal().Return(nil).Maybe()
+	store.EXPECT().CurrentPlan().Return(nil).Maybe()
+	store.EXPECT().CurrentGoalHistory().Return(nil).Maybe()
+	store.EXPECT().ChangeCWD("/base/child").Return(nil).Once()
+	builder := sessionmocks.NewMockAgentBuilder(t)
+	builder.EXPECT().BuildAgent().Return(opsAgent(t, "m"), "p", "m", nil).Twice()
+	h := session.NewLane9Harness(t, session.Deps{CWD: "/base", SessionStore: store, AgentBuilder: builder, InitialTitle: "Old work"}, opsAgent(t, "m"))
+	snap, err := h.C.Snapshot(h.Ctx)
+	require.NoError(t, err)
+	require.Equal(t, "Old work", snap.Info.Title)
+	require.Len(t, snap.Plan, 1)
+	events, err := h.C.Subscribe(h.Ctx, snap.Seq)
+	require.NoError(t, err)
+	require.NoError(t, h.C.ChangeCWD(h.Ctx, "child"))
+	var sawTitle, sawPlan bool
+	for !sawTitle || !sawPlan {
+		select {
+		case ev := <-events:
+			switch d := ev.Data.(type) {
+			case session.TitleEvent:
+				require.Empty(t, d.Title)
+				sawTitle = true
+			case session.PlanEvent:
+				require.Empty(t, d.Plan)
+				sawPlan = true
+			}
+		case <-h.Ctx.Done():
+			t.Fatal(h.Ctx.Err())
+		}
+	}
+	snap, err = h.C.Snapshot(h.Ctx)
+	require.NoError(t, err)
+	require.Empty(t, snap.Info.Title)
+	require.Empty(t, snap.Plan)
+}
+
 func TestSetJailRefreshFailureStillApplied(t *testing.T) {
-	settings := sessionmocks.NewMockSettingsStore(t)
-	settings.EXPECT().SetJailByDefault(true).Return(nil).Once()
+	sandbox := sessionmocks.NewMockJailSandbox(t)
+	locked := false
+	sandbox.EXPECT().Locked().RunAndReturn(func() bool { return locked }).Maybe()
+	sandbox.EXPECT().Lock().Run(func() { locked = true }).Once()
 	refresh := sessionmocks.NewMockToolRefresher(t)
 	boom := errors.New("boom")
 	refresh.EXPECT().RefreshTools().Return(boom).Once()
-	jail := false
-	h := session.NewLane9Harness(t, session.Deps{SettingsStore: settings, ToolRefresher: refresh, JailByDefault: &jail}, opsAgent(t, "m"))
+	h := session.NewLane9Harness(t, session.Deps{Sandbox: sandbox, ToolRefresher: refresh}, opsAgent(t, "m"))
 	events, err := h.C.Subscribe(h.Ctx, 0)
 	require.NoError(t, err)
 	err = h.C.SetJail(h.Ctx, true)
 	require.ErrorIs(t, err, boom)
 	require.ErrorContains(t, err, "applied")
-	waitInfo(t, h, events)
-	require.True(t, jail)
+	info := waitInfo(t, h, events)
+	require.NotNil(t, info.Jailed)
+	require.True(t, *info.Jailed)
 }
 
 func TestApplySettingsPartialStoreFailure(t *testing.T) {
@@ -284,35 +377,116 @@ func TestApplySettingsRejectsUnsupportedThreshold(t *testing.T) {
 	}
 }
 
-func TestAppendShellContextAppendsTaggedUserContext(t *testing.T) {
+func TestRunShellStreamsAndAppendsBoundedContext(t *testing.T) {
 	store := opsStore(t)
 	store.EXPECT().FlushSession().Once()
 	ag := opsAgent(t, "m")
-	h := session.NewLane9Harness(t, session.Deps{SessionStore: store}, ag)
+	runner := sessionmocks.NewMockShellRunner(t)
+	release := make(chan struct{})
+	runner.EXPECT().RunShell(mock.Anything, "ls", mock.Anything).RunAndReturn(func(ctx context.Context, _ string, progress func(string)) (core.ToolResult, error) {
+		progress("file")
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: strings.Repeat("x", session.MaxShellContextBytes) + "TAIL"}}}, nil
+	}).Once()
+	ext := sessionmocks.NewMockExtensionHost(t)
+	ext.EXPECT().Commands().Return(nil).Once()
+	h := session.NewLane9Harness(t, session.Deps{SessionStore: store, ShellRunner: runner, Extensions: ext}, ag)
 	events, err := h.C.Subscribe(h.Ctx, 0)
 	require.NoError(t, err)
-	require.NoError(t, h.C.AppendShellContext(h.Ctx, "$ ls\n\nfile"))
-	msgs := ag.Messages()
-	last := msgs[len(msgs)-1]
-	require.Equal(t, provider.RoleUser, last.Role)
-	require.Equal(t, "true", last.Meta[session.ShellEscapeMetaKey])
-	require.Equal(t, []provider.Content{provider.TextBlock{Text: "$ ls\n\nfile"}}, last.Content)
-	for {
-		select {
-		case ev := <-events:
-			if um, ok := ev.Agent.(core.EvUserMessage); ok && ev.Kind == session.EvAgent {
-				require.Equal(t, "true", um.Message.Meta[session.ShellEscapeMetaKey])
-				return
-			}
-		case <-h.Ctx.Done():
-			t.Fatal(h.Ctx.Err())
-		}
+	type result struct {
+		out session.ShellResult
+		err error
+	}
+	done := make(chan result, 1)
+	go func() { out, err := h.C.RunShell(h.Ctx, "ls"); done <- result{out, err} }()
+	waitInfo(t, h, events)
+	select {
+	case ev := <-events:
+		require.Equal(t, session.ShellOutputEvent{Chunk: "file"}, ev.Data)
+	case <-h.Ctx.Done():
+		t.Fatal(h.Ctx.Err())
+	}
+	_, err = h.C.RunShell(h.Ctx, "second")
+	require.ErrorIs(t, err, session.ErrBusy)
+	// No Reload expectation: busy admission must not call the host.
+	require.ErrorIs(t, h.C.ReloadExtensions(h.Ctx), session.ErrBusy)
+	close(release)
+	select {
+	case got := <-done:
+		require.NoError(t, got.err)
+		require.Len(t, got.out.Output, session.MaxShellContextBytes)
+		require.True(t, strings.HasSuffix(got.out.Output, "TAIL"))
+		msgs := ag.Messages()
+		last := msgs[len(msgs)-1]
+		require.Equal(t, provider.RoleUser, last.Role)
+		require.Equal(t, "true", last.Meta[session.ShellEscapeMetaKey])
+		require.Equal(t, []provider.Content{provider.TextBlock{Text: got.out.Output}}, last.Content)
+	case <-h.Ctx.Done():
+		t.Fatal(h.Ctx.Err())
 	}
 }
 
-func TestAppendShellContextRejectsOversizedText(t *testing.T) {
-	h := session.NewLane9Harness(t, session.Deps{}, opsAgent(t, "m"))
-	require.ErrorContains(t, h.C.AppendShellContext(h.Ctx, strings.Repeat("x", session.MaxShellContextBytes+1)), "limit")
+func TestClosePersistsCancelledShellWithoutStartingQueuedInput(t *testing.T) {
+	store := opsStore(t)
+	ag := opsAgent(t, "m")
+	flushed := make(chan []provider.Message, 1)
+	store.EXPECT().FlushSession().Run(func() { flushed <- ag.Messages() }).Once()
+	runner := sessionmocks.NewMockShellRunner(t)
+	started := make(chan struct{})
+	runner.EXPECT().RunShell(mock.Anything, "cmd", mock.Anything).RunAndReturn(func(ctx context.Context, _ string, progress func(string)) (core.ToolResult, error) {
+		progress("partial output")
+		close(started)
+		<-ctx.Done()
+		return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: "partial output"}}}, nil
+	}).Once()
+	builder := sessionmocks.NewMockAgentBuilder(t)
+	builder.EXPECT().BuildAgent().Return(ag, "p", "m", nil).Once()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := session.NewController(ctx, session.Deps{SessionStore: store, ShellRunner: runner, AgentBuilder: builder})
+	defer func() { cancel(); <-c.Done() }()
+	events, err := c.Subscribe(ctx, 0)
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { _, err := c.RunShell(ctx, "cmd"); done <- err }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.NoError(t, c.Submit(ctx, session.Input{Text: "queued", Mode: session.SubmitModeQueue}))
+	require.NoError(t, c.Close(ctx, "test"))
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, session.ErrClosed)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	var live strings.Builder
+	var contextMessages int
+	for ev := range events {
+		if output, ok := ev.Data.(session.ShellOutputEvent); ok {
+			require.Zero(t, contextMessages)
+			live.WriteString(output.Chunk)
+		}
+		if msg, ok := ev.Agent.(core.EvUserMessage); ok && msg.Message.Meta[session.ShellEscapeMetaKey] == "true" {
+			contextMessages++
+		}
+	}
+	require.Equal(t, "partial output", live.String())
+	require.Equal(t, 1, contextMessages)
+	select {
+	case msgs := <-flushed:
+		require.Len(t, msgs, 2)
+		require.Equal(t, "true", msgs[1].Meta[session.ShellEscapeMetaKey])
+		require.Equal(t, []provider.Content{provider.TextBlock{Text: "partial output\n\n[cancelled]"}}, msgs[1].Content)
+	default:
+		t.Fatal("shell context was not flushed before close")
+	}
+	require.Len(t, ag.Messages(), 2, "queued input must not start")
 }
 
 func TestApplySettingsWebSearchPersistFailureKeepsSettingAndTools(t *testing.T) {
@@ -324,4 +498,88 @@ func TestApplySettingsWebSearchPersistFailureKeepsSettingAndTools(t *testing.T) 
 	off := false
 	require.ErrorContains(t, h.C.ApplySettings(h.Ctx, session.SettingsPatch{WebSearchEnabled: &off}), "disk full")
 	require.True(t, web)
+}
+
+// shellEvents runs one RunShell whose runner emits chunks, then returns the
+// live output events published before the shell context message.
+func shellEvents(t *testing.T, chunks []string) (session.ShellResult, []string) {
+	t.Helper()
+	store := opsStore(t)
+	store.EXPECT().FlushSession().Once()
+	runner := sessionmocks.NewMockShellRunner(t)
+	runner.EXPECT().RunShell(mock.Anything, "cmd", mock.Anything).RunAndReturn(func(_ context.Context, _ string, progress func(string)) (core.ToolResult, error) {
+		for _, c := range chunks {
+			progress(c)
+		}
+		return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: "done"}}}, nil
+	}).Once()
+	h := session.NewLane9Harness(t, session.Deps{SessionStore: store, ShellRunner: runner}, opsAgent(t, "m"))
+	events, err := h.C.Subscribe(h.Ctx, 0)
+	require.NoError(t, err)
+	type result struct {
+		out session.ShellResult
+		err error
+	}
+	done := make(chan result, 1)
+	go func() { out, err := h.C.RunShell(h.Ctx, "cmd"); done <- result{out, err} }()
+	var got []string
+	for {
+		select {
+		case ev, ok := <-events:
+			require.True(t, ok, "subscription closed (slow consumer)")
+			switch ev.Kind {
+			case session.EvShellOutput:
+				got = append(got, ev.Data.(session.ShellOutputEvent).Chunk)
+			case session.EvAgent:
+				// The appended shell context follows all live output.
+				select {
+				case res := <-done:
+					require.NoError(t, res.err)
+					return res.out, got
+				case <-h.Ctx.Done():
+					t.Fatal(h.Ctx.Err())
+				}
+			}
+		case <-h.Ctx.Done():
+			t.Fatal(h.Ctx.Err())
+		}
+	}
+}
+
+// A multibyte rune split across progress calls is never published as
+// invalid UTF-8, and nothing is lost.
+func TestRunShellKeepsRunesWhole(t *testing.T) {
+	euro := "€" // 3 bytes
+	_, got := shellEvents(t, []string{"a" + euro[:1], euro[1:2], euro[2:] + "b", "c" + euro[:2], euro[2:]})
+	for _, chunk := range got {
+		require.True(t, utf8.ValidString(chunk), "chunk %q", chunk)
+	}
+	require.Equal(t, "a"+euro+"bc"+euro, strings.Join(got, ""))
+
+	_, got = shellEvents(t, []string{"z" + euro[:2]})
+	require.Equal(t, "z\uFFFD", strings.Join(got, ""), "a dangling partial rune ends as U+FFFD")
+}
+
+// Many tiny chunks arrive as the same text in order, all published before
+// RunShell returns, without overflowing the subscriber buffer.
+// (shell_stream_test.go covers the coalescing rule deterministically.)
+func TestRunShellDeliversLiveOutputInOrder(t *testing.T) {
+	var chunks []string
+	var want strings.Builder
+	for n := range 500 {
+		line := fmt.Sprintf("line %d\n", n)
+		chunks = append(chunks, line)
+		want.WriteString(line)
+	}
+	_, got := shellEvents(t, chunks)
+	require.Equal(t, want.String(), strings.Join(got, ""))
+}
+
+// The live output budget never splits a rune.
+func TestRunShellLiveBudgetCutsAtRuneBoundary(t *testing.T) {
+	big := strings.Repeat("x", session.MaxShellContextBytes-1) + "€tail"
+	_, got := shellEvents(t, []string{big})
+	joined := strings.Join(got, "")
+	require.True(t, utf8.ValidString(joined))
+	require.Equal(t, strings.Repeat("x", session.MaxShellContextBytes-1), joined)
 }

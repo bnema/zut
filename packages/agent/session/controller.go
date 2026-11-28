@@ -104,6 +104,7 @@ type Controller struct {
 	predict       predictState
 	settings      settingsState
 	inter         interState
+	pins          skillPinsState
 	turnSeam      turnSeam
 	confirmSeam   confirmSeam
 	goalSeam      goalSeam
@@ -119,7 +120,9 @@ type Controller struct {
 	actorBase context.Context
 	closeReq  chan struct{}
 	// turnDone closes when the latest turn goroutine returned (actor-owned).
-	turnDone chan struct{}
+	turnDone    chan struct{}
+	shellCancel context.CancelFunc
+	shellDone   chan func() // completed shell finalizer, consumed by the actor
 	// compactDone closes when the latest compaction goroutine returned.
 	compactDone chan struct{}
 	closeOnce   sync.Once
@@ -157,6 +160,7 @@ func NewControllerWithOptions(ctx context.Context, deps Deps, opts Options) *Con
 	c.settings.title = deps.InitialTitle
 	c.actorBase = context.WithValue(context.WithoutCancel(ctx), actorKey{}, c)
 	c.extInit(ctx)
+	c.ext.commands = extensionCatalog(deps.Extensions)
 	c.turnSeam = c
 	c.confirmSeam = c
 	c.goalSeam = c
@@ -170,6 +174,9 @@ func NewControllerWithOptions(ctx context.Context, deps Deps, opts Options) *Con
 	c.initConfirm()
 	c.initProfiles()
 	c.initAdvisor()
+	if deps.FreshConversation {
+		c.armSkillPins()
+	}
 	c.updateInfo()
 	go func() {
 		defer close(c.done)
@@ -293,6 +300,13 @@ func (c *Controller) updateInfo() {
 		run = RunStateCompacting
 	}
 	info := Info{ID: string(c.id), Title: c.settings.title, CWD: c.deps.CWD, Provider: c.deps.Provider, Model: c.deps.Model, Reasoning: c.deps.Reasoning, Attach: c.attach, Run: run, CreatedAt: c.created, UpdatedAt: c.deps.Clock(), Activity: Activity{Kind: "idle"}}
+	info.NoYolo = c.deps.NoYolo
+	info.SessionsDisabled = c.deps.SessionsDisabled
+	info.AuthMethod = c.authMethod()
+	if c.deps.Sandbox != nil {
+		locked := c.deps.Sandbox.Locked()
+		info.Jailed = &locked
+	}
 	if c.deps.FastMode != nil {
 		info.FastMode = *c.deps.FastMode
 	}
@@ -335,7 +349,16 @@ func (c *Controller) updateInfo() {
 		info.SessionPath = c.deps.SessionStore.CurrentSessionPath()
 	}
 	info.Goal, info.PlanStep = c.goalProjection()
+	info.SkillPins = c.pins.view
+	info.ExtensionCommands = c.ext.commands
 	c.info.Store(info)
+}
+
+func (c *Controller) authMethod() string {
+	if c.deps.AuthMethod != nil {
+		return c.deps.AuthMethod()
+	}
+	return ""
 }
 
 // Info returns the latest immutable actor projection without blocking the loop.
@@ -343,6 +366,13 @@ func (c *Controller) Info() Info {
 	info := c.info.Load().(Info)
 	info.Residents = append([]ResidentSummary(nil), info.Residents...)
 	info.Profiles = append([]QuickModelShortcut(nil), info.Profiles...)
+	if info.ExtensionCommands != nil {
+		info.ExtensionCommands = append([]ExtensionCommand(nil), info.ExtensionCommands...)
+	}
+	if info.Jailed != nil {
+		locked := *info.Jailed
+		info.Jailed = &locked
+	}
 	if info.Advisor != nil {
 		advisor := *info.Advisor
 		info.Advisor = &advisor
@@ -358,6 +388,10 @@ func (c *Controller) Info() Info {
 	if info.Limits != nil {
 		limits := *info.Limits
 		info.Limits = &limits
+	}
+	if info.SkillPins != nil {
+		pins := SkillPinsInfo{Pending: append([]PinnedSkill(nil), info.SkillPins.Pending...), Warnings: append([]string(nil), info.SkillPins.Warnings...)}
+		info.SkillPins = &pins
 	}
 	return info
 }

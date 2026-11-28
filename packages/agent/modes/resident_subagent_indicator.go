@@ -105,17 +105,6 @@ func residentUsageMetadata(snapshot subagents.ResidentSnapshot) string {
 	return strings.Join(parts, " ")
 }
 
-func compactResidentTokens(tokens int64) string {
-	switch {
-	case tokens >= 999_500:
-		return fmt.Sprintf("%.1fM", float64(tokens)/1_000_000)
-	case tokens >= 1_000:
-		return fmt.Sprintf("%.0fk", float64(tokens)/1_000)
-	default:
-		return fmt.Sprintf("%d", tokens)
-	}
-}
-
 func turnStartTime(snapshot subagents.ResidentSnapshot) time.Time {
 	if !snapshot.TurnStartedAt.IsZero() {
 		return snapshot.TurnStartedAt

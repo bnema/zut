@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"strings"
 	"testing"
 	"time"
 
@@ -417,15 +416,14 @@ func TestInteractivePortCtrlCOldDaemonStillReachesExitMenu(t *testing.T) {
 	require.True(t, <-got, "unsupported clear must be remembered for this session")
 }
 
-func TestPortClearQueuedUserReleasesPinsOnlyOnSuccess(t *testing.T) {
+func TestPortClearQueuedUserReportsResult(t *testing.T) {
 	for name, clearErr := range map[string]error{"success": nil, "failure": errors.New("boom")} {
 		t.Run(name, func(t *testing.T) {
 			port := sessionmocks.NewMockPort(t)
 			port.EXPECT().ClearQueuedUser(mock.Anything).Return(clearErr).Once()
-			i := newPinnedRecallInteractive(t)
-			i.port = port
-			expanded := i.consumePinnedSkills("queued draft")
-			i.portQueue = []session.QueuedInput{{ID: "1", Input: session.Input{Text: expanded}}}
+			i := newQueuePortInteractive(t, port, session.Snapshot{
+				Queue: []session.QueuedInput{{ID: "1", Input: session.Input{Text: "queued draft"}}},
+			}, InteractiveConfig{})
 			i.portClearQueuedUser(context.Background())
 			select {
 			case fn := <-i.loopCalls:
@@ -433,12 +431,9 @@ func TestPortClearQueuedUserReleasesPinsOnlyOnSuccess(t *testing.T) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("no loop call")
 			}
-			next := i.consumePinnedSkills("next draft")
 			if clearErr == nil {
-				require.Equal(t, 1, strings.Count(next, "Inspect carefully."))
 				require.Equal(t, "queue cleared", i.statusOK)
 			} else {
-				require.Equal(t, "next draft", next, "failed clear must keep pins consumed by the queued draft")
 				require.Contains(t, i.statusErr, "clear queue: boom")
 				require.Empty(t, i.statusOK)
 			}

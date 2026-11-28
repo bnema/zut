@@ -123,13 +123,10 @@ func (m *finderModel) decorateLive(raw []finderItem) []finderItem {
 	return append(top, out...)
 }
 
-// loadFinderLive fetches daemon sessions once for the open finder (port
-// mode only) and applies them on the Run loop. An error is reported in the
-// status line and leaves the finder without live marks.
+// loadFinderLive fetches daemon sessions once for the open finder and
+// applies them on the Run loop. An error is reported in the status line and
+// leaves the finder without live marks.
 func (i *Interactive) loadFinderLive(ctx context.Context) {
-	if !i.portMode.Load() {
-		return
-	}
 	client := i.SessionClient()
 	if client == nil {
 		return

@@ -389,47 +389,6 @@ func TestSearchReaderClosedBySessionChanges(t *testing.T) {
 		require.False(t, ok)
 	})
 
-	local := func(t *testing.T) (*finderExecLocal, string) {
-		t.Helper()
-		cwd := t.TempDir()
-		l := newFinderExecLocal(t, cwd)
-		path := newTreeTestSession(t, l.root, cwd, finderExecMessages())
-		l.i.applySessionSelection(path)
-		<-l.loaded
-		require.Eventually(t, func() bool { return !l.i.sessionLoadingNow() }, 5*time.Second, time.Millisecond)
-		openReader(t, l.i, []string{"refacto"}, 3)
-		_, ok := readerCur(l.i)
-		require.True(t, ok)
-		return l, path
-	}
-	t.Run("local load", func(t *testing.T) {
-		l, path := local(t)
-		l.i.finishSessionSelection(path, nil)
-		_, ok := readerCur(l.i)
-		require.False(t, ok)
-	})
-	t.Run("import", func(t *testing.T) {
-		l, path := local(t)
-		l.i.doSessionImport(path)
-		<-l.loaded
-		_, ok := readerCur(l.i)
-		require.False(t, ok, l.i.statusErr)
-	})
-	t.Run("tree", func(t *testing.T) {
-		l, path := local(t)
-		target := sessionTreeTarget{SourcePath: path, EffectiveIndex: 1, SelectionBoundary: 2, Role: provider.RoleAssistant, Boundary: sessionTreeMessageBoundary}
-		l.i.applySessionTreeTarget(target, 1)
-		require.Empty(t, l.i.statusErr)
-		<-l.loaded
-		_, ok := readerCur(l.i)
-		require.False(t, ok)
-	})
-}
-
-func (i *Interactive) sessionLoadingNow() bool {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	return i.sessionLoading
 }
 
 // drainReader applies a pending reader build, if one is in flight.

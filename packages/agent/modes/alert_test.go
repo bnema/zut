@@ -2,9 +2,9 @@ package modes
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -56,24 +56,15 @@ func (*alertTestTerminal) PeekByteTimeout(time.Duration) (byte, bool, error) {
 }
 func (*alertTestTerminal) SetNonblock(bool) error { return nil }
 
-func TestInteractiveAlertUsesSharedTerminalPolicy(t *testing.T) {
-	term := &alertTestTerminal{}
-	i := &Interactive{cfg: InteractiveConfig{Terminal: term}}
-
-	i.Alert("question-ext", extproto.AlertRequest{Kind: extproto.AlertKindBell, Reason: "question_ready"})
-	if got := term.String(); got != "\a" {
-		t.Fatalf("alert output = %q, want standalone BEL", got)
-	}
-}
-
-func TestInteractiveAlertRespectsDisabledPolicy(t *testing.T) {
-	term := &alertTestTerminal{}
-	disabled := false
-	i := &Interactive{cfg: InteractiveConfig{Terminal: term, TerminalAlertsEnabled: &disabled}}
-
-	i.Alert("question-ext", extproto.AlertRequest{Kind: extproto.AlertKindBell, Reason: "question_ready"})
-	if got := term.String(); got != "" {
-		t.Fatalf("disabled alert output = %q, want empty", got)
+func TestInteractiveExtensionAlertUsesTerminalPolicy(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		term := &alertTestTerminal{}
+		i := NewInteractive(InteractiveConfig{Terminal: term, TerminalAlertsEnabled: &enabled})
+		i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvExtAlert, Data: session.ExtAlertEvent{Alert: extproto.AlertRequest{Kind: extproto.AlertKindBell, Reason: "question_ready"}}})
+		i.redraw()
+		if got := strings.Contains(term.String(), "\a"); got != enabled {
+			t.Errorf("extension bell = %t, want %t", got, enabled)
+		}
 	}
 }
 
@@ -233,7 +224,6 @@ func TestMainAlertReasonPolicy(t *testing.T) {
 		err        error
 		turnErr    error
 		stop       provider.StopReason
-		awaiting   bool
 		queued     bool
 		rescue     bool
 		recovering bool
@@ -250,11 +240,10 @@ func TestMainAlertReasonPolicy(t *testing.T) {
 		{name: "queued", ctx: context.Background(), stop: provider.StopEnd, queued: true},
 		{name: "recovering", ctx: context.Background(), stop: provider.StopError, recovering: true},
 		{name: "auto compacting", ctx: context.Background(), stop: provider.StopEnd, auto: true},
-		{name: "startup pre", ctx: context.Background(), stop: provider.StopEnd, awaiting: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := mainAlertReason(tt.ctx, tt.err, tt.turnErr, tt.stop, tt.awaiting, tt.queued, tt.rescue, tt.recovering, tt.auto)
+			got := mainAlertReason(tt.ctx, tt.err, tt.turnErr, tt.stop, tt.queued, tt.rescue, tt.recovering, tt.auto)
 			if got != tt.want {
 				t.Fatalf("mainAlertReason() = %q, want %q", got, tt.want)
 			}
@@ -287,18 +276,26 @@ func TestTerminalAlertsSettingDefaultsEnabledAndToggles(t *testing.T) {
 }
 
 func TestConfirmationAlertsAtEnqueue(t *testing.T) {
+	pending := session.PendingRequest{ID: "c1", Kind: "confirm", Confirm: &core.ToolCallConfirmation{ID: "call", Name: "bash"}}
 	for _, enabled := range []bool{true, false} {
 		for _, side := range []bool{false, true} {
 			term := &alertTestTerminal{}
-			i := &Interactive{cfg: InteractiveConfig{Terminal: term, TerminalAlertsEnabled: &enabled}, confirmDialog: newConfirmDialog(), dirty: make(chan struct{}, 1)}
-			call := core.ToolCallConfirmation{ID: "call", Name: "bash"}
+			i := NewInteractive(InteractiveConfig{Terminal: term, TerminalAlertsEnabled: &enabled, Port: sessionmocks.NewMockPort(t)})
+			d := i.btwDialog
+			rem := &btwRemote{port: sessionmocks.NewMockPort(t), turn: 0}
 			if side {
-				i.btwDialog = &btwDialog{active: true, generation: 1, turns: []btwTurn{{Tools: []tui.ToolCallView{{ID: "call", Name: "bash"}}}}}
-				call.Origin = btwOrigin(1)
+				d.mu.Lock()
+				d.active, d.generation, d.remote = true, 1, rem
+				d.turns = []btwTurn{{Tools: []tui.ToolCallView{{ID: "call", Name: "bash"}}}}
+				d.mu.Unlock()
+				d.handleRemotePending(rem, 1, session.Event{Kind: session.EvPending, Data: session.PendingEvent{Pending: pending}})
+			} else {
+				i.mu.Lock()
+				i.portPending = []session.PendingRequest{pending}
+				i.mu.Unlock()
+				i.syncPortDialogs()
 			}
-			done := make(chan core.ConfirmDecision, 1)
-			go func() { done <- i.ConfirmToolCall(call) }()
-			<-i.dirty
+			require.True(t, i.confirmDialog.Active(), "enabled=%v side=%v: confirmation not shown", enabled, side)
 			want := ""
 			if enabled {
 				want = "\a"
@@ -306,16 +303,19 @@ func TestConfirmationAlertsAtEnqueue(t *testing.T) {
 			if got := term.String(); got != want {
 				t.Fatalf("enabled=%v side=%v: %q, want %q", enabled, side, got, want)
 			}
-			i.confirmDialog.CancelAll("test")
-			<-done
 			if side {
-				call.Origin = btwOrigin(2)
-				if i.ConfirmToolCall(call).Allow {
-					t.Fatal("stale request allowed")
-				}
+				// A pending request from a replaced side session is dropped
+				// without ringing.
+				stale := pending
+				stale.ID = "c2"
+				d.handleRemotePending(rem, 2, session.Event{Kind: session.EvPending, Data: session.PendingEvent{Pending: stale}})
 				if term.String() != want {
 					t.Fatal("stale request rang")
 				}
+				d.mu.Lock()
+				staleShown := rem.pending[btwPendingID(2, "c2")]
+				d.mu.Unlock()
+				require.False(t, staleShown, "stale request was recorded")
 			}
 		}
 	}
@@ -356,34 +356,14 @@ func TestLoadedGoalsDoNotAlert(t *testing.T) {
 	}
 }
 
-// Reuse the scripted two-request client, but return a goal transition from
-// its tool so the real /btw agent sink must route an EvToolResult.
-type alertGoalTool struct {
-	btwEchoTool
-	status core.GoalStatus
-}
-
-func (t *alertGoalTool) Execute(context.Context, json.RawMessage, func(string)) (core.ToolResult, error) {
-	return core.ToolResult{Details: toolspkg.GoalUpdate{Status: t.status, Reason: "needs help"}}, nil
-}
-
 func TestBtwGoalUpdateDoesNotAlertMainSession(t *testing.T) {
 	for _, status := range []core.GoalStatus{core.GoalBlocked, core.GoalPaused} {
 		term := &alertTestTerminal{}
-		client := &btwToolTestClient{done: make(chan struct{})}
-		ag := core.NewAgent(client, "test-model", "", core.Registry{"echo": &alertGoalTool{status: status}})
-		i := NewInteractive(InteractiveConfig{Agent: ag, Terminal: term, CWD: t.TempDir(), Theme: tui.Dark})
+		i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t), Terminal: term, CWD: t.TempDir(), Theme: tui.Dark})
 		i.goalStatus = core.GoalActive
-		i.openBtwDialog([]string{"update goal"})
-		timeout := time.NewTimer(5 * time.Second)
-		defer timeout.Stop()
-		for i.btwDialog.Loading() {
-			select {
-			case <-i.dirty:
-			case <-timeout.C:
-				t.Fatal("side-chat turn did not complete")
-			}
-		}
+		fork := openBtwFork(t, i.btwDialog, "update goal", i.invalidate)
+		fork.echoToolTurn(core.ToolResult{Details: toolspkg.GoalUpdate{Status: status, Reason: "needs help"}})
+		fork.waitIdle(t, i.btwDialog)
 		i.btwDialog.mu.Lock()
 		tools := i.btwDialog.turns[0].Tools
 		if len(tools) != 1 || !tools[0].Done || tools[0].Error {

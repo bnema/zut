@@ -22,6 +22,7 @@ func goalStore(t *testing.T, initial *core.SessionGoal) (*sessionmocks.MockSessi
 	store.EXPECT().CurrentSessionPath().Return("")
 	store.EXPECT().CurrentPlan().Return(nil)
 	store.EXPECT().CurrentGoal().RunAndReturn(func() *core.SessionGoal { return g })
+	store.EXPECT().CurrentGoalHistory().Return(nil).Maybe()
 	store.EXPECT().PersistGoal(mock.Anything).RunAndReturn(func(v *core.SessionGoal) error { g = v; return nil }).Maybe()
 	store.EXPECT().PersistGoalRuntime(mock.Anything).RunAndReturn(func(v *core.SessionGoal) error { g = v; return nil }).Maybe()
 	return store, &g
@@ -153,6 +154,7 @@ func TestGoalToolResultsReloadWithoutPersisting(t *testing.T) {
 			store := sessionmocks.NewMockSessionStore(t)
 			g := &core.SessionGoal{ID: "old", MissionID: "mission", Objective: "work", Status: core.GoalActive}
 			store.EXPECT().CurrentGoal().RunAndReturn(func() *core.SessionGoal { return g })
+			store.EXPECT().CurrentGoalHistory().Return(nil)
 			store.EXPECT().CurrentPlan().Return(nil)
 			store.EXPECT().CurrentSessionPath().Return("")
 			c := session.GoalTestController(t, store, 0)
@@ -178,6 +180,8 @@ func TestGoalSavePublishesAssignedIdentity(t *testing.T) {
 	store := sessionmocks.NewMockSessionStore(t)
 	var g *core.SessionGoal
 	store.EXPECT().CurrentGoal().RunAndReturn(func() *core.SessionGoal { return g })
+	history := []core.SessionGoal{{ID: "prior", Objective: "earlier", Status: core.GoalDone}}
+	store.EXPECT().CurrentGoalHistory().Return(history)
 	store.EXPECT().CurrentPlan().Return(nil)
 	store.EXPECT().CurrentSessionPath().Return("")
 	store.EXPECT().PersistGoal(mock.Anything).RunAndReturn(func(v *core.SessionGoal) error {
@@ -194,6 +198,8 @@ func TestGoalSavePublishesAssignedIdentity(t *testing.T) {
 	require.NoError(t, c.SetGoal(context.Background(), session.GoalCommand{Op: "set", Objective: "work"}))
 	ev := <-events
 	got := ev.Data.(session.GoalEvent).Goal
+	// The event carries the persisted history so clients stay current.
+	require.Equal(t, history, ev.Data.(session.GoalEvent).History)
 	require.Equal(t, "assigned", got.ID)
 	require.Equal(t, "mission", got.MissionID)
 	require.Equal(t, 7, got.Ordinal)

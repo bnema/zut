@@ -281,6 +281,11 @@ slot: opening another panel replaces the visible one without notifying
 the previous owner. Extension handlers must honor cancellation and must not
 rely on simultaneous panels.
 
+In the attached TUI, when an opt-in panel action runs a slash command,
+it leaves the editor draft intact. Commands that require an idle session,
+such as changing directories, first cancel active work and wait for the
+session to report idle. Switching sessions discards the waiting command.
+
 The Go SDK provides a context-aware handler:
 
 ```go

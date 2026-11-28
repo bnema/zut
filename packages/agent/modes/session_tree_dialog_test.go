@@ -653,3 +653,16 @@ func TestSessionTreeRowColorsMetadataApartFromText(t *testing.T) {
 	require.Len(t, cols, 2)
 	require.Equal(t, cols[0], cols[1])
 }
+
+// Forking at a pin-expanded prompt drafts what the user typed, not the
+// preloaded skill bodies.
+func TestCompleteUserDraftUsesRawPinnedPrompt(t *testing.T) {
+	msg := provider.Message{
+		Role:    provider.RoleUser,
+		Content: []provider.Content{provider.TextBlock{Text: "<pinned skill bodies>\n\nreview this"}},
+		Meta:    map[string]string{session.SkillPinsRawMetaKey: "review this"},
+	}
+	if got := completeUserDraft(msg); got != "review this" {
+		t.Fatalf("draft = %q, want raw prompt", got)
+	}
+}

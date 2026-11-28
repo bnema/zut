@@ -120,7 +120,7 @@ func TestAskQuestionsContextCancellationDismisses(t *testing.T) {
 }
 
 func TestQuestionInputFocusAfterConfirmation(t *testing.T) {
-	i := newConfirmationInputInteractive()
+	i := newConfirmationInputInteractive(t)
 	r := i.questionDialog.Enqueue([]tools.Question{{Question: "Q", Options: []tools.QuestionOption{{Label: "A"}}}})
 	confirm := enqueueConfirmation(i)
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyEnter})
@@ -259,7 +259,7 @@ func TestQuestionDialogMultilineRows(t *testing.T) {
 }
 
 func TestQuestionDialogClipboardAndConfirmFocus(t *testing.T) {
-	i := newConfirmationInputInteractive()
+	i := newConfirmationInputInteractive(t)
 	r := i.questionDialog.Enqueue([]tools.Question{{Question: "Free text"}})
 	if !i.confirmChildActive() {
 		t.Fatal("question not recognized as clipboard child")

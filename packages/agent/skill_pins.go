@@ -44,26 +44,6 @@ func userSkillSnapshot(args Args, cwd string, bundled []*skills.Skill) []*skills
 	return skills.VisibleSkills(list)
 }
 
-// preloadSkillPins folds the pinned skills' full bodies into the first prompt
-// of a fresh non-interactive session. Resumed sessions and --no-skill runs
-// return the prompt unchanged. Problems are reported as warnings on
-// diagnostics (stderr), never on protocol output.
-func preloadSkillPins(args Args, fresh bool, prompt string, bundled []*skills.Skill, diagnostics io.Writer) string {
-	if !fresh || args.NoSkill {
-		return prompt
-	}
-	pins, err := loadSkillPins(args.CWD)
-	if err != nil {
-		fmt.Fprintln(diagnostics, "warning:", err)
-		return prompt
-	}
-	selected, warnings := pins.Resolve(userSkillSnapshot(args, args.CWD, bundled))
-	for _, warning := range warnings {
-		fmt.Fprintln(diagnostics, "warning:", warning)
-	}
-	return skills.PreloadPrompt(selected, prompt)
-}
-
 // skillPinProject returns the canonical project key: the absolute starting
 // directory with symlinks resolved when possible (not the Git root).
 func skillPinProject(cwd string) (string, error) {

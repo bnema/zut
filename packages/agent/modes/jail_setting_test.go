@@ -2,29 +2,27 @@ package modes
 
 import (
 	"testing"
+	"time"
 
-	"github.com/bnema/zut/packages/agent/tools"
+	"github.com/stretchr/testify/require"
 )
 
-func TestJailByDefaultSettingUpdatesLiveSandbox(t *testing.T) {
-	sandbox := tools.NewSandbox(t.TempDir())
-	i := &Interactive{
-		cfg: InteractiveConfig{Sandbox: sandbox},
-	}
-
-	i.applySettingToggle("jail_by_default", true)
-	if !sandbox.Locked() {
-		t.Fatal("enabling jail by default did not lock the live sandbox")
-	}
-	if i.cfg.JailByDefault == nil || !*i.cfg.JailByDefault {
-		t.Fatal("interactive config did not record enabled jail default")
-	}
-
-	i.applySettingToggle("jail_by_default", false)
-	if sandbox.Locked() {
-		t.Fatal("disabling jail by default did not unlock the live sandbox")
-	}
-	if i.cfg.JailByDefault == nil || *i.cfg.JailByDefault {
-		t.Fatal("interactive config did not record disabled jail default")
+// jail_by_default is daemon-owned: the toggle sends a session patch and the
+// daemon applies it to the session sandbox.
+func TestJailByDefaultSettingSendsSessionPatch(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		i, port := newPortSettingsInteractive(t, InteractiveConfig{})
+		patches := expectApplySettings(port, nil)
+		i.applySettingToggle("jail_by_default", enabled)
+		select {
+		case patch := <-patches:
+			require.NotNil(t, patch.JailByDefault)
+			require.Equal(t, enabled, *patch.JailByDefault)
+		case <-time.After(5 * time.Second):
+			t.Fatal("ApplySettings was not called")
+		}
+		drainLoopCall(t, i)
+		require.NotNil(t, i.cfg.JailByDefault, "settings dialog mirrors the applied default")
+		require.Equal(t, enabled, *i.cfg.JailByDefault)
 	}
 }

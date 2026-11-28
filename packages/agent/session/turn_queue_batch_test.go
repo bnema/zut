@@ -81,3 +81,14 @@ func TestQueuedUserInputsRunAsOneTurn(t *testing.T) {
 		}
 	}
 }
+
+// A merged batch opts out of pinned skills only when every item does.
+func TestMergeQueuedNoSkillPinsIsConjunction(t *testing.T) {
+	q := func(text string, no bool) QueuedInput {
+		return QueuedInput{Input: Input{Text: text, Origin: InputOriginUser, NoSkillPins: no}}
+	}
+	require.True(t, mergeQueued([]QueuedInput{q("a", true), q("b", true)}).NoSkillPins)
+	require.False(t, mergeQueued([]QueuedInput{q("a", true), q("b", false)}).NoSkillPins)
+	require.False(t, mergeQueued([]QueuedInput{q("a", false), q("b", true)}).NoSkillPins)
+	require.True(t, mergeQueued([]QueuedInput{q("a", true)}).NoSkillPins)
+}

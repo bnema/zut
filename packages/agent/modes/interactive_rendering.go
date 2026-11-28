@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bnema/zut/packages/agent/skills"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -37,22 +36,18 @@ func (i *Interactive) cachedChatLocked(cols int) []string {
 	if i.busy || i.stream.Active() {
 		return i.buildChatLocked(cols)
 	}
-	key := i.chatCacheKeyLocked(cols)
-	if i.chatCacheValid && i.chatCacheKey == key {
-		return append([]string(nil), i.chatCache...)
+	if rows, ok := i.chatCache.full.lookup(i.chatCacheKeyLocked(cols)); ok {
+		return rows
 	}
 	rev := i.renderRevision.Load()
 	chat := i.buildChatLocked(cols)
 	if i.renderRevision.Load() != rev {
 		// State changed while the transcript rendered outside mu; caching
 		// these rows under the new key would pin a stale frame.
-		i.chatCacheValid = false
+		i.chatCache.full.invalidate()
 		return chat
 	}
-	key = i.chatCacheKeyLocked(cols)
-	i.chatCache = append(i.chatCache[:0], chat...)
-	i.chatCacheKey = key
-	i.chatCacheValid = true
+	i.chatCache.full.store(i.chatCacheKeyLocked(cols), chat)
 	return chat
 }
 func (i *Interactive) chatCacheKeyLocked(cols int) chatCacheKey {
@@ -215,8 +210,8 @@ func (i *Interactive) extensionChromeLinesLocked(cols int) []string {
 }
 func (i *Interactive) stableChatRowsLocked(cols int) []string {
 	key := i.chatCacheKeyLocked(cols)
-	if i.stableChatCacheValid && i.stableChatCacheKey == key {
-		return append([]string(nil), i.stableChatCache...)
+	if rows, ok := i.chatCache.stable.lookup(key); ok {
+		return rows
 	}
 
 	renderView := i.view.CloneForRender()
@@ -233,9 +228,7 @@ func (i *Interactive) stableChatRowsLocked(cols int) []string {
 		}
 		rows, anchors := renderView.BuildWithAnchors(cols)
 		rows = append(archived, insertSessionInfoBlocks(rows, anchors, infoBlocks)...)
-		i.stableChatCache = append(i.stableChatCache[:0], rows...)
-		i.stableChatCacheKey = key
-		i.stableChatCacheValid = true
+		i.chatCache.stable.store(key, rows)
 		return append([]string(nil), rows...)
 	}
 	// Markdown, syntax highlighting, and wrapping are the expensive part of
@@ -264,9 +257,7 @@ func (i *Interactive) stableChatRowsLocked(cols int) []string {
 		i.view.AdoptRenderCacheFrom(renderView)
 	}
 
-	i.stableChatCache = append(i.stableChatCache[:0], rows...)
-	i.stableChatCacheKey = key
-	i.stableChatCacheValid = true
+	i.chatCache.stable.store(key, rows)
 	return append([]string(nil), rows...)
 }
 func (i *Interactive) buildChatLocked(cols int) []string {
@@ -373,11 +364,11 @@ func (i *Interactive) buildChatLocked(cols int) []string {
 		chat = append(chat, i.cfg.Theme.FGColor(color, line), "")
 	}
 
-	// Live shell-escape output (!command / entry.pre) streams into the
+	// Live shell-escape output (!command) streams into the
 	// transcript area while the command runs, then is replaced by the
 	// final user-context message when it finishes.
-	if i.shellRunning && i.shellLive != "" {
-		chat = append(chat, strings.Split(strings.TrimRight(i.shellLive, "\n"), "\n")...)
+	if i.shellOverlayCurrentLocked() && i.shellLive != "" {
+		chat = append(chat, strings.Split(strings.TrimRight(tui.SanitizePlainText(i.shellLive), "\n"), "\n")...)
 		chat = append(chat, "")
 	}
 
@@ -531,33 +522,20 @@ func (i *Interactive) publishEditorView() {
 // a /skill: session. Callers hold i.mu and own i.suggest (the Run goroutine,
 // or a direct redraw without a Run loop).
 func (i *Interactive) refreshSuggesterLocked(currentInput string) {
-	i.suggest.SetJailed(i.cfg.Sandbox.Locked())
+	i.suggest.SetJailed(i.portInfo.Jailed != nil && *i.portInfo.Jailed)
 	i.suggest.SetLlamaConfigured(i.llamaConfigured)
-	if i.cfg.Extensions != nil {
-		catalog := i.cfg.Extensions.Commands()
-		extra := make([]slashCommand, 0, len(catalog))
-		for _, c := range catalog {
-			// The popup renders extension commands under a dedicated
-			// "── extensions ───" divider, so the description doesn't
-			// need to repeat the source. If the description is empty,
-			// fall back to the extension name so the row isn't blank.
-			desc := c.Description
-			if strings.TrimSpace(desc) == "" {
-				desc = "(" + c.Extension + ")"
-			}
-			extra = append(extra, slashCommand{
-				Name: "/" + c.Name,
-				Desc: desc,
-			})
-		}
-		i.suggest.SetExtra(extra)
+	// The popup renders extension commands under a dedicated
+	// "── extensions ───" divider, so the description doesn't need to
+	// repeat the source. The session catalog carries no owner name, so an
+	// empty description stays blank.
+	catalog := i.portInfo.ExtensionCommands
+	extra := make([]slashCommand, 0, len(catalog))
+	for _, c := range catalog {
+		extra = append(extra, slashCommand{Name: "/" + c.Name, Desc: c.Description})
 	}
+	i.suggest.SetExtra(extra)
 	if i.suggest.SkillInputStarted(currentInput) {
-		var list []*skills.Skill
-		if i.cfg.SkillSnapshot != nil {
-			list = i.cfg.SkillSnapshot()
-		}
-		i.suggest.SetSkills(list)
+		i.refreshSkillSuggestionsLocked()
 	}
 }
 
@@ -799,18 +777,17 @@ func (i *Interactive) redraw() {
 		Busy:           i.busy,
 		BusyPrefix:     statusBusyPrefix,
 		CWD:            i.cfg.CWD,
-		Locked:         i.cfg.Sandbox.Locked(),
-		NoYolo:         i.cfg.NoYolo,
+		Locked:         i.portInfo.Jailed != nil && *i.portInfo.Jailed,
+		NoYolo:         i.portInfo.NoYolo,
 		GoalStatus:     goalStatus,
 		PlanCurrent:    i.planCurrent,
 		PlanTotal:      i.planTotal,
 		Usage:          i.cumUsage,
-		Subscription:   i.cfg.AuthMethod == "oauth",
+		Subscription:   i.portInfo.AuthMethod == "oauth",
 		WeeklyUsage:    weeklyLimitLabel(i.subLimits, i.cfg.Provider, time.Now()),
 		ContextUsed:    i.lastCtxInput,
 		ContextMax:     ctxMax,
 		AutoCompacting: i.autoCompacting,
-		Telegram:       i.telegramBridge != nil && i.telegramBridge.Active(),
 		Cols:           mainCols,
 	})
 	inputStyle := tui.NormalizeInputStyle(i.cfg.TUIInputStyle)
@@ -849,12 +826,9 @@ func (i *Interactive) redraw() {
 	// in flight. Shown directly above the status bar so they're close
 	// to the editor but don't push the chat around.
 	var queue []string
-	queued := append([]core.QueuedMessage(nil), i.queued...)
+	var queued []core.QueuedMessage
 	for _, q := range i.portQueue {
 		queued = append(queued, core.QueuedMessage{Text: q.Input.Text, Images: q.Input.Images, HostEvent: q.Input.HostEvent})
-	}
-	if i.agent != nil {
-		queued = append(queued, i.agent.PendingQueuedMessages()...)
 	}
 	if len(queued) > 0 {
 		queue = append(queue, "")
@@ -885,7 +859,7 @@ func (i *Interactive) redraw() {
 	// popup is showing.
 	var pinnedSkillLines []string
 	if len(dialog) == 0 && len(suggest) == 0 {
-		pinnedSkillLines = i.skillPins.notice(i.cfg.Theme, mainCols)
+		pinnedSkillLines = skillPinsNotice(i.portInfo.SkillPins, i.cfg.Theme, mainCols)
 	}
 	composeBottom := func(residentSubagentLines []string) (bottom []string, inputStartRow int) {
 		bottom = make([]string, 0, len(suggest)+len(queue)+len(pinnedSkillLines)+len(extensionLines)+len(statusLines)+len(residentSubagentLines)+len(edLines)+9)
@@ -1020,7 +994,7 @@ func (i *Interactive) redraw() {
 		if i.view.TailLimit >= len(i.view.Messages) {
 			i.view.TailLimit = 0 // unbounded
 		}
-		i.chatCacheValid = false
+		i.chatCache.full.invalidate()
 		chat = i.cachedChatLocked(mainCols)
 		for len(chat) > 0 && strings.TrimSpace(chat[len(chat)-1]) == "" {
 			chat = chat[:len(chat)-1]

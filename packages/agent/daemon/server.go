@@ -515,7 +515,6 @@ type portParams struct {
 	Ext          string                     `json:"ext"`
 	PanelID      string                     `json:"panel_id"`
 	Key          extproto.PanelKeyFromHost  `json:"key"`
-	Text         string                     `json:"text"`
 	Advisor      session.AdvisorChange      `json:"advisor"`
 }
 
@@ -555,9 +554,13 @@ func (c *client) port(ctx context.Context, req daemonproto.PortRequest) (any, er
 		return daemonproto.ResidentHistoryData{Items: page.Items, OlderCursor: page.OlderCursor}, err
 	case "sessions_query":
 		return h.SessionsQuery(ctx)
+	case "skill_list":
+		return h.SkillList(ctx)
 	case "subscribe":
 		_, err := c.d.attach(c, req.Session, p.AfterSeq, false)
 		return nil, err
+	case "change_cwd":
+		return nil, c.d.changeCWD(ctx, c, req.Session, p.Path)
 	}
 	if err := c.checkControl(req.Session); err != nil {
 		return nil, err
@@ -607,14 +610,16 @@ func (c *client) port(ctx context.Context, req daemonproto.PortRequest) (any, er
 			return nil, err
 		}
 		return nil, h.SetGoal(ctx, g)
-	case "change_cwd":
-		return nil, h.ChangeCWD(ctx, p.Path)
 	case "set_jail":
 		return nil, h.SetJail(ctx, p.Enabled)
 	case "set_title":
 		return nil, h.SetTitle(ctx, p.Title)
-	case "append_shell_context":
-		return nil, h.AppendShellContext(ctx, p.Text)
+	case "run_shell":
+		var command string
+		if err := json.Unmarshal(p.Command, &command); err != nil {
+			return nil, fmt.Errorf("decode shell command: %w", err)
+		}
+		return h.RunShell(ctx, command)
 	case "toggle_skill_pin":
 		return nil, h.ToggleSkillPin(ctx, p.Name, p.Global)
 	case "reload_extensions":

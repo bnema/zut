@@ -91,7 +91,9 @@ func TestExtensionSlashRouting(t *testing.T) {
 }
 func TestExtensionManagerOperations(t *testing.T) {
 	m := sessionmocks.NewMockExtensionHost(t)
+	m.EXPECT().Commands().Return([]extensions.CommandInfo{{Extension: "a", Name: "cmd", Description: "run it"}}).Once()
 	c, ctx := extController(t, session.Deps{Extensions: m})
+	require.Equal(t, []session.ExtensionCommand{{Name: "cmd", Description: "run it"}}, c.Info().ExtensionCommands)
 	m.EXPECT().SendPanelKey("a", "p", "enter", "text").Return(nil).Once()
 	require.NoError(t, c.ExtensionPanelInput(ctx, "a", "p", extproto.PanelKeyFromHost{Key: "enter", Text: "text"}))
 	c.ExtensionHooks().OpenPanel("a", extproto.PanelSpec{ID: "p"})
@@ -108,7 +110,9 @@ func TestExtensionManagerOperations(t *testing.T) {
 		c.ExtensionHooks().SetStatus("a", "s", "info", "reload callback")
 		return extensions.ReloadStats{Loaded: 1, Ready: 1}
 	}).Once()
+	m.EXPECT().Commands().Return([]extensions.CommandInfo{{Extension: "a", Name: "fresh"}}).Once()
 	require.NoError(t, c.ReloadExtensions(ctx))
+	require.Equal(t, []session.ExtensionCommand{{Name: "fresh"}}, c.Info().ExtensionCommands)
 	snap, err = c.Snapshot(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "reload callback", snap.ExtChrome.Statuses["a"]["s"].Text)
@@ -116,11 +120,25 @@ func TestExtensionManagerOperations(t *testing.T) {
 	m.EXPECT().Invoke(ctx, "cmd", "fail", 30*time.Second).Return(extproto.CommandResponseFromExt{Error: "failed"}, nil).Once()
 	require.EqualError(t, c.InvokeExtensionCommand(ctx, "cmd", "fail"), "failed")
 	m.EXPECT().Reload(ctx, 5*time.Second).Return(extensions.ReloadStats{Errors: []error{errors.New("reload failed")}}).Once()
+	m.EXPECT().Commands().Return(nil).Once()
 	require.EqualError(t, c.ReloadExtensions(ctx), "reload failed")
+	require.Nil(t, c.Info().ExtensionCommands)
 	snap, err = c.Snapshot(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "[extensions] reloaded: 0 stopped, 0 loaded (0 ready), 1 error(s): reload failed", snap.Notes[len(snap.Notes)-1].Text)
 }
+func TestReloadExtensionsRefusesRunningTurn(t *testing.T) {
+	ext := sessionmocks.NewMockExtensionHost(t)
+	ext.EXPECT().Commands().Return(nil).Once()
+	h := newPinHarness(t, session.Deps{Extensions: ext})
+	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "hold the turn"}))
+	stream := h.next(t)
+	// No Reload expectation: the host must not be called while busy.
+	require.ErrorIs(t, h.c.ReloadExtensions(h.ctx), session.ErrBusy)
+	stream.finish()
+	h.waitIdle(t)
+}
+
 func TestExtensionRemovals(t *testing.T) {
 	c, ctx := extController(t, session.Deps{})
 	h := c.ExtensionHooks()
@@ -260,4 +278,31 @@ func TestExtensionShutdownCancelsRunningDomainOp(t *testing.T) {
 	h.SubmitSlash("/compact")
 	h.Notify("a", "info", "after")
 	session.ExtShutdown(c) // idempotent
+}
+
+func TestExtensionCommandRefreshPublishesOnlyChanges(t *testing.T) {
+	host := sessionmocks.NewMockExtensionHost(t)
+	host.EXPECT().Commands().Return(nil).Once()
+	c, ctx := extController(t, session.Deps{Extensions: host})
+	initial, err := c.Snapshot(ctx)
+	require.NoError(t, err)
+	events, err := c.Subscribe(ctx, initial.Seq)
+	require.NoError(t, err)
+	host.EXPECT().Commands().Return([]extensions.CommandInfo{{Name: "z"}, {Name: "a", Description: "late"}}).Once()
+	c.RequestExtensionCommandRefresh()
+	var event session.Event
+	select {
+	case event = <-events:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	want := []session.ExtensionCommand{{Name: "a", Description: "late"}, {Name: "z"}}
+	require.Equal(t, session.EvInfo, event.Kind)
+	require.Equal(t, want, event.Data.(session.InfoEvent).Info.ExtensionCommands)
+	require.Equal(t, want, c.Info().ExtensionCommands)
+	host.EXPECT().Commands().Return([]extensions.CommandInfo{{Name: "a", Description: "late"}, {Name: "z"}}).Once()
+	c.RequestExtensionCommandRefresh()
+	unchanged, err := c.Snapshot(ctx) // actor drains pending notifications before snapshot
+	require.NoError(t, err)
+	require.Equal(t, event.Seq, unchanged.Seq, "unchanged catalog must not publish")
 }

@@ -160,6 +160,12 @@ func runTUIWithClientLog(ctx context.Context, c *daemonclient.Client, attachID s
 	}
 	logPhase("attached", "session", attachID)
 	cfg := tuiClientConfig(out, launch)
+	// Update and changelog checks describe this binary, so they use the
+	// client's own build version; `zut attach` passes none and skips them.
+	if version != "" && isDevVersion(version) {
+		fmt.Fprintln(out, "zut:", devVersionNotice)
+	}
+	cfg.UpdateInfoChan, cfg.ChangelogChan, cfg.OnChangelogDismiss = tuiStartupChecks(version)
 	cfg.Version = version
 	if cfg.Version == "" {
 		cfg.Version = c.DaemonVersion()
@@ -176,6 +182,41 @@ func runTUIWithClientLog(ctx context.Context, c *daemonclient.Client, attachID s
 		return 1
 	}
 	return 0
+}
+
+// tuiStartupChecks starts the async update check and changelog lookup for
+// this binary's version. Development builds and an unknown version (empty,
+// as `zut attach` passes) get nil channels and no dismiss hook: no network,
+// no config writes. On the first-ever launch the changelog marker is seeded
+// silently instead of showing release notes.
+func tuiStartupChecks(version string) (<-chan modes.UpdateInfo, <-chan modes.ChangelogPayload, func()) {
+	if isDevVersion(version) {
+		return nil, nil, nil
+	}
+	updates := make(chan modes.UpdateInfo, 1)
+	go func() {
+		defer close(updates)
+		src := <-CheckForUpdateAsync(config.ZutHome(), version)
+		updates <- modes.UpdateInfo{Current: src.Current, Latest: src.Latest, Available: src.Available, URL: src.URL}
+	}()
+	changelog := make(chan modes.ChangelogPayload, 1)
+	go func() {
+		defer close(changelog)
+		cfg, _ := config.Load()
+		if cfg.LastChangelogShown == "" {
+			SeedChangelogVersion(version)
+			return
+		}
+		if !ShouldShowChangelog(version, cfg) {
+			return
+		}
+		info := <-FetchChangelogAsync(version)
+		if info.Body == "" {
+			return
+		}
+		changelog <- modes.ChangelogPayload{Version: info.Version, Body: info.Body, URL: info.URL}
+	}()
+	return updates, changelog, func() { _ = MarkChangelogShown(version) }
 }
 
 // tuiClientConfig fills the presentation fields runInteractive derives from
@@ -234,6 +275,12 @@ func tuiClientConfig(out io.Writer, launch *session.CreateSpec) modes.Interactiv
 		LoggedInProviders:          modelPickerProviders,
 		AuthManager:                auth.NewManager(AuthStoreFor()),
 		SetKimiCLIFallbackDisabled: SetKimiCLIFallbackDisabled,
+		// /model catalog refreshes run in the client, which owns the
+		// picker's in-process catalog.
+		LlamaCPPConfig:              ResolveLlamaCPPConfig,
+		RefreshLlamaCPPModels:       RefreshLlamaCPPModels,
+		RefreshCustomProviderModels: RefreshCustomProviderModels,
+		CustomDiscoveryConfigured:   CustomDiscoveryConfigured,
 	}
 	// Only project limits of a session this TUI created. For an attachment,
 	// local flags cannot describe the session's grants; the daemon enforces
@@ -242,6 +289,9 @@ func tuiClientConfig(out io.Writer, launch *session.CreateSpec) modes.Interactiv
 		args, err := ParseArgs(launch.Args)
 		if err == nil { // Creation already validated these arguments.
 			applyZutfileSpec(&args, launch.Zutfile)
+			// A positional prompt pre-fills the editor of the session this
+			// TUI created; it is never auto-submitted.
+			ui.InitialInput = args.Prompt
 			// The Finder and forks use the namespace this session was created in.
 			ui.SessionsRoot = agentSessionsRoot(config.ZutHome(), args)
 			web := webSearchToolAllowedForSession(args)

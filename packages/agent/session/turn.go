@@ -115,7 +115,9 @@ func (c *Controller) Submit(ctx context.Context, in Input) error {
 		if c.isBusy() {
 			human := !in.HostEvent && (in.Origin == InputOriginUser || in.Origin == InputOriginTelegram)
 			steer := in.Mode == SubmitModeSteer || (human && (in.Mode == SubmitModeAuto || in.Mode == ""))
-			if steer && c.turn.busy && c.turn.agent != nil && len(in.Hidden) == 0 {
+			// Armed pins expand at turn start; steering would bypass it, so
+			// the first eligible prompt queues instead.
+			if steer && c.turn.busy && c.turn.agent != nil && len(in.Hidden) == 0 && !c.skillPinsHoldSteer(in) {
 				c.turn.next++
 				c.turn.agent.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: in.HostEvent, SubmissionSequence: c.turn.next})
 				c.publishQueue()
@@ -140,6 +142,10 @@ func (c *Controller) Submit(ctx context.Context, in Input) error {
 // pending interactions.
 func (c *Controller) Abort(ctx context.Context) error {
 	return c.call(ctx, func() {
+		if c.shellCancel != nil {
+			c.shellCancel()
+			return
+		}
 		if c.compactSeam.compacting() {
 			c.compactSeam.abortCompaction()
 			return
@@ -262,7 +268,7 @@ func (c *Controller) startTurn(in Input) error { return c.runTurn(in, false) }
 
 func (c *Controller) runTurn(in Input, continuing bool) error {
 	c.cancelPrediction()
-	if c.turn.busy {
+	if c.turn.busy || c.shellCancel != nil {
 		return ErrBusy
 	}
 	if c.compactSeam.compacting() {
@@ -300,9 +306,12 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 	if !continuing {
 		ag.ResetRepetitionGuard()
 		c.applyScheduledGuard(ag, in.Origin)
-		if transform := c.deps.FirstPromptTransform; transform != nil && !in.HostEvent && in.Origin == InputOriginUser {
-			c.deps.FirstPromptTransform = nil
-			in.Text = transform(in.Text)
+		if c.skillPinsPending(in) {
+			raw := in.Text
+			in.Text = c.consumeSkillPins(raw)
+			if in.Text != raw {
+				in.skillPinsRaw = &raw
+			}
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -346,7 +355,11 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 			ag.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: true})
 			err = ag.Continue(ctx, sink)
 		} else {
-			err = ag.Prompt(ctx, in.Text, in.Images, sink)
+			var meta map[string]string
+			if in.skillPinsRaw != nil {
+				meta = map[string]string{SkillPinsRawMetaKey: *in.skillPinsRaw}
+			}
+			err = ag.PromptWithMeta(ctx, in.Text, in.Images, meta, sink)
 		}
 		callbacks.push(func() { c.residentSeam.residentsRunEnded(); c.finishTurn(ctx, err); close(callbacks.finished) })
 		close(finished)
@@ -499,6 +512,8 @@ func mergeQueued(items []QueuedInput) Input {
 	texts := make([]string, 0, len(items))
 	merged.Images = nil
 	for _, q := range items {
+		// The batch opts out of pinned skills only when every item does.
+		merged.NoSkillPins = merged.NoSkillPins && q.Input.NoSkillPins
 		if t := strings.TrimSpace(q.Input.Text); t != "" {
 			texts = append(texts, t)
 		}
@@ -645,7 +660,7 @@ func projectionChanged(a, b turnInfoProjection) bool {
 
 // isBusy reports a running turn, a pending turn rescue or an in-flight compaction.
 func (c *Controller) isBusy() bool {
-	return c.turn.busy || c.turn.rescuing || c.compactSeam.compacting()
+	return c.shellCancel != nil || c.turn.busy || c.turn.rescuing || c.compactSeam.compacting()
 }
 
 // endRescue runs on the actor when the turn rescue completes.
@@ -705,7 +720,7 @@ func (c *Controller) ensureAgent() error {
 	if c.deps.AgentBuilder == nil {
 		return errors.New("session agent builder unavailable")
 	}
-	ag, _, _, err := c.deps.AgentBuilder.BuildAgent()
+	ag, p, m, err := c.deps.AgentBuilder.BuildAgent()
 	if err != nil {
 		return err
 	}
@@ -713,6 +728,10 @@ func (c *Controller) ensureAgent() error {
 		return errors.New("session agent builder returned nil")
 	}
 	c.turn.agent = ag
+	c.deps.Provider, c.deps.Model = p, m
+	if c.deps.AuthMethod != nil && c.authMethod() != c.Info().AuthMethod {
+		c.publishTurnInfo()
+	}
 	return nil
 }
 
@@ -840,42 +859,7 @@ func rescueEligible(err error) bool {
 	return false
 }
 
-// ShellEscapeMetaKey marks user context appended from a client "!command";
-// session titles and the tree skip it like the in-process shell escape did.
+// ShellEscapeMetaKey marks user context appended from a client "!command".
+// Clients use it to keep shell output out of input history and the session
+// tree, and to hide it while the shell overlay shows the same output.
 const ShellEscapeMetaKey = "shell_escape"
-
-// MaxShellContextBytes bounds AppendShellContext. Shell escapes already cap
-// output at the bash tool's 50 KiB; the slack covers the command echo and
-// error/cancel suffixes.
-const MaxShellContextBytes = 64 << 10
-
-// AppendShellContext appends text as user context tagged ShellEscapeMetaKey,
-// the daemon-side twin of the in-process Agent.AppendUserContext path. It is
-// refused while a turn or compaction owns the transcript.
-func (c *Controller) AppendShellContext(ctx context.Context, text string) error {
-	if len(text) > MaxShellContextBytes {
-		return fmt.Errorf("shell context is %d bytes, limit %d", len(text), MaxShellContextBytes)
-	}
-	var result error
-	err := c.call(ctx, func() {
-		if c.turnSeam.isBusy() || c.compactSeam.compacting() {
-			result = ErrBusy
-			return
-		}
-		ag := c.turnSeam.currentAgent()
-		if ag == nil {
-			result = errors.New("session agent unavailable")
-			return
-		}
-		ag.AppendUserContext(text, map[string]string{ShellEscapeMetaKey: "true"})
-		msgs := ag.Messages()
-		if c.deps.SessionStore != nil {
-			c.deps.SessionStore.FlushSession()
-		}
-		c.publishAgent(core.EvUserMessage{Message: msgs[len(msgs)-1]})
-	})
-	if err != nil {
-		return err
-	}
-	return result
-}

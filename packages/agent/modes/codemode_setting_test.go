@@ -26,10 +26,7 @@ func (s *codemodeTestSettingsStore) SetCodemodeEnabled(enabled bool) error {
 
 func TestSettingsCodemodeToggle(t *testing.T) {
 	store := &codemodeTestSettingsStore{}
-	i, _ := newPortSettingsInteractive(t, InteractiveConfig{
-		SettingsStore: store,
-		RefreshTools:  func() error { t.Fatal("codemode must not refresh live tools"); return nil },
-	})
+	i, _ := newPortSettingsInteractive(t, InteractiveConfig{SettingsStore: store})
 	row := settingsRow(t, i, "experimental_codemode")
 	require.Equal(t, "codemode (experimental)", row.label)
 	require.Contains(t, row.desc, "host access")

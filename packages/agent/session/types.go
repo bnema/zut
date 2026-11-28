@@ -3,6 +3,7 @@ package session
 import (
 	"encoding/json"
 	"github.com/bnema/zut/packages/agent/extproto"
+	"github.com/bnema/zut/packages/agent/skills"
 	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
@@ -25,6 +26,13 @@ type InputOrigin string
 
 // SubmitMode identifies a session contract value.
 type SubmitMode string
+
+// ShellResult is the bounded terminal log of a shell escape.
+type ShellResult struct {
+	Output    string `json:"output"`
+	IsError   bool   `json:"is_error"`
+	Cancelled bool   `json:"cancelled"`
+}
 
 // Info is a terminal-free session contract payload.
 type Info struct {
@@ -52,6 +60,11 @@ type Info struct {
 	UpdatedAt       time.Time         `json:"updated_at"`
 	LastUserInputAt time.Time         `json:"last_user_input_at"`
 	SessionPath     string            `json:"session_path"`
+	// Jailed is the live sandbox lock state; nil means unknown.
+	Jailed           *bool  `json:"jailed,omitempty"`
+	NoYolo           bool   `json:"no_yolo,omitempty"`
+	SessionsDisabled bool   `json:"sessions_disabled,omitempty"`
+	AuthMethod       string `json:"auth_method,omitempty"` // Credential classification only.
 	// Profiles lists the model profile slots (empty entry = unassigned).
 	Profiles []QuickModelShortcut `json:"profiles,omitempty"`
 	// ActiveProfile is this session's one-based active slot (0 none).
@@ -62,6 +75,59 @@ type Info struct {
 	// Limits is the account-wide subscription allowance last reported by the
 	// session's provider. Absent when the provider reports none.
 	Limits *provider.SubscriptionLimits `json:"limits,omitempty"`
+	// SkillPins lists pinned skills armed for the next genuine user prompt.
+	// Nil when nothing is pending, or from older daemons.
+	SkillPins *SkillPinsInfo `json:"skill_pins,omitempty"`
+	// ExtensionCommands is the slash-command catalog registered by the
+	// session's extensions. Nil from older daemons and when no extension
+	// command is registered.
+	ExtensionCommands []ExtensionCommand `json:"extension_commands,omitempty"`
+}
+
+// ExtensionCommand is one extension-registered slash command (bare name,
+// without the leading slash).
+type ExtensionCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+// SkillPinsInfo is the pinned-skill preload awaiting the first genuine user
+// prompt of the conversation.
+type SkillPinsInfo struct {
+	Pending []PinnedSkill `json:"pending,omitempty"`
+	// Warnings report pins that could not be resolved or loaded.
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// PinnedSkill is one pending pinned skill and the scopes that pin it.
+type PinnedSkill struct {
+	Name    string `json:"name"`
+	Project bool   `json:"project,omitempty"`
+	Global  bool   `json:"global,omitempty"`
+}
+
+// SkillList is the skill_list reply: the user-visible skills of the session
+// (built-ins excluded) and the pin preferences for its cwd.
+type SkillList struct {
+	CWD    string       `json:"cwd,omitempty"`
+	Skills []SkillEntry `json:"skills"`
+	Pins   skills.Pins  `json:"pins"`
+	// Warnings report pin preferences that could not be loaded; Pins is
+	// empty then and the skills are still listed.
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// SkillEntry is one listed skill. Body is the markdown instructions, sent so
+// the client can view a skill and expand /skill:<name> into its invocation
+// prompt; it is bounded by the SKILL.md files the user installed.
+type SkillEntry struct {
+	Name                   string   `json:"name"`
+	Aliases                []string `json:"aliases,omitempty"`
+	Description            string   `json:"description,omitempty"`
+	Body                   string   `json:"body,omitempty"`
+	Path                   string   `json:"path,omitempty"`
+	Source                 string   `json:"source,omitempty"`
+	DisableModelInvocation bool     `json:"disable_model_invocation,omitempty"`
 }
 
 // Advisor effective modes reported in AdvisorStatus.Effective.
@@ -194,6 +260,12 @@ type Input struct {
 	Mode      SubmitMode            `json:"mode"`
 	Origin    InputOrigin           `json:"origin"`
 	From      *Sender               `json:"from"`
+	// NoSkillPins is set by clients for generated prompts (/study, extension
+	// prompt actions) that must not consume pinned skills. The opt-out
+	// polarity keeps the default behavior for older clients.
+	NoSkillPins bool `json:"no_skill_pins,omitempty"`
+	// Retained on internal retries of an already-expanded prompt.
+	skillPinsRaw *string
 }
 
 // Sender is a terminal-free session contract payload.
@@ -327,6 +399,11 @@ type CreateSpec struct {
 	// chats, which must not forward their transcript). Absent for older
 	// clients.
 	NoAdvisor bool `json:"no_advisor,omitempty"`
+	// Jail sets the new session's live sandbox lock: true locks, false
+	// unlocks, nil keeps the jail_by_default setting. Successors (clear,
+	// fork, picker resume) pass the predecessor's live state so /jail and
+	// /unjail survive them. Absent for older clients.
+	Jail *bool `json:"jail,omitempty"`
 }
 
 // ZutfileSpec is the packaged-agent part of a CreateSpec. Permissions is the

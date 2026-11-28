@@ -26,11 +26,23 @@ import (
 )
 
 // sessionAssemblyProvider is an OpenAI-compatible streaming endpoint; the
-// assembly never needs a turn, so it only answers with a final message.
+// assembly tests only need a final message.
 func sessionAssemblyProvider(t *testing.T) *httptest.Server {
 	t.Helper()
+	return sessionAssemblyRecordingProvider(t, nil)
+}
+
+func sessionAssemblyRecordingProvider(t *testing.T, requests chan<- string) *httptest.Server {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
+		body, _ := io.ReadAll(r.Body)
+		if requests != nil {
+			select {
+			case requests <- string(body):
+			case <-r.Context().Done():
+				return
+			}
+		}
 		w.Header().Set("content-type", "text/event-stream")
 		chunk := map[string]any{
 			"choices": []any{map[string]any{"index": 0, "delta": map[string]string{"content": "done"}, "finish_reason": "stop"}},
@@ -130,6 +142,95 @@ func TestSessionCacheTTLOnlyForInteractiveSessions(t *testing.T) {
 	require.Equal(t, provider.PromptCacheTTL1h, sessionCacheTTL(session.CreateSpec{Fork: &session.ForkSpec{}}))
 	require.Empty(t, sessionCacheTTL(session.CreateSpec{Headless: true}))
 	require.Empty(t, sessionCacheTTL(session.CreateSpec{Headless: true, Fork: &session.ForkSpec{}}))
+}
+
+func TestSessionAssemblyPublishesLaunchState(t *testing.T) {
+	sessionAssemblyEnv(t)
+	server := sessionAssemblyProvider(t)
+	cwd := t.TempDir()
+	deps, _ := newTestSessionDeps(t, session.CreateSpec{CWD: cwd, Env: []string{}, Args: append(sessionAssemblyArgs(server), "--no-yolo", "--no-session")})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	c := session.NewController(ctx, deps)
+	defer func() { cancel(); <-c.Done() }()
+	info := c.Info()
+	require.True(t, info.NoYolo)
+	require.True(t, info.SessionsDisabled)
+	require.Empty(t, info.SessionPath)
+	require.Equal(t, "apikey", info.AuthMethod)
+	require.NotNil(t, info.Jailed)
+	require.NoError(t, c.SetJail(ctx, true))
+	require.True(t, deps.Sandbox.Locked())
+	require.NoError(t, c.ChangeCWD(ctx, t.TempDir()))
+	require.True(t, *c.Info().Jailed)
+	require.NoError(t, c.SetJail(ctx, false))
+	require.False(t, deps.Sandbox.Locked())
+}
+
+func TestSessionAssemblyChangeCWDFreshTranscript(t *testing.T) {
+	sessionAssemblyEnv(t)
+	requests := make(chan string, 2)
+	server := sessionAssemblyRecordingProvider(t, requests)
+	deps, _ := newTestSessionDeps(t, session.CreateSpec{CWD: t.TempDir(), Env: []string{}, Args: sessionAssemblyArgs(server)})
+	deps.InitialTitle = "Workspace test" // Keep title generation off the provider.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	c := session.NewController(ctx, deps)
+	defer func() { cancel(); <-c.Done() }()
+
+	prompt := func(text string) string {
+		t.Helper()
+		snap, err := c.Snapshot(ctx)
+		require.NoError(t, err)
+		subCtx, unsubscribe := context.WithCancel(ctx)
+		defer unsubscribe()
+		events, err := c.Subscribe(subCtx, snap.Seq)
+		require.NoError(t, err)
+		require.NoError(t, c.Submit(ctx, session.Input{Text: text, Origin: session.InputOriginUser}))
+		require.Equal(t, "done", waitAssistantText(t, ctx, events))
+		// The streamed turn_end precedes the actor's idle transition.
+		for {
+			ev := nextEvent(t, events)
+			if info, ok := ev.Data.(session.InfoEvent); ok && info.Info.Activity.Kind == "idle" {
+				break
+			}
+		}
+		select {
+		case body := <-requests:
+			require.Contains(t, body, text)
+			return body
+		case <-ctx.Done():
+			t.Fatal("no provider request:", ctx.Err())
+			return ""
+		}
+	}
+
+	const first = "first workspace transcript marker"
+	prompt(first)
+	newCWD := t.TempDir()
+	require.NoError(t, c.ChangeCWD(ctx, newCWD))
+	require.Equal(t, newCWD, c.Info().CWD)
+	require.NotContains(t, prompt("second workspace transcript marker"), first)
+}
+
+// CreateSpec.Jail overrides jail_by_default in both directions before the
+// tools are built; nil keeps the setting.
+func TestSessionAssemblyAppliesCreateSpecJail(t *testing.T) {
+	sessionAssemblyEnv(t)
+	server := sessionAssemblyProvider(t)
+	on, off := true, false
+	require.NoError(t, config.Update(func(c *config.Config) error { c.JailByDefault = &on; return nil }))
+	for _, tc := range []struct {
+		jail *bool
+		want bool
+	}{{nil, true}, {&off, false}, {&on, true}} {
+		deps, _ := newTestSessionDeps(t, session.CreateSpec{CWD: t.TempDir(), Env: []string{}, Args: append(sessionAssemblyArgs(server), "--no-session"), Jail: tc.jail})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		c := session.NewController(ctx, deps)
+		require.Equal(t, tc.want, deps.Sandbox.Locked())
+		require.NotNil(t, c.Info().Jailed)
+		require.Equal(t, tc.want, *c.Info().Jailed)
+		cancel()
+		<-c.Done()
+	}
 }
 
 func TestNewSessionDepsRejectsRelativeCWD(t *testing.T) {
@@ -428,6 +529,45 @@ func TestNewSessionDepsResume(t *testing.T) {
 	}
 }
 
+func TestSessionAssemblyResumedPinsArmAfterChangeCWD(t *testing.T) {
+	home := sessionAssemblyEnv(t)
+	server := sessionAssemblyProvider(t)
+	oldCWD, newCWD := t.TempDir(), t.TempDir()
+	for _, cwd := range []string{oldCWD, newCWD} {
+		dir := filepath.Join(cwd, ".zut", "skills", "workspace-pin")
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: workspace-pin\ndescription: Pin fixture\n---\nWorkspace guidance.\n"), 0o600))
+	}
+	require.NoError(t, toggleSkillPin(oldCWD, "workspace-pin", true))
+	sess, err := core.NewSession(home, oldCWD, "openai", "gpt-5", "test")
+	require.NoError(t, err)
+	require.NoError(t, sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "previous prompt"}}}))
+	require.NoError(t, sess.Close())
+	deps, _ := newTestSessionDeps(t, session.CreateSpec{CWD: oldCWD, Env: []string{}, Args: sessionAssemblyArgs(server), ResumePath: sess.Path})
+	ctx, cancel := context.WithCancel(context.Background())
+	c := session.NewController(ctx, deps)
+	defer func() { cancel(); <-c.Done() }()
+	require.Nil(t, c.Info().SkillPins)
+	require.NoError(t, c.ChangeCWD(ctx, newCWD))
+	require.Equal(t, &session.SkillPinsInfo{Pending: []session.PinnedSkill{{Name: "workspace-pin", Global: true}}}, c.Info().SkillPins)
+}
+
+func TestSessionAssemblyFreshKeylessLaunchArmsPins(t *testing.T) {
+	sessionAssemblyEnv(t)
+	t.Setenv("OPENAI_API_KEY", "")
+	server := sessionAssemblyProvider(t)
+	cwd := t.TempDir()
+	dir := filepath.Join(cwd, ".zut", "skills", "keyless-pin")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: keyless-pin\ndescription: Pin fixture\n---\nWorkspace guidance.\n"), 0o600))
+	require.NoError(t, toggleSkillPin(cwd, "keyless-pin", false))
+	deps, _ := newTestSessionDeps(t, session.CreateSpec{CWD: cwd, Env: []string{}, Args: sessionAssemblyKeylessArgs(server)})
+	ctx, cancel := context.WithCancel(context.Background())
+	c := session.NewController(ctx, deps)
+	defer func() { cancel(); <-c.Done() }()
+	require.Equal(t, &session.SkillPinsInfo{Pending: []session.PinnedSkill{{Name: "keyless-pin", Project: true}}}, c.Info().SkillPins)
+}
+
 func TestNewSessionDepsResumeStoredTitle(t *testing.T) {
 	home := sessionAssemblyEnv(t)
 	server := sessionAssemblyProvider(t)
@@ -657,4 +797,17 @@ func TestLoadSessionClosesReplacedAgentLSP(t *testing.T) {
 	require.NoError(t, err)
 	require.NotSame(t, old, next)
 	waitFakeLSPExit(t, conn)
+}
+
+func TestSessionShellHonorsJailAndBashPermissions(t *testing.T) {
+	sandbox := tools.NewSandbox(t.TempDir())
+	a := &sessionAssembly{sandbox: sandbox, args: Args{CWD: sandbox.Root, Env: []string{}}}
+	runner := sessionShellRunner{a}
+	sandbox.Lock()
+	_, err := runner.RunShell(context.Background(), "cd ..", nil)
+	require.Error(t, err)
+	sandbox.Unlock()
+	sandbox.SetPermissions(&tools.PermissionSet{})
+	_, err = runner.RunShell(context.Background(), "echo hi", nil)
+	require.ErrorContains(t, err, "no bash permission")
 }

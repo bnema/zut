@@ -1,7 +1,9 @@
 package modes
 
 import (
+	"context"
 	"fmt"
+	"github.com/bnema/zut/packages/agent/session"
 	"strings"
 	"testing"
 
@@ -17,36 +19,8 @@ func newNotesTestInteractive() *Interactive {
 	return i
 }
 
-func TestClearNotesRemovesOnlyOwnerNotes(t *testing.T) {
-	i := newNotesTestInteractive()
-
-	i.Notify("kagi", "info", "pending")
-	i.Notify("kagi", "success", "approved")
-	i.Notify("other", "info", "keep me")
-
-	if len(i.extNotes) != 3 {
-		t.Fatalf("expected 3 notes, got %d", len(i.extNotes))
-	}
-
-	i.ClearNotes("kagi")
-
-	if len(i.extNotes) != 1 {
-		t.Fatalf("expected 1 note after clear, got %d: %v", len(i.extNotes), i.extNotes)
-	}
-	if !strings.Contains(i.extNotes[0], "[other] ") {
-		t.Fatalf("expected the surviving note to belong to other, got %q", i.extNotes[0])
-	}
-}
-
-func TestClearNotesNoMatchKeepsNotes(t *testing.T) {
-	i := newNotesTestInteractive()
-	i.Notify("kagi", "info", "pending")
-
-	i.ClearNotes("nope")
-
-	if len(i.extNotes) != 1 {
-		t.Fatalf("expected note to survive, got %d", len(i.extNotes))
-	}
+func applyTestChrome(i *Interactive, chrome session.ExtChrome) {
+	i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvExtChrome, Data: session.ExtChromeEvent{ExtChrome: chrome}})
 }
 
 func TestPersistentExtensionWidgetRowsAreBounded(t *testing.T) {
@@ -55,7 +29,7 @@ func TestPersistentExtensionWidgetRowsAreBounded(t *testing.T) {
 	for idx := range lines {
 		lines[idx] = "line"
 	}
-	i.SetWidget("extension", "widget", "above_input", "Title", lines)
+	applyTestChrome(i, session.ExtChrome{Widgets: map[string]map[string]session.ExtWidget{"extension": {"widget": {Position: "above_input", Title: "Title", Lines: lines}}}})
 
 	i.mu.Lock()
 	got := i.extensionChromeLinesLocked(80)
@@ -70,9 +44,12 @@ func TestPersistentExtensionWidgetRowsAreBounded(t *testing.T) {
 
 func TestPersistentExtensionStatusRowsAreBounded(t *testing.T) {
 	i := newNotesTestInteractive()
+	statuses := map[string]session.ExtStatus{}
 	for n := 0; n < maxExtensionStatusRows+4; n++ {
-		i.SetStatus("extension", fmt.Sprintf("status-%d", n), "info", "line")
+		statuses[fmt.Sprintf("status-%d", n)] = session.ExtStatus{Level: "info", Text: "line"}
 	}
+
+	applyTestChrome(i, session.ExtChrome{Statuses: map[string]map[string]session.ExtStatus{"extension": statuses}})
 
 	i.mu.Lock()
 	got := i.extensionChromeLinesLocked(80)
@@ -87,8 +64,10 @@ func TestPersistentExtensionStatusRowsAreBounded(t *testing.T) {
 
 func TestPersistentExtensionStatusAndWidget(t *testing.T) {
 	i := newNotesTestInteractive()
-	i.SetStatus("sample", "progress", "success", "2/4 tasks checked")
-	i.SetWidget("sample", "plan", "above_input", "Plan", []string{"Current phase: parse", "[ ] read files"})
+	applyTestChrome(i, session.ExtChrome{
+		Statuses: map[string]map[string]session.ExtStatus{"sample": {"progress": {Level: "success", Text: "2/4 tasks checked"}}},
+		Widgets:  map[string]map[string]session.ExtWidget{"sample": {"plan": {Position: "above_input", Title: "Plan", Lines: []string{"Current phase: parse", "[ ] read files"}}}},
+	})
 
 	i.mu.Lock()
 	lines := i.extensionChromeLinesLocked(80)
@@ -106,37 +85,9 @@ func TestPersistentExtensionStatusAndWidget(t *testing.T) {
 		t.Fatalf("widget cache key = %q", widgetKey)
 	}
 
-	i.SetStatus("sample", "progress", "", "")
-	i.ClearWidget("sample", "plan")
+	applyTestChrome(i, session.ExtChrome{})
 	if len(i.extStatuses) != 0 || len(i.extWidgets) != 0 {
 		t.Fatalf("persistent extension chrome was not cleared: statuses=%v widgets=%v", i.extStatuses, i.extWidgets)
-	}
-}
-
-func TestClearExtensionChromeRemovesOnlyTheExitedExtension(t *testing.T) {
-	i := newNotesTestInteractive()
-	i.SetStatus("gone", "progress", "success", "done")
-	i.SetWidget("gone", "plan", "above_input", "Gone", []string{"old"})
-	i.SetStatus("keep", "progress", "info", "still here")
-	i.SetWidget("keep", "plan", "above_input", "Keep", []string{"new"})
-	i.extNotes = []string{"[gone] old note", "[keep] keep note"}
-
-	i.ClearExtensionChrome("gone")
-
-	if _, ok := i.extStatuses["gone"]; ok {
-		t.Fatal("exited extension status survived")
-	}
-	if _, ok := i.extWidgets["gone"]; ok {
-		t.Fatal("exited extension widget survived")
-	}
-	if _, ok := i.extStatuses["keep"]; !ok {
-		t.Fatal("unrelated extension status was removed")
-	}
-	if _, ok := i.extWidgets["keep"]; !ok {
-		t.Fatal("unrelated extension widget was removed")
-	}
-	if got := strings.Join(i.extNotes, "\n"); got != "[keep] keep note" {
-		t.Fatalf("extension notes after cleanup = %q", got)
 	}
 }
 
@@ -144,7 +95,7 @@ func TestInteractiveRedrawPlacesWidgetAboveInput(t *testing.T) {
 	term := &alertTestTerminal{}
 	i := NewInteractive(InteractiveConfig{Terminal: term, Theme: tui.Dark})
 	i.rend.Resize(80, 24)
-	i.SetWidget("sample", "plan", "above_input", "Plan", []string{"[ ] read files"})
+	applyTestChrome(i, session.ExtChrome{Widgets: map[string]map[string]session.ExtWidget{"sample": {"plan": {Position: "above_input", Title: "Plan", Lines: []string{"[ ] read files"}}}}})
 	i.redraw()
 
 	out := stripANSIBytes(term.String())

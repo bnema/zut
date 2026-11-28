@@ -420,14 +420,27 @@ func TestNextPromptEscapeClearsDraftThenDismissesBeforeTreeGesture(t *testing.T)
 }
 
 func TestNextPromptDismissedBySlashSubmit(t *testing.T) {
-	for _, text := range []string{"/he", "/unknown-next-prompt-command"} {
-		t.Run(text, func(t *testing.T) {
-			i, _, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
+	for _, tc := range []struct {
+		text    string
+		session bool // not built in: the session may know a late extension command
+	}{{"/he", false}, {"/unknown-next-prompt-command", true}} {
+		t.Run(tc.text, func(t *testing.T) {
+			i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
+			asked := make(chan struct{})
+			if tc.session {
+				port.EXPECT().InvokeExtensionCommand(mock.Anything, strings.TrimPrefix(tc.text, "/"), "").RunAndReturn(func(context.Context, string, string) error {
+					close(asked)
+					return nil
+				}).Once()
+			}
 			i.ed.SetGhost("shown")
-			i.ed.SetValue(text)
+			i.ed.SetValue(tc.text)
 			i.handleKey(ctx, tui.Key{Kind: tui.KeyEnter})
 			require.True(t, i.ed.IsEmpty())
 			require.Empty(t, i.ed.Ghost())
+			if tc.session {
+				waitClosed(t, asked, "InvokeExtensionCommand")
+			}
 		})
 	}
 }
@@ -435,23 +448,18 @@ func TestNextPromptDismissedBySlashSubmit(t *testing.T) {
 func TestNextPromptDismissedByShellSubmit(t *testing.T) {
 	i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
 	cancelled := blockingPrediction(port)
-	port.EXPECT().AppendShellContext(mock.Anything, mock.MatchedBy(func(out string) bool {
-		return strings.Contains(strings.ReplaceAll(out, "\r\n", "\n"), "\nhello\n")
-	})).Return(nil).Once()
-	done := make(chan struct{})
+	port.EXPECT().RunShell(mock.Anything, "echo hello").Return(session.ShellResult{Output: "hello\n"}, nil).Once()
 	var seq uint64 = 1
 	runNextPromptTurn(ctx, i, &seq, nil, core.EvTurnEnd{Stop: provider.StopEnd})
 	version := startedNextPrompt(t, i)
-	i.mu.Lock()
-	i.pendingIdleWork = append(i.pendingIdleWork, func() { close(done) })
-	i.mu.Unlock()
 	i.ed.SetGhost("shown")
 	i.ed.SetValue("!echo hello")
 	i.handleKey(ctx, tui.Key{Kind: tui.KeyEnter})
 	require.True(t, i.ed.IsEmpty())
 	require.Empty(t, i.ed.Ghost())
 	waitClosed(t, cancelled, "request cancellation")
-	waitClosed(t, done, "shell completion")
+	runLoopCall(t, i)
+	shellContext(i)
 	i.mu.Lock()
 	statusOK, statusErr := i.statusOK, i.statusErr
 	i.mu.Unlock()

@@ -106,7 +106,7 @@ func TestPortSessionsPickDiskCreatesResume(t *testing.T) {
 	r := startSessionsPort(t, client)
 	require.Eventually(t, func() bool { return r.i.SessionInfo().ID == "s1" }, 5*time.Second, 10*time.Millisecond)
 	require.True(t, r.i.canResumeSessionSelection())
-	r.i.loopCalls <- func() { r.i.applySessionSelection("/w/old.jsonl") }
+	r.i.loopCalls <- func() { r.i.portResumeSession("/w/old.jsonl", "") }
 	r.requireSwitched(t, "s3", s3)
 }
 
@@ -177,7 +177,7 @@ func TestPortSessionsPickLiveOwnedDiskAttachesWithoutCreate(t *testing.T) {
 	client.EXPECT().Attach(mock.Anything, session.ID("s2")).Return(s2, nil).Once()
 	r := startSessionsPort(t, client)
 	require.Eventually(t, func() bool { return r.i.SessionInfo().ID == "s1" }, 5*time.Second, 10*time.Millisecond)
-	r.i.loopCalls <- func() { r.i.applySessionSelection("/w/live.jsonl") }
+	r.i.loopCalls <- func() { r.i.portResumeSession("/w/live.jsonl", "") }
 	r.requireSwitched(t, "s2", s2)
 }
 

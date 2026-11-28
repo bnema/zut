@@ -69,7 +69,7 @@ func (i *Interactive) runAdvisorCommand(args []string) {
 	case usage != "":
 		setStatus("", usage)
 		return
-	case !i.portMode.Load():
+	case i.SessionPort() == nil:
 		setStatus("", "advisor: requires a daemon session")
 		return
 	case change == nil:

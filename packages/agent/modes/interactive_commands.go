@@ -6,13 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/skills"
-	"github.com/bnema/zut/packages/agent/tools"
-	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/provider/auth"
 	"github.com/bnema/zut/packages/tui"
@@ -190,30 +188,143 @@ func longestCommonPrefix(ss []string) string {
 	}
 	return prefix
 }
+
+const cancellingSlashStatus = "cancelling current turn…"
+
+type pendingSlash struct {
+	gen uint64
+	seq uint64
+	cmd string
+	run func() bool
+}
+
+// runSlash is the Run loop's entry point for all slash commands.
 func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
-	parts := strings.Fields(cmd)
-	if len(parts) == 0 {
+	head, args := splitSlash(cmd)
+	if !strings.HasPrefix(head, "/") {
 		return false
 	}
+	if !parsedSlashCancelsTurn(head, args) {
+		return i.executeSlash(ctx, cmd, head, args)
+	}
 
-	if isSkillCommand(cmd) {
-		var available []*skills.Skill
-		if i.cfg.SkillSnapshot != nil {
-			available = i.cfg.SkillSnapshot()
+	i.mu.Lock()
+	if !i.turnActiveLocked() {
+		i.mu.Unlock()
+		return i.executeSlash(ctx, cmd, head, args)
+	}
+	port, gen, cancelShell := i.port, i.sessionGen, i.cancelTurn
+	// The same command typed again while parked would run twice on idle
+	// (two /clear calls for one session); keep the first.
+	if !slices.ContainsFunc(i.pendingSlashes, func(p pendingSlash) bool { return p.gen == gen && p.cmd == cmd }) {
+		i.pendingSlashSeq++
+		i.pendingSlashes = append(i.pendingSlashes, pendingSlash{gen: gen, seq: i.pendingSlashSeq, cmd: cmd, run: func() bool {
+			return i.executeSlash(ctx, cmd, head, args)
+		}})
+	}
+	upTo := i.pendingSlashSeq
+	i.statusOK, i.statusErr = cancellingSlashStatus, ""
+	i.mu.Unlock()
+
+	if cancelShell != nil {
+		cancelShell()
+	}
+	i.confirmDialog.CancelAll("turn cancelled")
+	if port != nil {
+		go func() {
+			callCtx, cancel := context.WithTimeout(ctx, i.sessionCallTimeout())
+			defer cancel()
+			if err := port.Abort(callCtx); err != nil {
+				// The turn keeps running: drop what waited on it rather than
+				// firing it unprompted much later.
+				// Commands parked later sent their own Abort and stay.
+				select {
+				case i.loopCalls <- func() {
+					if !i.discardPendingSlashes(gen, upTo, fmt.Errorf("abort: %w", err)) {
+						i.reportSessionError(gen, fmt.Errorf("abort: %w", err))
+					}
+				}:
+				case <-ctx.Done():
+				}
+			}
+		}()
+	}
+	i.invalidate()
+	return false
+}
+
+// drainPendingSlashes runs only on the Run loop, after idle is applied.
+func (i *Interactive) drainPendingSlashes() bool {
+	for {
+		i.mu.Lock()
+		for len(i.pendingSlashes) > 0 && i.pendingSlashes[0].gen != i.sessionGen {
+			i.pendingSlashes[0] = pendingSlash{}
+			i.pendingSlashes = i.pendingSlashes[1:]
 		}
-		prompt, _, err := expandSkillCommand(cmd, available)
-		if err != nil {
-			i.mu.Lock()
-			i.statusErr = err.Error()
-			i.statusOK = ""
+		if i.turnActiveLocked() || len(i.pendingSlashes) == 0 {
 			i.mu.Unlock()
 			return false
 		}
-		i.submitOrQueuePrompt(ctx, prompt)
+		next := i.pendingSlashes[0]
+		i.pendingSlashes[0] = pendingSlash{}
+		i.pendingSlashes = i.pendingSlashes[1:]
+		if i.statusOK == cancellingSlashStatus {
+			i.statusOK = ""
+		}
+		i.mu.Unlock()
+		if next.run() {
+			return true
+		}
+		i.invalidate()
+	}
+}
+
+// turnActiveLocked reports a running turn, compaction or shell command: the
+// work Abort cancels. Running residents alone keep the session busy but do not
+// hold back turn-cancelling commands, since Abort does not stop them.
+func (i *Interactive) turnActiveLocked() bool {
+	if i.shellRunning {
+		return true
+	}
+	return i.busy && i.portInfo.Activity.Kind != session.ActivityKindWaitingResidents
+}
+
+// discardPendingSlashes drops the commands parked for session gen up to
+// sequence upTo and reports why. It returns whether any were dropped. Run
+// loop only.
+func (i *Interactive) discardPendingSlashes(gen, upTo uint64, reason error) bool {
+	i.mu.Lock()
+	if gen != i.sessionGen {
+		i.mu.Unlock()
+		return false
+	}
+	before := len(i.pendingSlashes)
+	i.pendingSlashes = slices.DeleteFunc(i.pendingSlashes, func(p pendingSlash) bool { return p.seq <= upTo })
+	if len(i.pendingSlashes) == before {
+		i.mu.Unlock()
+		return false
+	}
+	if len(i.pendingSlashes) == 0 {
+		i.pendingSlashes = nil
+	}
+	if reason != nil {
+		i.statusOK, i.statusErr = "", reason.Error()+"; command dropped"
+	} else if i.statusOK == cancellingSlashStatus {
+		i.statusOK = ""
+	}
+	i.mu.Unlock()
+	i.invalidate()
+	return true
+}
+
+func (i *Interactive) executeSlash(ctx context.Context, cmd, head, args string) (done bool) {
+	if isSkillCommand(head) {
+		i.expandSkillSlash(ctx, cmd)
 		return false
 	}
 
-	switch strings.ToLower(parts[0]) {
+	parts := append([]string{head}, strings.Fields(args)...)
+	switch strings.ToLower(head) {
 	case "/goal":
 		i.portGoalCommand(cmd, parts)
 	case "/exit":
@@ -229,63 +340,12 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 	case "/copy":
 		i.runCopy(ctx, parts[1:])
 	case "/clear":
-		if i.port != nil {
-			i.portClear(ctx)
+		if i.port == nil {
+			i.ReportError(errors.New("clear: no session attached"))
 			return false
 		}
-		// The bound session may still hold a plan core no longer has (a failed or
-		// skipped seed, a stray write). Read it before taking i.mu: the callback
-		// takes the host persistence lock, which must not nest under the mode
-		// lock. It is part of the clear decision so a divergence still clears the
-		// file.
-		persistedPlan := i.cfg.PersistedPlan != nil && i.cfg.PersistedPlan() != nil
-		// Pinned-skill discovery and preference loads are file I/O as well:
-		// prefetch them beside the plan read, publish under the lock below.
-		pinFetch, pinDone := i.lockWithSkillPinFetch()
-		// Read i.agent under i.mu, the same field the locked Agent accessor
-		// returns; the lock-free read this replaced could race a session swap.
-		clearPlan := i.agent != nil && len(i.agent.CurrentPlan()) > 0
-		if i.agent != nil {
-			i.agent.SetMessages(nil)
-			i.agent.ResetRepetitionGuard()
-			i.agent.SetPlan(nil)
-		}
-		i.resetNestedRecapsLocked()
-		i.toolCalls = map[string]*tui.ToolCallView{}
-		i.toolOrder = nil
-		i.stream.Reset()
-		i.statusErr = ""
-		i.statusOK = ""
-		i.helpBlock = nil
-		i.sessionInfoBlocks = nil
-		i.parkedTurn = 0
-		i.parkedTotal = 0
-		i.lastCtxInput = 0
-		i.scrollOffset = 0
-		i.extNotes = nil
-		i.reloadErrors = nil
-		i.planSnapshots = nil
-		i.planCurrent = 0
-		i.planTotal = 0
-		i.planRevision++
-		// A cleared conversation starts over with a fresh terminal title.
-		titleCancel := i.resetSessionTitleLocked()
-		i.view.InvalidateRenderCache()
-		// A cleared conversation gets its pinned skills again.
-		i.armSkillPinsLocked(pinFetch)
-		i.mu.Unlock()
-		pinDone()
-		if titleCancel != nil {
-			titleCancel()
-		}
-		// Persist outside the lock: session writes are file I/O. Only write when
-		// a plan existed in core or on disk, so /clear in --no-session mode stays
-		// a no-op there.
-		if (clearPlan || persistedPlan) && i.cfg.PersistPlan != nil {
-			if err := i.cfg.PersistPlan(nil); err != nil {
-				i.ReportError(fmt.Errorf("clear plan: %w", err))
-			}
-		}
+		i.portClear(ctx)
+		return false
 	case "/help":
 		i.mu.Lock()
 		i.helpBlock = renderHelpBlock(i.cfg.Theme, i.lastCols(), i.llamaConfigured)
@@ -368,12 +428,7 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 	case "/advisor":
 		i.runAdvisorCommand(parts[1:])
 	case "/fast":
-		if i.portMode.Load() {
-			i.portToggleFastMode()
-			break
-		}
-		enabled := i.cfg.FastMode == nil || !*i.cfg.FastMode
-		i.applySettingToggle("fast_mode", enabled)
+		i.portToggleFastMode()
 	case "/orchestrator":
 		enabled := i.cfg.AutoSubagentsEnabled == nil || !*i.cfg.AutoSubagentsEnabled
 		i.applySettingToggle("auto_subagents_enabled", enabled)
@@ -382,17 +437,13 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 	case "/find":
 		i.openFinder(ctx)
 	case "/fork":
-		if i.portMode.Load() {
-			i.portOpenFork()
-			break
-		}
-		i.doSessionFork()
+		i.portOpenFork()
 	case "/jump":
 		i.openJumpDialog(parts[1:])
 	case "/btw":
 		i.openBtwDialog(parts[1:])
 	case "/skills":
-		if i.portMode.Load() && len(parts) >= 3 && strings.EqualFold(parts[1], "pin") {
+		if len(parts) >= 3 && strings.EqualFold(parts[1], "pin") {
 			global := strings.EqualFold(parts[2], "--global")
 			name := strings.Join(parts[2:], " ")
 			if global {
@@ -423,8 +474,8 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 		// been expanded to absolute paths by expandFileChips above).
 		// Dispatched through the normal queue-or-start path so it
 		// behaves identically to typing the prompt by hand.
-		studyPrompt := buildStudyPrompt(strings.TrimSpace(strings.TrimPrefix(cmd, parts[0])), i.cfg.CWD)
-		i.portSubmit(ctx, studyPrompt, nil)
+		studyPrompt := buildStudyPrompt(strings.TrimSpace(args), i.cfg.CWD)
+		i.portSubmitGenerated(ctx, studyPrompt)
 	case "/cd":
 		// Hidden command: switch the running session's cwd. Not in
 		// slash_suggest, not in /help. Used by the workspaces
@@ -436,105 +487,36 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 		// The host's ChangeCWD hook handles validation, session
 		// close + reopen, agent rebuild, sandbox re-rooting, and
 		// re-jail-if-jailed semantics.
-		if i.portMode.Load() {
-			path := strings.TrimSpace(strings.TrimPrefix(cmd, parts[0]))
-			if path == "" {
-				i.mu.Lock()
-				i.statusErr = "/cd: missing path"
-				i.mu.Unlock()
-				break
-			}
-			if !filepath.IsAbs(path) {
-				if base := i.SessionInfo().CWD; base != "" {
-					path = filepath.Join(base, path)
-				}
-			}
-			i.portSettingsCall("/cd", func(ctx context.Context, port session.Port) error {
-				return port.ChangeCWD(ctx, path)
-			})
-			break
-		}
-		if i.cfg.ChangeCWD == nil {
-			i.mu.Lock()
-			i.statusErr = "/cd unavailable: host did not wire ChangeCWD"
-			i.mu.Unlock()
-			break
-		}
-		path := strings.TrimSpace(strings.TrimPrefix(cmd, parts[0]))
+		path := strings.TrimSpace(args)
 		if path == "" {
 			i.mu.Lock()
 			i.statusErr = "/cd: missing path"
 			i.mu.Unlock()
 			break
 		}
-		if err := i.cfg.ChangeCWD(path); err != nil {
-			i.mu.Lock()
-			i.statusErr = "/cd: " + err.Error()
-			i.statusOK = ""
-			i.mu.Unlock()
-			break
+		if !filepath.IsAbs(path) {
+			if base := i.SessionInfo().CWD; base != "" {
+				path = filepath.Join(base, path)
+			}
 		}
-		// ChangeCWD has already updated i.cfg.CWD and swapped the
-		// agent + session. Reset transient TUI state so the new
-		// session opens clean.
-		i.mu.Lock()
-		i.resetNestedRecapsLocked()
-		i.toolCalls = map[string]*tui.ToolCallView{}
-		i.toolOrder = nil
-		i.stream.Reset()
-		i.helpBlock = nil
-		i.sessionInfoBlocks = nil
-		i.parkedTurn = 0
-		i.statusOK = "cwd " + i.cfg.CWD
-		i.statusErr = ""
-		i.mu.Unlock()
-		i.fileSuggest.Reset()
-		i.fileSuggest.SetCWD(i.cfg.CWD)
-		i.invalidate()
+		i.portSettingsCall("/cd", func(ctx context.Context, port session.Port) error {
+			return port.ChangeCWD(ctx, path)
+		})
 	case "/jail":
-		if i.portMode.Load() {
-			i.portSettingsCall("/jail", func(ctx context.Context, port session.Port) error {
-				return port.SetJail(ctx, true)
-			})
-			break
-		}
-		if i.cfg.Sandbox == nil {
-			i.mu.Lock()
-			i.statusErr = "sandbox not available in this build"
-			i.mu.Unlock()
-			break
-		}
-		i.cfg.Sandbox.Lock()
-		i.mu.Lock()
-		i.statusOK = "jailed to " + i.cfg.CWD + " (tools cannot touch paths outside this directory)"
-		i.statusErr = ""
-		i.mu.Unlock()
+		i.portSettingsCall("/jail", func(ctx context.Context, port session.Port) error {
+			return port.SetJail(ctx, true)
+		})
 	case "/unjail":
-		if i.portMode.Load() {
-			i.portSettingsCall("/unjail", func(ctx context.Context, port session.Port) error {
-				return port.SetJail(ctx, false)
-			})
-			break
-		}
-		if i.cfg.Sandbox == nil {
-			i.mu.Lock()
-			i.statusErr = "sandbox not available in this build"
-			i.mu.Unlock()
-			break
-		}
-		i.cfg.Sandbox.Unlock()
-		i.mu.Lock()
-		i.statusOK = "unjailed"
-		i.statusErr = ""
-		i.mu.Unlock()
+		i.portSettingsCall("/unjail", func(ctx context.Context, port session.Port) error {
+			return port.SetJail(ctx, false)
+		})
 	case "/reload-ext":
-		if i.portMode.Load() {
-			i.portSettingsCall("/reload-ext", func(ctx context.Context, port session.Port) error {
-				return port.ReloadExtensions(ctx)
-			})
-			break
-		}
-		i.runReloadExt(ctx)
+		i.mu.Lock()
+		i.dropSkillListLocked()
+		i.mu.Unlock()
+		i.portSettingsCall("/reload-ext", func(ctx context.Context, port session.Port) error {
+			return port.ReloadExtensions(ctx)
+		})
 	case "/telegram", "/tg":
 		if len(parts) >= 2 {
 			i.doTelegram(parts[1])
@@ -555,23 +537,8 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 	case "/subagents":
 		i.runSubagents(ctx, parts[1:])
 	default:
-		// Last-resort fallback: try the extension manager. Built-in
-		// cases above always win; this branch only fires for slash
-		// commands the extension manager registered. Same routing as
-		// the editor's submit-handler dispatch path so the autocomplete
-		// "enter on highlighted suggestion" flow also works.
-		extName := strings.TrimPrefix(parts[0], "/")
-		if i.cfg.Extensions != nil && i.cfg.Extensions.HasCommand(extName) {
-			rest := ""
-			if len(parts) > 1 {
-				rest = strings.Join(parts[1:], " ")
-			}
-			go i.invokeExtensionCommand(ctx, extName, rest)
-			return false
-		}
-		i.mu.Lock()
-		i.statusErr = "unknown command: " + parts[0]
-		i.mu.Unlock()
+		// The daemon catalog feeds completion, not dispatch.
+		i.routeExtensionCommand(ctx, head, args)
 	}
 	return false
 }
@@ -731,7 +698,6 @@ func (i *Interactive) doLogout(target string) {
 	}
 
 	var errs []string
-	clearedCurrent := false
 	for _, p := range providers {
 		var err error
 		switch p {
@@ -752,9 +718,6 @@ func (i *Interactive) doLogout(target string) {
 				continue
 			}
 		}
-		if p == i.cfg.Provider {
-			clearedCurrent = true
-		}
 	}
 
 	llamaConfigured := i.llamaConfigured
@@ -763,43 +726,17 @@ func (i *Interactive) doLogout(target string) {
 		llamaConfigured = err == nil && baseURL != ""
 	}
 
-	if i.portMode.Load() {
-		// The daemon session owns the agent; ask it to re-read credentials
-		// instead of touching the local agent.
-		i.mu.Lock()
-		i.llamaConfigured = llamaConfigured
-		if len(errs) > 0 {
-			i.statusErr = "logout errors: " + strings.Join(errs, "; ")
-		} else {
-			i.statusErr = ""
-			i.statusOK = "logged out of " + strings.Join(providers, ", ")
-		}
-		i.mu.Unlock()
-		i.portReloadCredentials("logout")
-		return
-	}
-
+	// The daemon session owns the agent; ask it to re-read credentials.
 	i.mu.Lock()
 	i.llamaConfigured = llamaConfigured
 	if len(errs) > 0 {
 		i.statusErr = "logout errors: " + strings.Join(errs, "; ")
-		i.mu.Unlock()
-		return
-	}
-	i.statusErr = ""
-	if clearedCurrent {
-		// The running agent was using a credential we just wiped. Drop
-		// it so prompts can't go out with the stale client, and hint at
-		// /login. Close any LSP processes owned by its tools first.
-		if i.agent != nil {
-			_ = tools.CloseLSPManagers(i.agent.ToolsSnapshot())
-		}
-		i.agent = nil
-		i.statusOK = "logged out of " + strings.Join(providers, ", ") + ". type /login to sign back in."
 	} else {
+		i.statusErr = ""
 		i.statusOK = "logged out of " + strings.Join(providers, ", ")
 	}
 	i.mu.Unlock()
+	i.portReloadCredentials("logout")
 }
 func providerSetupInfo(provider string) (string, []string, bool) {
 	const docsURL = "https://raw.githubusercontent.com/bnema/zut/main/docs/providers.md"
@@ -883,9 +820,7 @@ func (i *Interactive) saveLlamaCPPLogin(baseURL, apiKey string) {
 	i.statusOK = "configured llama.cpp router"
 	i.mu.Unlock()
 	i.showLoginResult(true, "")
-	if i.portMode.Load() {
-		i.portReloadCredentials("login")
-	}
+	i.portReloadCredentials("login")
 }
 
 // portReloadCredentials asks the attached daemon session to re-read its
@@ -972,58 +907,8 @@ func (i *Interactive) submitManualOAuthCode(code string) {
 		i.invalidate()
 	}()
 }
-func (i *Interactive) cancelAndWaitForIdle() {
-	i.mu.Lock()
-	busy := i.busy
-	cancel := i.cancelTurn
-	i.mu.Unlock()
-	if !busy {
-		return
-	}
-	if cancel != nil {
-		cancel()
-	}
-	// ConfirmToolCall waits on its response channel rather than the turn
-	// context, so cancellation must also resolve every pending prompt.
-	i.confirmDialog.CancelAll("turn cancelled")
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		i.mu.Lock()
-		done := !i.busy
-		i.mu.Unlock()
-		if done {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
 func (i *Interactive) openBtwDialog(args []string) {
-	if i.portMode.Load() {
-		i.openPortBtwDialog(args)
-		return
-	}
-	i.agentMu.Lock()
-	defer i.agentMu.Unlock()
-	i.mu.Lock()
-	ag := i.agent
-	system := ""
-	if ag != nil {
-		system, _ = ag.PromptConfig()
-	}
-	theme := i.cfg.Theme
-	model := i.cfg.Model
-	cwd := i.cfg.CWD
-	lineInput := tui.NormalizeInputStyle(i.cfg.TUIInputStyle) == tui.InputStyleLines
-	i.mu.Unlock()
-	if ag == nil {
-		i.mu.Lock()
-		i.statusErr = "not logged in. type /login first."
-		i.mu.Unlock()
-		return
-	}
-	seed := strings.TrimSpace(strings.Join(args, " "))
-	i.btwDialog.Open(theme, ag, system, model, cwd, seed, lineInput, i.invalidate)
-	i.invalidate()
+	i.openPortBtwDialog(args)
 }
 
 // openPortBtwDialog opens /btw on a headless fork of the attached daemon
@@ -1060,10 +945,6 @@ func (i *Interactive) openPortBtwDialog(args []string) {
 func (i *Interactive) submitOrQueuePrompt(ctx context.Context, prompt string) {
 	i.portSubmit(ctx, prompt, nil)
 }
-func (i *Interactive) openSkillsDialog() {
-	i.openSkillsDialogWithPins()
-	i.invalidate()
-}
 func (i *Interactive) openJumpDialog(args []string) {
 	if i.view == nil || len(i.view.Messages) == 0 {
 		i.mu.Lock()
@@ -1093,7 +974,7 @@ func (i *Interactive) applyJumpSelection(msgIdx, turnNo int) {
 		if i.view.TailLimit >= len(i.view.Messages) {
 			i.view.TailLimit = 0
 		}
-		i.chatCacheValid = false
+		i.chatCache.full.invalidate()
 	}
 	i.mu.Unlock()
 	chat, anchors := i.view.BuildWithAnchors(cols)
@@ -1152,244 +1033,16 @@ func totalTurnsLocked(msgs []provider.Message) int {
 	return n
 }
 func (i *Interactive) canResumeSessionSelection() bool {
-	if i != nil && i.portMode.Load() {
-		i.mu.Lock()
-		defer i.mu.Unlock()
-		return !i.busy && !i.sessionLoading
-	}
-	if i == nil || i.cfg.LoadSession == nil {
+	if i == nil {
 		return false
 	}
 	i.mu.Lock()
-	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.awaitingStartupPre || i.sessionLoading || i.modelRefreshing
-	queued := i.hasQueuedInputLocked()
-	ag := i.agent
-	i.mu.Unlock()
-	return !busy && !queued && ag != nil && ag.QueuedMessageCount() == 0
-}
-
-func (i *Interactive) applySessionSelection(path string) {
-	if i.portMode.Load() {
-		i.portResumeSession(path, "")
-		return
-	}
-	if i.cfg.LoadSession == nil {
-		i.mu.Lock()
-		i.statusErr = "session loading is not wired in this build"
-		i.mu.Unlock()
-		return
-	}
-	i.mu.Lock()
-	if i.sessionLoading {
-		i.statusErr = "already resuming a session"
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	i.dismissNextPromptLocked()
-	i.sessionLoading = true
-	i.statusOK = "resuming session: " + path
-	i.statusErr = ""
-	i.mu.Unlock()
-	i.invalidate()
-	i.markSessionTitleSwitching()
-
-	go func() {
-		load := i.cfg.LoadSession
-		if i.cfg.LoadSessionContext != nil {
-			ctx := i.runCtx
-			if ctx == nil {
-				ctx = context.Background()
-			}
-			err := i.cfg.LoadSessionContext(ctx, path)
-			i.finishSessionSelection(path, err)
-			return
-		}
-		err := load(path)
-		i.finishSessionSelection(path, err)
-	}()
-}
-
-func (i *Interactive) finishSessionSelection(path string, err error) {
-	defer i.queuePendingFinderJump(path, err)
-	if err != nil {
-		i.restoreFailedSessionTitle()
-		i.mu.Lock()
-		i.sessionLoading = false
-		i.statusErr = err.Error()
-		i.statusOK = ""
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	i.restoreLoadedSessionTitle()
-	i.mu.Lock()
-	i.sessionLoading = false
-	i.closeSearchReaderLocked() // matches index the replaced transcript
-	i.resetNestedRecapsLocked()
-	i.statusOK = "resumed session: " + path
-	i.statusErr = ""
-	i.parkedTurn = 0
-	i.parkedTotal = 0
-	i.scrollOffset = 0
-	// Fresh transcript swapped in: drop the auto-follow baseline so
-	// the next render's follow guard doesn't see the wholesale
-	// length change as a delta and jump the viewport.
-	i.prevChatLen = 0
-	i.prevChatCols = 0
-	i.extNotes = nil
-	i.view.InvalidateRenderCache()
-	if i.agent != nil {
-		i.view.Messages = filterHiddenTranscriptMessages(i.agent.Messages())
-		i.cumUsage = i.agent.Cost()
-		if last := i.agent.LastTurnUsage(); last.InputTokens > 0 || last.CacheReadTokens > 0 || last.CacheWriteTokens > 0 {
-			i.lastCtxInput = last.InputTokens + last.CacheReadTokens + last.CacheWriteTokens
-		} else {
-			i.lastCtxInput = 0
-		}
-		// Snap to the tail again — the swap brought in a fresh
-		// transcript whose markdown / chroma cost we don't want
-		// blocking the redraw.
-		if len(i.view.Messages) > initialResumeTailLimit {
-			i.view.TailLimit = initialResumeTailLimit
-		} else {
-			i.view.TailLimit = 0
-		}
-	}
-	i.mu.Unlock()
-	i.invalidate()
+	defer i.mu.Unlock()
+	return !i.busy && !i.sessionLoading
 }
 
 func (i *Interactive) applyModelSelection(prov, model string) {
-	if i.portMode.Load() {
-		i.portSetModel(prov, model)
-		return
-	}
-	i.swapModel(prov, model, i.cfg.BuildAgentFor, false)
-}
-
-func (i *Interactive) swapModel(prov, model string, builder func(string, string) (*core.Agent, string, string, error), rescue bool) {
-	swap := func() {
-		i.swapModelUnserialized(prov, model, builder, rescue)
-	}
-	if i.cfg.SessionTransition != nil {
-		i.cfg.SessionTransition(swap)
-	} else {
-		swap()
-	}
-}
-
-// swapModelUnserialized reports agent replacement separately from success: a
-// same-provider model change succeeds without replacing the agent.
-func (i *Interactive) swapModelUnserialized(prov, model string, builder func(string, string) (*core.Agent, string, string, error), rescue bool) (replaced, success bool) {
-	if model == "" {
-		return false, false
-	}
-	m, err := provider.FindModel(prov, model)
-	if err != nil {
-		i.mu.Lock()
-		i.statusErr = err.Error()
-		i.mu.Unlock()
-		return false, false
-	}
-	// Same provider AND not a rescue retry: just swap the model on
-	// the existing agent. Mixed-API providers dispatch from model metadata,
-	// so the client remains reusable. Rescue retries always rebuild so a stale
-	// auth header / base URL can't carry over.
-	if !rescue && i.agent != nil && m.Provider == i.cfg.Provider {
-		i.mu.Lock()
-		i.cfg.Model = m.ID
-		i.agent.Model = m.ID
-		// Output budget and context capacity are per model; keeping the
-		// previous model's values can truncate responses or mis-size
-		// compaction. Router clients also retain the selected metadata.
-		if setter, ok := i.agent.Client.(provider.ModelMetadataSetter); ok {
-			setter.SetModelMetadata(m)
-		}
-		i.agent.MaxTokens = m.MaxOutput
-		if m.ContextWindow > 0 {
-			i.agent.ContextWindow = m.ContextWindow
-		}
-		i.statusOK = "model: " + m.ID
-		i.statusErr = ""
-		i.mu.Unlock()
-		if i.cfg.PersistModel != nil {
-			i.cfg.PersistModel(i.cfg.Provider, m.ID)
-		}
-		return false, true
-	}
-	if builder == nil {
-		i.mu.Lock()
-		i.statusErr = "cannot switch provider: no builder configured"
-		i.mu.Unlock()
-		return false, false
-	}
-	// Snapshot the current transcript and cumulative usage BEFORE we
-	// build the replacement agent so we can hand them off. Without
-	// this the user perceives the entire session as wiped on a
-	// cross-provider /model swap.
-	var carryMsgs []provider.Message
-	var carryCost provider.Usage
-	var carryPlan []core.PlanStep
-	if i.agent != nil {
-		carryMsgs = i.agent.Messages()
-		carryCost = i.agent.Cost()
-		carryPlan = i.agent.CurrentPlan()
-	}
-
-	ag, p, md, err := builder(m.Provider, m.ID)
-	if err != nil {
-		i.mu.Lock()
-		i.statusErr = err.Error()
-		i.mu.Unlock()
-		return false, false
-	}
-
-	// Replay the transcript and seed the cost on the freshly-built
-	// agent. Messages travel cleanly between providers because they
-	// use the same provider.Message shape; tool-call ids are local
-	// to a turn so cross-provider continuation never confuses the
-	// new model (it just sees the assistant's reply, no orphan
-	// tool_use blocks because /model swaps are gated to idle state).
-	if len(carryMsgs) > 0 {
-		ag.SetMessages(carryMsgs)
-	}
-	// A provider rebuild is a fresh agent; carry the session-scoped plan over so
-	// the checklist survives a cross-provider /model swap, matching the way the
-	// transcript and cumulative cost are handed off.
-	ag.SetPlan(carryPlan)
-	ag.SeedCost(carryCost)
-
-	if i.agent != nil && i.agent != ag {
-		_ = tools.CloseLSPManagers(i.agent.ToolsSnapshot())
-	}
-	i.agentMu.Lock()
-	i.mu.Lock()
-	i.prepareReplacementAgentLocked(ag)
-	i.agent = ag
-	i.cfg.Provider = p
-	i.cfg.Model = md
-	if rescue {
-		i.statusOK = "rescue retry: switched to " + p + " / " + md + " (ignored --api-key / --base-url)"
-	} else {
-		i.statusOK = "switched to " + p + " / " + md
-	}
-	i.statusErr = ""
-	// Render cache keys are width+content based, so the new agent's
-	// identical messages will reuse the existing entries. Nothing
-	// to invalidate.
-	i.mu.Unlock()
-	i.agentMu.Unlock()
-	// The new agent was built off the base tool registry, so any
-	// dynamically-registered tools need to be reattached. The apply
-	// helpers are no-ops when their feature is inactive, so the
-	// cross-provider path still works on a vanilla setup.
-	i.stripLocalSubagentTools()
-	i.applyTelegramTools(i.telegramBridge != nil)
-	if i.cfg.PersistModel != nil {
-		i.cfg.PersistModel(p, md)
-	}
-	return true, true
+	i.portSetModel(prov, model)
 }
 func (i *Interactive) handleAuthEvent(ev auth.Event) {
 	switch ev.Kind {
@@ -1401,59 +1054,13 @@ func (i *Interactive) handleAuthEvent(ev auth.Event) {
 	case "error":
 		i.showLoginResult(false, ev.Message)
 	case "success":
-		if i.portMode.Load() {
-			// The daemon session owns the agent: skip the local rebuild and
-			// let the daemon reload its credentials.
-			i.mu.Lock()
-			i.statusErr = ""
-			i.statusOK = "logged in to " + ev.Provider + " via " + ev.Method
-			i.mu.Unlock()
-			i.showLoginResult(true, "")
-			i.portReloadCredentials("login")
-			return
-		}
-		// Keep the credential-driven resolve and its final replacement in the
-		// same transition as settings/session changes. Otherwise a build that
-		// started under the old web-search policy could commit afterward.
-		var buildErr error
-		buildAndCommitLogin := func() {
-			ag, prov, model, err := i.cfg.BuildAgent()
-			if err != nil {
-				buildErr = err
-				return
-			}
-			i.agentMu.Lock()
-			i.mu.Lock()
-			oldAgent := i.agent
-			i.prepareReplacementAgentLocked(ag)
-			i.agent = ag
-			i.cfg.Provider = prov
-			i.cfg.Model = model
-			i.statusErr = ""
-			i.statusOK = "logged in to " + ev.Provider + " via " + ev.Method
-			i.mu.Unlock()
-			i.agentMu.Unlock()
-			if oldAgent != nil {
-				_ = tools.CloseLSPManagers(oldAgent.ToolsSnapshot())
-			}
-			i.stripLocalSubagentTools()
-			i.applyTelegramTools(i.telegramBridge != nil)
-			// Authentication can change the provider used by the live
-			// agent. Persist it on the active session just like /model.
-			if i.cfg.PersistModel != nil {
-				i.cfg.PersistModel(prov, model)
-			}
-		}
-		if i.cfg.SessionTransition != nil {
-			i.cfg.SessionTransition(buildAndCommitLogin)
-		} else {
-			buildAndCommitLogin()
-		}
-		if buildErr != nil {
-			i.showLoginResult(false, buildErr.Error())
-			return
-		}
+		// The daemon session owns the agent: let it reload its credentials.
+		i.mu.Lock()
+		i.statusErr = ""
+		i.statusOK = "logged in to " + ev.Provider + " via " + ev.Method
+		i.mu.Unlock()
 		i.showLoginResult(true, "")
+		i.portReloadCredentials("login")
 	}
 }
 
@@ -1506,6 +1113,8 @@ func (i *Interactive) portResumeSession(path, cwd string) {
 	if cwd == "" {
 		cwd = i.SessionInfo().CWD
 	}
+	// A resumed session keeps the jail the user set on the current one.
+	jail := i.SessionInfo().Jailed
 	i.portSwitchAsync("resume", func(ctx context.Context, client SessionClient) (session.ID, error) {
 		// Resolve against the daemon, not the possibly empty or stale picker.
 		infos, err := client.List(ctx)
@@ -1520,7 +1129,7 @@ func (i *Interactive) portResumeSession(path, cwd string) {
 				}
 			}
 		}
-		info, err := client.Create(ctx, session.CreateSpec{CWD: cwd, ResumePath: path})
+		info, err := client.Create(ctx, session.CreateSpec{CWD: cwd, ResumePath: path, Jail: jail})
 		return session.ID(info.ID), err
 	})
 }
@@ -1558,7 +1167,8 @@ func (i *Interactive) portForkSession(upTo int) {
 // portOpenFork opens the fork-point picker over the daemon transcript.
 func (i *Interactive) portOpenFork() {
 	i.mu.Lock()
-	busy := i.busy || i.sessionLoading
+	// Background residents alone do not block a fork (see runSlash).
+	busy := i.turnActiveLocked() || i.sessionLoading
 	msgs := i.view.Messages
 	if busy {
 		i.statusErr, i.statusOK = "fork: wait until the current turn finishes", ""

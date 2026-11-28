@@ -5,7 +5,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/bnema/zut/packages/agent/modes"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 )
@@ -192,11 +191,10 @@ func TestResumePlanSnapshotsUseFullTranscriptBeyondTrimWindow(t *testing.T) {
 	}
 }
 
-// TestResumeSeedsInteractivePlanCountersAndSnapshots covers the CLI resume
-// wiring the Finder resume shares: the candidate agent is seeded from
-// SessionMeta.Plan, and the Interactive reconstructs its counters and per-call
-// snapshot map from the resume result.
-func TestResumeSeedsInteractivePlanCountersAndSnapshots(t *testing.T) {
+// TestResumeSeedsPlanAndSnapshotsForAppendedSession covers a resume of a
+// session whose plan was set by a tool call: the candidate agent is seeded
+// from SessionMeta.Plan and the resume result carries the per-call snapshot.
+func TestResumeSeedsPlanAndSnapshotsForAppendedSession(t *testing.T) {
 	want := []core.PlanStep{
 		{Step: "one", Status: core.PlanCompleted},
 		{Step: "two", Status: core.PlanInProgress},
@@ -226,15 +224,10 @@ func TestResumeSeedsInteractivePlanCountersAndSnapshots(t *testing.T) {
 	}
 	defer candidate.session.Close()
 
-	iv := modes.NewInteractive(modes.InteractiveConfig{
-		Agent:                candidate.agent,
-		CurrentPlan:          candidate.agent.CurrentPlan,
-		InitialPlanSnapshots: candidate.planSnapshots,
-	})
 	if got := candidate.agent.CurrentPlan(); !slices.Equal(got, want) {
 		t.Fatalf("resumed plan = %#v, want %#v", got, want)
 	}
-	if currentStep, total, snapshots := iv.PlanStatus(); currentStep != 2 || total != 2 || snapshots != 1 {
-		t.Fatalf("interactive plan status = %d/%d with %d snapshots, want 2/2 with 1", currentStep, total, snapshots)
+	if got := len(candidate.planSnapshots); got != 1 {
+		t.Fatalf("resume plan snapshots = %d, want 1", got)
 	}
 }

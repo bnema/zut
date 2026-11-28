@@ -71,13 +71,7 @@ func skipArchivedMessage(m provider.Message) bool {
 
 // sessionPathLocked is currentSessionPath for callers holding i.mu.
 func (i *Interactive) sessionPathLocked() string {
-	if i.portMode.Load() {
-		return i.portInfo.SessionPath
-	}
-	if i.cfg.CurrentSessionPath == nil {
-		return ""
-	}
-	return i.cfg.CurrentSessionPath()
+	return i.portInfo.SessionPath
 }
 
 // refreshChatArchiveLocked starts loading the archived history when the
@@ -110,12 +104,9 @@ func (i *Interactive) refreshChatArchiveLocked() {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	a.cancel = cancel
-	gen, flush := a.gen, i.cfg.FlushSession
+	gen := a.gen
 	go func() {
 		defer cancel()
-		if flush != nil {
-			flush()
-		}
 		hist, err := core.ReadArchivedSessionText(ctx, path, core.ArchivedOptions{
 			Skip:  skipArchivedMessage,
 			Limit: initialResumeTailLimit,
@@ -201,7 +192,7 @@ func (i *Interactive) installChatArchiveLocked(hist core.ArchivedHistory) {
 	a.hist, a.budget = hist, budget
 	a.rev++
 	a.renderedOK = false
-	i.stableChatCacheValid = false
+	i.chatCache.stable.invalidate()
 	// The rows land above an already painted chat: repaint it all. Request
 	// it before releasing i.mu so no frame shows the new rows without it.
 	i.requestRendererClear()

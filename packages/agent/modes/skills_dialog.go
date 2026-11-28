@@ -11,7 +11,7 @@ import (
 // skillsDialog lists every discovered skill, shows its pin scopes, and lets
 // the user view the body of one inline. Viewing is read-only — the model loads
 // skills itself via the `skill` tool. Pin persistence is handled by the
-// interactive host (see skillPinState); the dialog only renders the markers.
+// session (see handleSkillPinKey); the dialog only renders the markers.
 type skillsDialog struct {
 	active  bool
 	pins    skills.Pins // last pins loaded by the host, for the [pg] markers
@@ -31,6 +31,14 @@ func (d *skillsDialog) Open(s []*skills.Skill) {
 	d.cursor = 0
 	d.viewing = nil
 	d.scroll = 0
+}
+
+// Refresh replaces the listed skills, keeping the cursor in range.
+func (d *skillsDialog) Refresh(s []*skills.Skill) {
+	d.skills = s
+	if d.cursor >= len(s) {
+		d.cursor = max(len(s)-1, 0)
+	}
 }
 
 // Close hides the dialog.

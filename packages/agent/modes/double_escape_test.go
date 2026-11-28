@@ -317,12 +317,15 @@ func TestSecondEscapeStillConsumesFailClosedTreeGate(t *testing.T) {
 	}
 }
 
-func TestForkCommandsWithoutSessionPathReportError(t *testing.T) {
+func TestForkCommandsOnEmptyTranscriptReportError(t *testing.T) {
 	for _, command := range []string{"/fork", "/session fork"} {
-		i := NewInteractive(InteractiveConfig{})
+		i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t)})
 		i.runSlash(context.Background(), command)
-		if i.statusErr != "fork: no session is active (running with --no-session?)" {
+		if i.statusErr != "fork: transcript is empty; nothing to fork from" {
 			t.Fatalf("%s status = %q", command, i.statusErr)
+		}
+		if i.pendingFork {
+			t.Fatalf("%s armed the fork picker on an empty transcript", command)
 		}
 	}
 }

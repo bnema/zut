@@ -3,6 +3,7 @@ package skills
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -241,4 +242,21 @@ func stringIndex(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+func TestLoadSkillSizeLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "SKILL.md")
+	body := strings.Repeat("x", MaxSkillBytes)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := load(path, "test"); err != nil || got.Body != body {
+		t.Fatalf("loading skill at the byte limit: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(body+"x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := load(path, "test"); got != nil || err == nil || !strings.Contains(err.Error(), "skill file exceeds") {
+		t.Fatalf("oversized skill was not rejected: %v", err)
+	}
 }

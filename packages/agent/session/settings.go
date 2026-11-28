@@ -17,7 +17,10 @@ type settingsState struct {
 	activeProfile int
 	title         string
 	titleStarted  bool
-	replaceErr    error
+	// titleEpoch changes when the transcript is replaced (/cd), so a title
+	// generated for the previous conversation is not saved on the new one.
+	titleEpoch uint64
+	replaceErr error
 	// toolsDirty defers a RefreshToolsWhenIdle request until no turn or
 	// compaction runs.
 	toolsDirty bool
@@ -171,6 +174,14 @@ func (c *Controller) ApplySettings(ctx context.Context, p SettingsPatch) error {
 			}
 		}
 		setSetting(&c.deps.JailByDefault, p.JailByDefault)
+		// The default also applies to the current session immediately.
+		if p.JailByDefault != nil && c.deps.Sandbox != nil {
+			if *p.JailByDefault {
+				c.deps.Sandbox.Lock()
+			} else {
+				c.deps.Sandbox.Unlock()
+			}
+		}
 		if p.WebSearchEnabled != nil && c.deps.SettingsStore != nil {
 			if err := c.deps.SettingsStore.SetWebSearchEnabled(*p.WebSearchEnabled); err != nil {
 				return err
@@ -239,6 +250,8 @@ func (c *Controller) flushToolRefresh() {
 	}
 	if err := c.deps.ToolRefresher.RefreshTools(); err != nil {
 		c.logger().Warn("deferred tool refresh failed", "err", err)
+		// After /reload-ext the tools and prompt may be stale; say so.
+		c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: "refresh tools: " + err.Error()}})
 	}
 	c.updateInfo()
 	c.publish(EvInfo, InfoEvent{Info: c.Info()})
@@ -278,6 +291,28 @@ func (c *Controller) ChangeCWD(ctx context.Context, path string) error {
 			return err
 		}
 		c.deps.CWD = path
+		// The store has staged a fresh agent. Do not carry the old transcript over.
+		if err := c.setAgent(nil); err != nil {
+			return err
+		}
+		c.turn.projection.Usage = provider.Usage{}
+		c.turn.projection.ContextUsed, c.turn.projection.ContextMax = 0, 0
+		c.turn.projection.Limits = provider.SubscriptionLimits{}
+		// The fresh transcript gets its own title and checklist.
+		c.settings.title, c.settings.titleStarted = "", false
+		c.settings.titleEpoch++
+		c.goal.plan = nil
+		buildErr := c.ensureAgent()
+		c.publish(EvTitle, TitleEvent{})
+		c.publish(EvPlan, PlanEvent{Plan: map[string]core.PlanUpdate{}})
+		c.publish(EvMessagesReplaced, MessagesReplacedEvent{})
+		// Like /clear, a new directory prepares its own pins again.
+		if !c.deps.Headless {
+			c.armSkillPins()
+		}
+		if buildErr != nil {
+			return fmt.Errorf("directory changed, but adopt rebuilt agent: %w", buildErr)
+		}
 		if c.deps.ToolRefresher != nil {
 			return refreshApplied(c.deps.ToolRefresher.RefreshTools())
 		}
@@ -287,7 +322,20 @@ func (c *Controller) ChangeCWD(ctx context.Context, path string) error {
 
 // SetJail updates session confinement without changing process state.
 func (c *Controller) SetJail(ctx context.Context, b bool) error {
-	return c.ApplySettings(ctx, SettingsPatch{JailByDefault: &b})
+	return c.settingsCall(ctx, func() error {
+		if c.deps.Sandbox == nil {
+			return errors.New("session sandbox unavailable")
+		}
+		if b {
+			c.deps.Sandbox.Lock()
+		} else {
+			c.deps.Sandbox.Unlock()
+		}
+		if c.deps.ToolRefresher != nil {
+			return refreshApplied(c.deps.ToolRefresher.RefreshTools())
+		}
+		return nil
+	})
 }
 
 // SetTitle persists a normalized title before publishing it.
@@ -307,14 +355,29 @@ func (c *Controller) persistTitle(title string) error {
 	return nil
 }
 
-// ToggleSkillPin uses the session cwd captured by assembly.
+// ToggleSkillPin uses the session cwd captured by assembly. It only edits
+// preferences, so it is allowed while a turn or compaction runs; armed pins
+// refresh their pending view, which consumption re-reads anyway.
 func (c *Controller) ToggleSkillPin(ctx context.Context, name string, global bool) error {
-	return c.settingsCall(ctx, func() error {
+	var result error
+	err := c.call(ctx, func() {
 		if c.deps.SkillStore == nil {
-			return errors.New("skill store unavailable")
+			result = errors.New("skill store unavailable")
+			return
 		}
-		return c.deps.SkillStore.ToggleSkillPin(c.deps.CWD, name, global)
+		if result = c.deps.SkillStore.ToggleSkillPin(c.deps.CWD, name, global); result != nil {
+			return
+		}
+		if c.pins.armed {
+			c.refreshSkillPinsView()
+			c.updateInfo()
+			c.publish(EvInfo, InfoEvent{Info: c.Info()})
+		}
 	})
+	if err != nil {
+		return err
+	}
+	return result
 }
 
 // ReloadCredentials rebuilds through assembly, which owns credential

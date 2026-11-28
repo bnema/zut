@@ -17,8 +17,8 @@ version mismatch prints `daemon is running zut <v>; run "zut daemon restart"`
 and continues. `client_kind` is `tui`, `headless`, `cli`, or `bot`.
 
 ```json
-{"id":"1","type":"hello","protocol_version":3,"client_version":"0.0.0-dev","client_kind":"tui","pid":123}
-{"id":"1","type":"result","ok":true,"data":{"protocol_version":3,"daemon_version":"0.0.0-dev"}}
+{"id":"1","type":"hello","protocol_version":4,"client_version":"0.0.0-dev","client_kind":"tui","pid":123}
+{"id":"1","type":"result","ok":true,"data":{"protocol_version":4,"daemon_version":"0.0.0-dev"}}
 ```
 
 ## Requests
@@ -103,9 +103,34 @@ Payload fields use the snake_case JSON tags in `session`.
 `Input.host_event` is an optional boolean (default false); the turn cluster queues
 it as `core.QueuedMessage.HostEvent`. Other input fields are `text`, `images`,
 `mode`, `origin`, `from`, and optional `hidden` (provider messages carrying Meta,
-appended before the prompt by the turn cluster). `ExtInsertEvent.submit` is optional (default false);
+appended before the prompt by the turn cluster). `Input.no_skill_pins` is an
+optional boolean (default false): clients set it on generated prompts (for
+example `/study` or extension prompt actions) so they never consume the pinned
+skills armed for the conversation's first genuine user prompt.
+`ExtInsertEvent.submit` is optional (default false);
 when true, the attached client executes the inserted input rather than only
 inserting it into the editor.
+
+`Info` can also report the following optional fields (older daemons omit them):
+
+- `jailed`: the live tool sandbox lock state. `false` means unlocked;
+  omission means unknown. `set_jail` changes the current session only, not
+  the `jail_by_default` setting for new sessions. Applying
+  `jail_by_default` through `apply_settings` persists the default and also
+  sets the current session's lock to the same value.
+- `no_yolo`: the session was launched with `--no-yolo`.
+- `sessions_disabled`: the session was launched with `--no-session`, so no
+  session file is persisted.
+- `auth_method`: the credential method classification (`oauth` or `apikey`
+  when known), never credentials. It can change after a model switch or
+  credential reload.
+- `extension_commands`: the slash commands registered by the session's
+  extensions, each `{"name":"cmd","description":"..."}` (bare name, no
+  leading slash). Filled when the session is built and republished in an
+  `info` event after `reload_extensions`; omitted when none are registered.
+  Clients complete and route these names through `invoke_extension_command`;
+  when the field is absent (older daemons) a client may still try the RPC
+  and report its error.
 
 `Info.advisor` is the persisted advisor configuration: `enabled`, `model`
 (canonical `provider/model[:reasoning]`, omitted when unset), and `mode`
@@ -120,6 +145,15 @@ is omitted until the session builds its agent, or when no advisor applies.
 `CreateSpec.no_advisor` (create and fork) disables the advisor for that
 session; `/btw` side chats set it, and forks inherit it.
 
+`CreateSpec.jail` (optional boolean) sets the new session's live sandbox
+lock: `true` locks, `false` unlocks, omitted keeps the `jail_by_default`
+setting. Successors keep the live state of the session they replace: the
+daemon sets it from the predecessor's `Info.jailed` on `clear` and on every
+fork (ignoring any client value, like the rest of the fork's launch policy),
+falling back to the predecessor's own creation value when `jailed` is
+unknown. Clients resuming a file from a picker pass the current session's
+`jailed` when known. Older daemons ignore the field.
+
 `Info.profiles` lists the nine model profile slots as `QuickModelShortcut`
 objects (`provider`, `model`, optional `reasoning` and `fast_mode`, matching
 config.json); an entry with empty `provider` and `model` is unassigned. Older
@@ -128,6 +162,18 @@ omitted when none. While a slot is active, model, reasoning, and fast-mode
 changes are saved into it. `assign_profile` and `clear_profile` may run during
 a turn unless they switch the model; `apply_profile` on an unassigned slot fails
 with `model profile empty`.
+
+`Info.skill_pins` lists the pinned skills armed for the next genuine user
+prompt of a fresh conversation: `pending` (`name`, optional `project` and
+`global` scope flags) and optional `warnings` (unavailable pins, or a pin
+preference load failure). It is omitted when nothing is pending, after the
+pins were included in a prompt, and by older daemons. Pins arm on fresh
+sessions (including `/clear` successors) and, in interactive sessions, again
+after `change_cwd`; they are folded into the first `user` (or interactive
+`telegram`) input without `no_skill_pins` when its turn starts, so queued
+input stays raw. While pins are pending a busy `auto` submission waits for the
+next turn instead of steering. `toggle_skill_pin` may run during a turn and
+refreshes `skill_pins`.
 
 `Info.run` stays `running` while resident sub-agents run, even after the main
 turn ends. In that state `Info.activity.kind` is `waiting_residents` and
@@ -159,7 +205,7 @@ Clients should tolerate activity kinds they do not recognize.
 | set_goal | `{"command":{"op":"set","objective":"task"}}` | omitted |
 | change_cwd | `{"path":"/workspace"}` | omitted |
 | set_title | `{"title":"task"}` | omitted |
-| append_shell_context | `{"text":"$ ls\n\n…"}` | omitted |
+| run_shell | `{"command":"ls"}` | ShellResult: `output`, `is_error`, `cancelled` |
 | toggle_skill_pin | `{"name":"skill","global":false}` | omitted |
 | invoke_extension_command | `{"name":"command","args":"text"}` | omitted |
 | extension_panel_input | `{"ext":"extension","panel_id":"panel","key":{"type":"panel_key","panel_id":"panel","key":"enter","text":""}}` | omitted |
@@ -167,6 +213,19 @@ Clients should tolerate activity kinds they do not recognize.
 | resident_history | `{"child_id":"child","older_cursor":"","limit":200}` | `{"items":[ResidentHistoryItem],"older_cursor":"next"}` |
 | resident_action | `{"command":{"op":"stop","child_id":"child","prompt":""}}` | omitted |
 | sessions_query | `{}` | Tree |
+| skill_list | `{}` | `{"cwd":"/workspace","skills":[SkillEntry],"pins":{}}` (SkillEntry: `name`, optional `aliases`, `description`, `body`, `path`, `source`, `disable_model_invocation`); the user-visible skills (built-ins excluded) and the session cwd's pin preferences, read-only and allowed during a turn and for non-controlling clients. `body` is the skill's markdown, used to view a skill and expand `/skill:<name>`. `cwd` identifies the workspace used for both skills and pins; clients discard a reply whose `cwd` is not the session's current one. Empty `global`, `project`, and `warnings` fields are omitted. A pin load failure leaves `pins` empty and adds a warning (older daemons reply `unsupported port method`) |
+
+A reply that exceeds the frame size limit returns `result too large` without
+closing the connection. This can happen when `skill_list` contains many full
+skill bodies.
+
+When `change_cwd` opens a new transcript, the daemon moves its file lock and
+live fork-parent lookup to the new `Info.SessionPath`. The previous transcript
+is no longer registered as a live fork parent. If the new lock cannot be
+taken, the directory change still applies and the reply is an error containing
+`directory changed, but lock session file`. The new transcript starts
+untitled and without a checklist: the session publishes an empty `title` and
+`plan` before `messages_replaced`.
 
 Busy `submit` calls with `mode: "auto"` steer human (`user` or `telegram`)
 input into the active turn at the next safe model/tool boundary. Hidden context,
@@ -184,12 +243,39 @@ is the existing `extproto.PanelKeyFromHost` (no additional key type).
 Agent `turn_end` and `error` typed values may include optional `Canceled: true`;
 new clients restore `context.Canceled` identity while retaining the error text.
 Older peers can omit or ignore this field.
-`append_shell_context` appends client-run `!command` output as user context
-marked `shell_escape` (at most 64 KiB, refused while busy); clients surface an
-older daemon's `unsupported port method` error with a `zut daemon restart` hint.
+`reload_extensions` is refused while the session is busy. Tool refreshes
+requested by a reload are applied when the session is idle.
+
+`run_shell` runs `!command` with the session's working directory, environment,
+and live bash policy (jail and permission rules). It is refused while busy and
+has a 600-second timeout. The daemon streams `shell_output` chunks and appends
+the final terminal log as user context marked `shell_escape` (at most 64 KiB).
+Clients must not fall back to local execution if the daemon lacks `run_shell`.
+Live `shell_output` chunks are valid UTF-8: a multibyte character split across
+writes is held until it completes (an unfinishable one ends as U+FFFD), and the
+64 KiB live budget is cut on a character boundary. Output arriving faster than
+the session publishes is coalesced, so one event can carry several lines; all
+buffered live output is published before the shell context message and
+any successful `run_shell` reply. Invalid bytes are replaced with U+FFFD before
+counting toward the budget.
+
+The daemon runs `!command` itself and never accepts client-executed shell
+output into the transcript; there is no `append_shell_context` request.
+
+The client marks `run_shell` requests with `"cancellable":true`. On context
+cancellation it sends a `{"type":"cancel_request","request_id":"…"}`
+notification on the same connection. The daemon cancels only that in-flight
+request; disconnect also cancels it. The client stops waiting for the reply,
+but the daemon can still publish and persist the cancelled shell's output.
+Closing the session also cancels the shell. If the runner stops within the close
+wait, the daemon publishes its buffered output and saves its context before
+closing, without starting queued prompts. An outstanding shell call may return
+`ErrClosed` rather than the result.
 `SettingsPatch` omits orchestration: `Args.Orchestrate` is launch-only through
 `CreateSpec.Args`. Nil setting pointers mean unchanged. `GoalCommand.op` is
-`set|pause|resume|clear|complete`; deferred action is `dismiss|send_to_agent`;
+`set|pause|resume|clear|complete`; any other op fails with `goal: unknown
+operation`. Goal status and history are not ops: clients read them from
+`Info.goal`, `Snapshot.goal_history`, and `goal` events; deferred action is `dismiss|send_to_agent`;
 resident operation is `stop|interrupt|resume`.
 
 ## Bot services
@@ -263,6 +349,7 @@ collisions. `Event.Data` carries the following concrete payloads:
 | Kind / Go constant | Payload type | `data` fields |
 | --- | --- | --- |
 | agent / EvAgent | core.AgentEvent in Event.Agent | existing `modes.EventToJSON` shapes, extended losslessly by the agent-event codec |
+| shell_output / EvShellOutput | ShellOutputEvent | chunk |
 | info / EvInfo | InfoEvent | info |
 | queue / EvQueue | QueueEvent | queue |
 | pending / EvPending | PendingEvent | pending |
@@ -275,8 +362,8 @@ collisions. `Event.Data` carries the following concrete payloads:
 | ext_display / EvExtDisplay | ExtDisplayEvent | ext, text |
 | ext_insert / EvExtInsert | ExtInsertEvent | text, optional submit |
 | plan / EvPlan | PlanEvent | plan (map of core.PlanUpdate) |
-| goal / EvGoal | GoalEvent | goal, status |
-| title / EvTitle | TitleEvent | title |
+| goal / EvGoal | GoalEvent | goal, status, optional history (prior goals, oldest first, as `Snapshot.goal_history`; older daemons omit it, so keep the snapshot copy) |
+| title / EvTitle | TitleEvent | title; empty clears the title |
 | compaction / EvCompaction | CompactionEvent | phase (`start|done|failed`), summary |
 | messages_replaced / EvMessagesReplaced | MessagesReplacedEvent | none; refetch Snapshot |
 | inter_session / EvInterSession | InterSessionEvent | from, text |

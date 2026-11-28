@@ -12,6 +12,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/daemonproto"
 	"github.com/bnema/zut/packages/agent/session"
+	"github.com/bnema/zut/packages/agent/skills"
 	"github.com/stretchr/testify/require"
 )
 
@@ -88,9 +89,9 @@ func TestClientRequests(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "/repo", tree.Workspaces[0].RepoRoot)
 	require.ErrorIs(t, p.SetTitle(ctx, "x"), session.ErrBusy)
-	err = p.AppendShellContext(ctx, "$ ls")
-	require.ErrorContains(t, err, `unsupported port method "append_shell_context"`)
-	require.ErrorContains(t, err, `run "zut daemon restart"`)
+	_, err = p.RunShell(ctx, "ls")
+	require.ErrorIs(t, err, session.ErrUnknownRequest)
+	require.ErrorContains(t, err, `unsupported port method "run_shell"`)
 	calls := d.portCalls()
 	require.Equal(t, "submit", calls[0].Method)
 	var params struct {
@@ -99,8 +100,8 @@ func TestClientRequests(t *testing.T) {
 	require.NoError(t, json.Unmarshal(calls[0].Params, &params))
 	require.Equal(t, "hi", params.In.Text)
 	last := calls[len(calls)-1]
-	require.Equal(t, "append_shell_context", last.Method)
-	require.JSONEq(t, `{"text":"$ ls"}`, string(last.Params))
+	require.Equal(t, "run_shell", last.Method)
+	require.JSONEq(t, `{"command":"ls"}`, string(last.Params))
 	require.NoError(t, c.Stop(ctx, time.Second))
 }
 
@@ -125,6 +126,30 @@ func TestPredictNextPromptOldDaemonIsUnknownRequest(t *testing.T) {
 	text, err := c.Port("s1", true).PredictNextPrompt(testCtx(t))
 	require.ErrorIs(t, err, session.ErrUnknownRequest)
 	require.Empty(t, text)
+}
+
+func TestSkillList(t *testing.T) {
+	_, path := newDaemon(t, "v", daemonproto.ProtocolVersion)
+	c := dial(t, path, Options{ClientVersion: "v"})
+	list, err := c.Port("s1", false).SkillList(testCtx(t))
+	require.NoError(t, err)
+	require.Equal(t, session.SkillList{Skills: []session.SkillEntry{{Name: "review", Source: "project"}}, Pins: skills.Pins{Global: []string{"review"}}}, list)
+}
+
+func TestSkillListOldDaemonIsUnknownRequest(t *testing.T) {
+	_, path := newDaemon(t, "old", daemonproto.ProtocolVersion)
+	c := dial(t, path, Options{ClientVersion: "old"})
+	list, err := c.Port("s1", false).SkillList(testCtx(t))
+	require.ErrorIs(t, err, session.ErrUnknownRequest)
+	require.Empty(t, list.Skills)
+}
+
+func TestInfoWithoutSkillPinsDecodesNil(t *testing.T) {
+	_, path := newDaemon(t, "old", daemonproto.ProtocolVersion)
+	c := dial(t, path, Options{ClientVersion: "old"})
+	info := c.Port("s1", false).Info()
+	require.Equal(t, "s1", info.ID)
+	require.Nil(t, info.SkillPins)
 }
 
 func recvSeqs(t *testing.T, ch <-chan session.Event, n int) []session.Event {

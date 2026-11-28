@@ -26,49 +26,6 @@ func (i *Interactive) Submit(text string) {
 	i.portSubmit(parent, text, nil)
 }
 
-// completeStartupPre applies deferred InitialInput after entry.pre finishes.
-// When AutoSubmitInitial was set, the deferred prompt is submitted; otherwise
-// it only pre-fills the editor (CLI-supplied prompts).
-func (i *Interactive) completeStartupPre() {
-	i.mu.Lock()
-	if !i.awaitingStartupPre {
-		i.mu.Unlock()
-		return
-	}
-	i.awaitingStartupPre = false
-	deferred := i.deferredInitialInput
-	auto := i.autoSubmitDeferred
-	i.deferredInitialInput = ""
-	i.autoSubmitDeferred = false
-	onDone := i.cfg.OnStartupPreDone
-	i.mu.Unlock()
-	if onDone != nil {
-		onDone()
-	}
-	i.startupPreDone <- startupPreResult{deferred: deferred, autoSubmit: auto}
-	i.invalidate()
-}
-
-// applyStartupPreResult runs on the TUI event loop so the editor remains
-// single-threaded. Input entered while resources were reloading wins over the
-// deferred prefill rather than being overwritten.
-func (i *Interactive) applyStartupPreResult(result startupPreResult) {
-	// entry.pre may have added or removed skills; re-resolve the pending pins
-	// without holding the interactive mutex.
-	i.refreshPendingSkillPins()
-	if result.deferred == "" {
-		return
-	}
-	if result.autoSubmit {
-		i.clearNextPromptSuggestion()
-		i.Submit(result.deferred)
-		return
-	}
-	if i.ed.IsEmpty() {
-		i.ed.SetValue(result.deferred)
-	}
-}
-
 // portRunning reports whether the attached session has cancellable work.
 func (i *Interactive) portRunning() bool {
 	i.mu.Lock()
@@ -82,8 +39,18 @@ func (i *Interactive) portSubmit(ctx context.Context, text string, images []prov
 	i.portSubmitInput(ctx, session.Input{Text: text, Images: images, Mode: session.SubmitModeAuto, Origin: session.InputOriginUser})
 }
 
+// portSubmitGenerated submits a client-generated prompt that must not consume
+// pinned skills; /study is the only caller (extension prompt actions are
+// submitted by the session).
+func (i *Interactive) portSubmitGenerated(ctx context.Context, text string) {
+	i.portSubmitInput(ctx, session.Input{Text: text, Mode: session.SubmitModeAuto, Origin: session.InputOriginUser, NoSkillPins: true})
+}
+
 func (i *Interactive) portSubmitInput(ctx context.Context, in session.Input) {
-	i.requestNextPromptDismissal()
+	i.mu.Lock()
+	i.requestNextPromptDismissalLocked()
+	i.mu.Unlock()
+	i.invalidate()
 	port := i.SessionPort()
 	if port == nil {
 		i.ReportError(errors.New("submit: no session attached"))
@@ -115,20 +82,11 @@ func (i *Interactive) portHasUserQueued() bool {
 
 // portClearQueuedUser is the port-mode Ctrl+C queue clear. Host events stay
 // queued in the session; the QueueEvent it publishes refreshes portQueue.
-// Only after the RPC succeeds are pinned-skill preloads carried by the dropped
-// drafts released, as on the legacy path. An older daemon gets a status hint
+// An older daemon gets a status hint
 // and is remembered for this session so later presses reach the exit menu.
 func (i *Interactive) portClearQueuedUser(ctx context.Context) {
 	port := i.SessionPort()
 	gen := i.sessionGen
-	i.mu.Lock()
-	var texts []string
-	for _, q := range i.portQueue {
-		if !q.Input.HostEvent {
-			texts = append(texts, q.Input.Text)
-		}
-	}
-	i.mu.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -144,9 +102,6 @@ func (i *Interactive) portClearQueuedUser(ctx context.Context) {
 			i.mu.Lock()
 			switch {
 			case err == nil:
-				for _, text := range texts {
-					i.skillPins.recall(text)
-				}
 				i.statusOK, i.statusErr = "queue cleared", ""
 			case errors.Is(err, session.ErrUnknownRequest):
 				i.portClearUnsupportedGen = gen + 1
@@ -225,13 +180,10 @@ func (i *Interactive) portSlideBackQueued(ctx context.Context, abort bool) {
 // appendRecalledMessageToEditor preserves current input and attachment markers.
 func (i *Interactive) appendRecalledMessageToEditor(message core.QueuedMessage) {
 	text := i.ed.Value()
-	i.mu.Lock()
-	recalled := i.skillPins.rawPrompt(message.Text)
-	i.mu.Unlock()
 	if text != "" {
 		text += "\n"
 	}
-	text += recalled
+	text += message.Text
 	for _, image := range message.Images {
 		n := 1
 		marker := fmt.Sprintf("[clipboard image #%d]", n)

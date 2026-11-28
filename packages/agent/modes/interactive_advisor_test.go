@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/tools"
-	"github.com/bnema/zut/packages/core"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -112,15 +110,6 @@ func TestAdvisorSlashSetModelAndToggle(t *testing.T) {
 
 func TestAdvisorSlashDoesNotCancelTurn(t *testing.T) {
 	require.False(t, slashCommandCancelsTurn("/advisor on"))
-}
-
-func TestNewBtwAgentDropsAdvisor(t *testing.T) {
-	main := core.NewAgent(nil, "model", "system", core.Registry{tools.AdvisorToolName: &tools.AdvisorTool{}, "plan": &tools.PlanTool{}})
-	side := newBtwAgent(main, "system", "model", "btw")
-	reg := side.ToolsSnapshot()
-	require.NotContains(t, reg, tools.AdvisorToolName)
-	require.Contains(t, reg, "plan")
-	require.Contains(t, main.ToolsSnapshot(), tools.AdvisorToolName)
 }
 
 func TestAdvisorSlashOldDaemon(t *testing.T) {

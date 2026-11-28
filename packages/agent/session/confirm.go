@@ -276,7 +276,8 @@ func (c *Controller) ResolveDeferred(ctx context.Context, id, action string) err
 				continue
 			}
 			if action == "send_to_agent" && !c.confirm.dispatched[id] {
-				in := Input{Origin: InputOriginUser, Text: fmt.Sprintf("The user reviewed a previously denied action and approves it: %s — %s. Retry it if still relevant.", d.Tool, d.Summary)}
+				// A generated approval, not a genuine prompt: never consumes pins.
+				in := Input{Origin: InputOriginUser, NoSkillPins: true, Text: fmt.Sprintf("The user reviewed a previously denied action and approves it: %s — %s. Retry it if still relevant.", d.Tool, d.Summary)}
 				if c.turnSeam.isBusy() {
 					c.turnSeam.enqueue(in)
 				} else if result = c.turnSeam.startTurn(in); result != nil {

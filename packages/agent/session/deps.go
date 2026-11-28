@@ -50,9 +50,9 @@ type ResidentBuilder interface {
 	ResolveSubagent(name string) (*subagents.Profile, error)
 }
 
-// SkillStore preserves the corresponding InteractiveConfig callback signatures.
+// SkillStore discovers skills and manages pin preferences for an explicit cwd.
 type SkillStore interface {
-	SkillSnapshot() []*skills.Skill
+	SkillSnapshot(cwd string) []*skills.Skill
 	LoadSkillPins(cwd string) (skills.Pins, error)
 	ToggleSkillPin(cwd, name string, global bool) error
 }
@@ -162,11 +162,28 @@ type ProfileStore interface {
 	Save(slot int, p QuickModelShortcut, makeDefault bool) error
 }
 
+// JailSandbox controls the live session sandbox, not its persisted default.
+type JailSandbox interface {
+	Lock()
+	Unlock()
+	Locked() bool
+}
+
+// ShellRunner executes in the session workspace with its live tool policy.
+type ShellRunner interface {
+	RunShell(ctx context.Context, command string, progress func(string)) (core.ToolResult, error)
+}
+
 // Deps contains session-owned domain resources, never terminal resources.
 // Replaceable callbacks are grouped into interfaces using their original method
 // names and types; Clock is the explicitly approved time source.
 type Deps struct {
-	EventEncoder EventEncoder
+	Sandbox     JailSandbox
+	ShellRunner ShellRunner
+	// AuthMethod reports the live agent's credential classification, never credentials.
+	AuthMethod       func() string
+	SessionsDisabled bool
+	EventEncoder     EventEncoder
 	// InitialTitle is the effective persisted title of the loaded session.
 	InitialTitle                                                   string
 	AgentBuilder                                                   AgentBuilder
@@ -200,9 +217,10 @@ type Deps struct {
 	// HeadlessOrchestrate marks a headless --orchestrate session: resident
 	// completions use HeadlessCompletionInstruction without a still-running list.
 	HeadlessOrchestrate bool
-	// FirstPromptTransform, when set, rewrites the text of the first user
-	// prompt once (headless pinned-skill preload on fresh sessions).
-	FirstPromptTransform                                                                            func(text string) string
+	// PreloadSkillPins enables pin preloading for fresh conversations.
+	PreloadSkillPins bool
+	// FreshConversation arms pins at construction, not on resume or fork.
+	FreshConversation                                                                               bool
 	AutoCompactThreshold                                                                            *int
 	GoalMaxTokenBudget                                                                              *uint64
 	AutoSubagentsEnabled, WebSearchEnabled, LSPEnabled, SubagentLSPEnabled                          *bool

@@ -2,8 +2,10 @@ package modes
 
 import (
 	"context"
-	"errors"
 	"testing"
+
+	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/stretchr/testify/mock"
 )
 
 func TestRunSlashCommandNameCaseInsensitive(t *testing.T) {
@@ -14,15 +16,13 @@ func TestRunSlashCommandNameCaseInsensitive(t *testing.T) {
 }
 
 func TestRunSlashPreservesArgumentCase(t *testing.T) {
-	var got string
-	i := &Interactive{cfg: InteractiveConfig{
-		ChangeCWD: func(path string) error {
-			got = path
-			return errors.New("stop after capture")
-		},
-	}}
+	port := sessionmocks.NewMockPort(t)
+	called := make(chan struct{})
+	port.EXPECT().ChangeCWD(mock.Anything, "/Users/Example/Mixed Case").RunAndReturn(func(context.Context, string) error {
+		close(called)
+		return nil
+	}).Once()
+	i := NewInteractive(InteractiveConfig{Terminal: &alertTestTerminal{}, Port: port})
 	i.runSlash(context.Background(), "/CD /Users/Example/Mixed Case")
-	if got != "/Users/Example/Mixed Case" {
-		t.Fatalf("ChangeCWD path = %q, want original argument case", got)
-	}
+	waitSignal(t, called, "ChangeCWD with the original argument case")
 }

@@ -3,15 +3,14 @@ package modes
 import (
 	"context"
 	"errors"
-	"github.com/bnema/zut/packages/tui"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bnema/zut/packages/tui"
+
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
-	"github.com/bnema/zut/packages/agent/tools"
-	"github.com/bnema/zut/packages/core"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -94,7 +93,7 @@ func TestSettingsDialogExplainsExplicitWebSearchInvocationOverride(t *testing.T)
 
 func TestSettingsDialogEnablesWebSearchWithoutLocalCapabilities(t *testing.T) {
 	// Production never gives the daemon client a SettingsStore web-search
-	// setter or RefreshTools: availability must not depend on them.
+	// setter: availability must not depend on one.
 	i, _ := newPortSettingsInteractive(t, InteractiveConfig{})
 	item := settingsRow(t, i, "web_search_enabled")
 	require.False(t, item.disabled)
@@ -191,40 +190,6 @@ func TestAutoSubagentsToggleHonorsLaunchToolPolicyOnDaemonPath(t *testing.T) {
 	require.Contains(t, item.hint, "launch-time tool policy")
 	i.applySettingToggle("auto_subagents_enabled", true)
 	require.Contains(t, i.statusErr, "subagent orchestrator unavailable")
-}
-
-func TestStaleWebSearchResolveCannotCommitAfterPolicyChange(t *testing.T) {
-	agent := core.NewAgent(nil, "model", "old system", core.Registry{
-		"web_search": tools.NewWebSearchTool(),
-	})
-	var availability []bool
-	interactive := NewInteractive(InteractiveConfig{
-		Agent: agent,
-		SetWebSearchAvailable: func(available bool) {
-			availability = append(availability, available)
-		},
-	})
-
-	startedAt := interactive.WebSearchPolicyGeneration()
-	// Models a settings/Telegram revocation completing while Resolve is still
-	// discovering config, extensions, and tools.
-	interactive.stripWebSearchTool()
-	_, applied := interactive.ApplyAgentPromptConfigAtWebSearchGeneration(agent, "stale system", core.Registry{
-		"web_search": tools.NewWebSearchTool(),
-	}, startedAt)
-	if applied {
-		t.Fatal("resolve started before the policy change committed its stale registry")
-	}
-	if _, ok := agent.ToolsSnapshot()["web_search"]; ok {
-		t.Fatal("stale resolve reintroduced web_search")
-	}
-	system, _ := agent.PromptConfig()
-	if system != "old system" {
-		t.Fatalf("stale resolve changed system prompt to %q", system)
-	}
-	if len(availability) == 0 || availability[len(availability)-1] {
-		t.Fatalf("stale resolve availability = %v, want final deny", availability)
-	}
 }
 
 func TestPortSettingResultOwnedByInputLoop(t *testing.T) {

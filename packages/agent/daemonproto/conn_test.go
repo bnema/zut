@@ -31,6 +31,25 @@ func servePair(t *testing.T, opts daemonproto.Options) (*daemonproto.Conn, *daem
 	t.Cleanup(func() { cancel(); left.Close(); right.Close(); <-done; <-done })
 	return left, right
 }
+func TestConnOversizedReplyKeepsConnectionUsable(t *testing.T) {
+	c, _ := servePair(t, daemonproto.Options{MaxFrame: 256, OnRequest: func(_ context.Context, r daemonproto.Request) (any, error) {
+		if r.Type == "large" {
+			return strings.Repeat("x", 256), nil
+		}
+		return "ok", nil
+	}})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var remote *daemonproto.RemoteError
+	if err := c.Call(ctx, map[string]any{"type": "large"}, nil); !errors.As(err, &remote) || remote.Msg != "result too large" {
+		t.Fatalf("oversized reply: %v", err)
+	}
+	var got string
+	if err := c.Call(ctx, map[string]any{"type": "small"}, &got); err != nil || got != "ok" {
+		t.Fatalf("follow-up reply: %q, %v", got, err)
+	}
+}
+
 func TestConnConcurrentCalls(t *testing.T) {
 	c, _ := servePair(t, daemonproto.Options{OnRequest: func(ctx context.Context, r daemonproto.Request) (any, error) {
 		var v struct {
@@ -355,5 +374,47 @@ func TestNotifyDoesNotMutateSharedEventBytes(t *testing.T) {
 	}
 	if !bytes.Equal(before, backing) {
 		t.Fatal("Notify mutated shared notification backing memory")
+	}
+}
+
+func TestConnCancelsOnlyRequestedCall(t *testing.T) {
+	started, stopped := make(chan struct{}), make(chan struct{})
+	c, _ := servePair(t, daemonproto.Options{OnRequest: func(ctx context.Context, r daemonproto.Request) (any, error) {
+		if r.Type == "wait" {
+			close(started)
+			<-ctx.Done()
+			close(stopped)
+			return nil, ctx.Err()
+		}
+		return "alive", nil
+	}})
+	deadline, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	ctx, cancel := context.WithCancel(deadline)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- c.CallCancellable(ctx, map[string]string{"type": "wait"}, nil) }()
+	select {
+	case <-started:
+	case <-deadline.Done():
+		t.Fatal(deadline.Err())
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-deadline.Done():
+		t.Fatal(deadline.Err())
+	}
+	select {
+	case <-stopped:
+	case <-deadline.Done():
+		t.Fatal(deadline.Err())
+	}
+	var got string
+	if err := c.Call(deadline, map[string]string{"type": "ping"}, &got); err != nil || got != "alive" {
+		t.Fatalf("connection after cancellation: %q, %v", got, err)
 	}
 }

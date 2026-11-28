@@ -3,7 +3,6 @@ package modes
 import (
 	"encoding/json"
 	"fmt"
-	"hash/fnv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/mattn/go-runewidth"
 
-	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 )
@@ -44,15 +42,12 @@ type timelineEntry struct {
 	ToolCall string    `json:"tool_call_id,omitempty"`
 }
 
-// timelineCacheKey identifies an unchanged snapshot: the agent, its transcript
-// revision, and a content hash of the system prompt and tool specs (which
-// change without bumping the transcript revision). The zero value disables
-// caching (used by tests and callers without a live agent).
+// timelineCacheKey identifies an unchanged snapshot by the attached session's
+// transcript revision. The zero value disables caching (used by tests and
+// before a session is attached).
 type timelineCacheKey struct {
-	agent  *core.Agent
-	port   bool
-	rev    uint64
-	prompt uint64
+	port bool
+	rev  uint64
 }
 
 // timelineEstimates are the token estimates shown in the context header. They
@@ -814,12 +809,11 @@ func fitTimelineLine(s string, width int) string {
 	return runewidth.Truncate(s, width, "...")
 }
 
-// timelineDataLocked returns the timeline snapshot for the live agent using
-// its locked accessors. Host-internal continuation prompts are dropped exactly
-// as the chat transcript drops them. The transcript and tool specs are only
-// copied when the transcript revision or the system/tool content hash changed;
-// otherwise the cached snapshot (and its token estimates) is reused. The
-// caller must hold i.mu.
+// timelineDataLocked returns the timeline snapshot for the attached session.
+// Host-internal continuation prompts are dropped exactly as the chat
+// transcript drops them. The transcript is only copied when its revision
+// changed; otherwise the cached snapshot (and its token estimates) is reused.
+// The caller must hold i.mu.
 func (i *Interactive) timelineDataLocked() timelineData {
 	if i.timeline == nil {
 		i.timeline = newTimelineView()
@@ -838,47 +832,12 @@ func (i *Interactive) timelineDataLocked() timelineData {
 			data.Est = computeTimelineEstimates("", nil, data.Messages)
 			v.snapKey, v.snap, v.snapValid = key, data, true
 		}
-	} else if i.agent != nil {
-		system, registry := i.agent.PromptConfig()
-		specs := registry.Specs()
-		// Read the revision before the messages: a concurrent append can only
-		// make the cached snapshot look stale, never newer than it is.
-		key := timelineCacheKey{agent: i.agent, rev: i.agent.Revision(), prompt: timelinePromptHash(system, specs)}
-		if v.snapValid && v.snapKey == key {
-			data = v.snap
-		} else {
-			data = timelineData{System: system, Tools: specs, Key: key}
-			data.Messages = filterHiddenTranscriptMessages(i.agent.Messages())
-			data.Est = computeTimelineEstimates(system, specs, data.Messages)
-			v.snapKey, v.snap, v.snapValid = key, data, true
-		}
 	}
 	data.ContextUsed = i.lastCtxInput
 	if model, err := provider.FindModel(i.cfg.Provider, i.cfg.Model); err == nil {
 		data.ContextMax = model.ContextWindow
 	}
 	return data
-}
-
-// timelinePromptHash fingerprints the system prompt and tool specs by content,
-// so a same-length edit to either still invalidates the cached snapshot.
-func timelinePromptHash(system string, tools []provider.Tool) uint64 {
-	h := fnv.New64a()
-	write := func(s string) {
-		_, _ = h.Write([]byte(s))
-		_, _ = h.Write([]byte{0})
-	}
-	write(system)
-	for _, tool := range tools {
-		write(tool.Name)
-		write(tool.Description)
-		_, _ = h.Write(tool.Schema)
-		_, _ = h.Write([]byte{0})
-		if tool.Deferred {
-			write("deferred")
-		}
-	}
-	return h.Sum64()
 }
 
 // openTimeline shows the inspector in the floating pane.

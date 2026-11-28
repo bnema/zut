@@ -10,7 +10,6 @@ import (
 
 	"github.com/bnema/zut/packages/agent/extproto"
 	"github.com/bnema/zut/packages/agent/session"
-	toolspkg "github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -131,9 +130,6 @@ func (i *Interactive) handleEvent(ev core.AgentEvent) {
 		i.stream.Push(e.Delta)
 		i.wakeStreamPacer()
 	case core.EvAssistantMessage:
-		// Side effects read the final message, which is complete even
-		// while the pacer is still painting it.
-		i.assistantMessageSideEffects(e.Message)
 		// The presenter keeps the live text until the last rune is painted,
 		// then reveals the transcript in the same frame.
 		i.stream.Finish()
@@ -312,162 +308,14 @@ func (i *Interactive) handleEvent(ev core.AgentEvent) {
 		_ = e.Err
 	}
 }
-func (i *Interactive) WebSearchPolicyGeneration() uint64 {
-	return i.webSearchPolicyGeneration.Load()
-}
-func (i *Interactive) ApplyAgentPromptConfig(ag *core.Agent, system string, tools core.Registry) (core.Registry, bool) {
-	return i.applyAgentPromptConfig(ag, system, tools, 0, false)
-}
-func (i *Interactive) ApplyAgentPromptConfigAtWebSearchGeneration(ag *core.Agent, system string, tools core.Registry, generation uint64) (core.Registry, bool) {
-	return i.applyAgentPromptConfig(ag, system, tools, generation, true)
-}
-func (i *Interactive) applyAgentPromptConfig(ag *core.Agent, system string, tools core.Registry, generation uint64, checkGeneration bool) (core.Registry, bool) {
-	if ag == nil {
-		return nil, false
-	}
-	// Match the lock order used by dynamic tool mutations so a refresh
-	// cannot race a snapshot-and-replace operation that would reintroduce
-	// the old registry after the atomic prompt swap.
-	i.agentMu.Lock()
-	defer i.agentMu.Unlock()
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if i.agent != ag || checkGeneration && i.webSearchPolicyGeneration.Load() != generation {
-		return nil, false
-	}
-	if i.telegramBridge != nil {
-		// Telegram prompts arrive over an external messaging channel without a
-		// per-request confirmation surface. Keep the normal interactive
-		// registry from reintroducing web capabilities from the moment the
-		// bridge is attached, including while its startup handshake is in flight.
-		toolspkg.RemoveWebCapabilities(tools)
-	}
-	oldTools := ag.SetPromptConfig(system, tools)
-	_, webSearchAvailable := tools["web_search"]
-	i.setWebSearchAvailable(webSearchAvailable)
-	return oldTools, true
-}
-func (i *Interactive) prepareReplacementAgentLocked(ag *core.Agent) {
-	// This runs inside the replacement commit, never during candidate builds.
-	// A draining stream is anchored in the old agent's transcript.
-	i.stream.Reset()
-	if ag == nil {
-		i.setWebSearchAvailable(false)
-		return
-	}
-	registry := ag.ToolsSnapshot()
-	if i.telegramBridge != nil {
-		// External Telegram prompts may arrive as soon as the replacement is
-		// published, so post-swap cleanup is too late.
-		toolspkg.RemoveWebCapabilities(registry)
-		ag.SetTools(registry)
-	}
-	_, webSearchAvailable := registry["web_search"]
-	i.setWebSearchAvailable(webSearchAvailable && i.telegramBridge == nil)
-}
-func (i *Interactive) DeferUntilIdle(fn func()) {
-	if fn == nil {
-		return
-	}
-	i.mu.Lock()
-	if i.busy {
-		i.pendingIdleWork = append(i.pendingIdleWork, fn)
-		i.mu.Unlock()
-		return
-	}
-	i.mu.Unlock()
-	fn()
-}
-func (i *Interactive) takePendingIdleWorkLocked() []func() {
-	work := i.pendingIdleWork
-	i.pendingIdleWork = nil
-	return work
-}
-func runPendingIdleWork(work []func()) {
-	for _, fn := range work {
-		if fn != nil {
-			fn()
-		}
-	}
-}
-func (i *Interactive) Agent() *core.Agent {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	return i.agent
-}
-func (i *Interactive) runReloadExt(ctx context.Context) {
-	if i.cfg.Extensions == nil {
-		i.mu.Lock()
-		i.statusErr = "no extension manager in this build"
-		i.mu.Unlock()
-		i.invalidate()
-		return
-	}
-	i.mu.Lock()
-	i.statusOK = "Reloading extensions..."
-	i.statusErr = ""
-	i.mu.Unlock()
-	i.invalidate()
-
-	go func() {
-		stats := i.cfg.Extensions.Reload(ctx, 2*time.Second)
-		msg, failed := formatReloadStatus(stats)
-		seq := i.setReloadStatus(msg, failed)
-		i.invalidate()
-		go i.dismissReloadStatus(ctx, seq, msg, failed)
-	}()
-}
-func (i *Interactive) Confirm(toolName string, preview string) core.ConfirmDecision {
-	return i.ConfirmToolCall(core.ToolCallConfirmation{Name: toolName, Summary: preview})
-}
-func (i *Interactive) ConfirmToolCall(call core.ToolCallConfirmation) core.ConfirmDecision {
-	resp := make(chan core.ConfirmDecision, 1)
-	if isBtwOrigin(call.Origin) {
-		req := &confirmRequest{
-			toolName:      call.Name,
-			preview:       call.Summary,
-			resp:          resp,
-			returnToChild: true,
-		}
-		if call.ID == "" || i.btwDialog == nil || !i.btwDialog.enqueueToolConfirmation(call.Origin, call.ID, call.Summary, call.Content, func() {
-			i.confirmDialog.Enqueue(req)
-		}) {
-			return core.ConfirmDecision{Allow: false, Reason: "side-chat tool call canceled"}
-		}
-		i.alertNeedsInput(alertAwaitingConfirmation)
-		i.invalidate()
-		return <-resp
-	}
-	if call.ID != "" {
-		i.mu.Lock()
-		if tc, ok := i.toolCalls[call.ID]; ok {
-			tc.Args = call.Summary
-			tc.Preview = call.Content
-			i.activity.activity = activity{kind: activityAwaitingConfirmation, tool: call.Name, provider: i.cfg.Provider, model: i.cfg.Model}
-		}
-		i.mu.Unlock()
-	}
-	i.confirmDialog.Enqueue(&confirmRequest{
-		toolName: call.Name,
-		preview:  call.Summary,
-		resp:     resp,
-	})
-	i.alertNeedsInput(alertAwaitingConfirmation)
-	i.invalidate()
-	return <-resp
-}
 
 // ---- Port mode (daemon client) -------------------------------------------
 
-// portTranscriptLocked returns the transcript the view renders from and its
-// revision. In Port mode it is the snapshot-hydrated copy; otherwise the
-// legacy in-process agent (L16 SHIM). ok is false when neither exists.
+// portTranscriptLocked returns the snapshot-hydrated transcript the view
+// renders from and its revision. ok is false before a session is attached.
 func (i *Interactive) portTranscriptLocked() (msgs []provider.Message, rev uint64, ok bool) {
 	if i.port != nil {
 		return i.portMsgs, i.portRev, true
-	}
-	if i.agent != nil {
-		return i.agent.Messages(), i.agent.Revision(), true
 	}
 	return nil, 0, false
 }
@@ -478,13 +326,10 @@ func (i *Interactive) transcriptLenLocked() (int, uint64, bool) {
 	if i.port != nil {
 		return len(i.portMsgs), i.portRev, true
 	}
-	if i.agent != nil {
-		return i.agent.MessageCount(), i.agent.Revision(), true
-	}
 	return 0, 0, false
 }
 
-// SessionPort returns the attached session port (nil in legacy mode).
+// SessionPort returns the attached session port (nil before attach).
 func (i *Interactive) SessionPort() session.Port {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -592,12 +437,18 @@ func (i *Interactive) hydrateLocked(snap session.Snapshot) {
 		i.view.TailLimit = initialResumeTailLimit
 	}
 	i.resetTranscriptRenderLocked()
-	i.stableChatCacheValid = false
+	i.chatCache.stable.invalidate()
 	// Search matches are view indexes into the replaced transcript.
 	i.closeSearchReaderLocked()
 	i.stream.Reset()
 	prevTitle := i.sessionTitle
 	i.applyInfoLocked(snap.Info)
+	if i.shellOverlayCurrentLocked() {
+		i.shellRun.hydrated = true
+		if i.shellRun.replied {
+			i.finishShellOverlayLocked()
+		}
+	}
 	i.refreshChatArchiveLocked()
 	// A snapshot is authoritative for the title: a fresh successor (/clear,
 	// new) is untitled. Run starts the UI before attaching, so show it here.
@@ -610,6 +461,8 @@ func (i *Interactive) hydrateLocked(snap session.Snapshot) {
 	i.portDeferred = append([]session.DeferredAction(nil), snap.Deferred...)
 	i.planSnapshots = snap.Plan
 	i.planRevision++
+	i.goalDetail, i.goalDetailKnown = nil, false
+	i.goalHistory = append([]core.SessionGoal(nil), snap.GoalHistory...)
 	i.applyExtChromeLocked(snap.ExtChrome)
 	for _, n := range snap.Notes {
 		i.applyNoteLocked(n)
@@ -676,7 +529,15 @@ func toolResultText(r core.ToolResult) string {
 // applyInfoLocked projects session.Info onto the status-bar view state.
 func (i *Interactive) applyInfoLocked(info session.Info) {
 	previousResidents := i.portInfo.Residents
+	// Skills are discovered per workspace; a cwd change by any client
+	// makes the cached list stale.
+	if info.CWD != i.portInfo.CWD {
+		i.dropSkillListLocked()
+	}
 	i.portInfo = info
+	if info.SkillPins != nil {
+		i.addSkillPinWarningsLocked(info.SkillPins.Warnings)
+	}
 	i.residentInfoChangedLocked(previousResidents)
 	if info.Provider != "" {
 		i.cfg.Provider = info.Provider
@@ -698,7 +559,7 @@ func (i *Interactive) applyInfoLocked(info session.Info) {
 	if info.CWD != "" {
 		i.cfg.CWD = info.CWD
 	}
-	busy := info.Run == session.RunStateRunning || info.Run == session.RunStateCompacting
+	busy := i.shellRunning || info.Run == session.RunStateRunning || info.Run == session.RunStateCompacting
 	if busy && !i.busy {
 		i.dismissNextPromptLocked()
 		i.spin.Start()
@@ -738,10 +599,6 @@ func (i *Interactive) applyInfoLocked(info session.Info) {
 	if !busy {
 		i.drainChatArchiveLocked()
 		i.flushPortToolMsgLocked()
-		work := i.takePendingIdleWorkLocked()
-		if len(work) > 0 {
-			go runPendingIdleWork(work)
-		}
 	}
 }
 
@@ -760,7 +617,7 @@ func (i *Interactive) schedulePortTurnAlertLocked() {
 		ctx, cancel = context.WithCancel(ctx)
 		cancel()
 	}
-	reason := mainAlertReason(ctx, nil, end.Err, end.Stop, false, len(i.portQueue) > 0, false, false, false)
+	reason := mainAlertReason(ctx, nil, end.Err, end.Stop, len(i.portQueue) > 0, false, false, false)
 	if reason == "" {
 		return
 	}
@@ -858,6 +715,10 @@ func (i *Interactive) handleSessionEvent(ctx context.Context, ev session.Event) 
 		i.mu.Lock()
 		i.applyPortAgentTranscriptLocked(ev.Agent)
 		switch e := ev.Agent.(type) {
+		case core.EvUserMessage:
+			if i.shellOverlayCurrentLocked() && e.Message.Meta[session.ShellEscapeMetaKey] == "true" {
+				i.finishShellOverlayLocked()
+			}
 		case core.EvTurnStart:
 			i.dismissNextPromptLocked()
 			i.portTurnEnd = nil
@@ -866,7 +727,7 @@ func (i *Interactive) handleSessionEvent(ctx context.Context, ev session.Event) 
 		}
 		i.mu.Unlock()
 		i.handleEventForPresentation(ev.Agent)
-		return false
+		return i.drainPendingSlashes()
 	case session.EvMessagesReplaced:
 		i.clearNextPromptSuggestion()
 		i.invalidate()
@@ -922,16 +783,31 @@ func (i *Interactive) handleSessionEvent(ctx context.Context, ev session.Event) 
 		i.mu.Unlock()
 		return true
 	}
+	// A submitting extension frame is input, not a presentation edit.
+	// Dispatch outside the view lock and leave the current draft untouched.
+	if d, ok := ev.Data.(session.ExtInsertEvent); ok && d.Submit {
+		done := i.runSlash(ctx, d.Text)
+		i.invalidate()
+		return done
+	}
 	i.mu.Lock()
 	i.applySessionViewEventLocked(ev)
 	i.mu.Unlock()
 	i.syncPortDialogs()
+	if ev.Kind == session.EvExtPanel {
+		// A session-side panel close returns focus to a pending confirmation.
+		i.restoreConfirmFocus()
+	}
 	i.invalidate()
-	return false
+	return i.drainPendingSlashes()
 }
 
 func (i *Interactive) applySessionViewEventLocked(ev session.Event) {
 	switch d := ev.Data.(type) {
+	case session.ShellOutputEvent:
+		if i.shellOverlayCurrentLocked() {
+			i.shellLive += d.Chunk
+		}
 	case session.InfoEvent:
 		if d.Info.ID != "" {
 			status := core.GoalStatus("")
@@ -966,6 +842,7 @@ func (i *Interactive) applySessionViewEventLocked(ev session.Event) {
 	case session.ExtPanelEvent:
 		switch d.Op {
 		case "open":
+			i.confirmDialog.Blur()
 			i.extPanel.Open(d.Panel.Ext, d.Panel.Spec.ID, d.Panel.Spec.Title, d.Panel.Spec.Lines, d.Panel.Spec.Footer)
 		case "update":
 			if i.extPanel.Active() && i.extPanel.ext == d.Panel.Ext && i.extPanel.id == d.Panel.Spec.ID {
@@ -980,14 +857,14 @@ func (i *Interactive) applySessionViewEventLocked(ev session.Event) {
 		alert := d.Alert
 		i.pendingAlert = &alert
 	case session.ExtDisplayEvent:
+		i.confirmDialog.Blur()
 		prefix := i.cfg.Theme.FGColor(i.cfg.Theme.Accent, "["+d.Ext+"] ")
 		for _, line := range strings.Split(d.Text, "\n") {
 			i.extNotes = append(i.extNotes, prefix+i.cfg.Theme.FGColor(i.cfg.Theme.Muted, line))
 		}
 	case session.ExtInsertEvent:
-		// Submit=true slash execution is routed by L16 (input owner);
-		// presentation inserts the text either way.
-		if i.ed != nil {
+		// Submitting frames are dispatched by handleSessionEvent.
+		if !d.Submit && i.ed != nil {
 			i.ed.Insert(d.Text)
 		}
 	case session.PlanEvent:
@@ -997,6 +874,11 @@ func (i *Interactive) applySessionViewEventLocked(ev session.Event) {
 		status := core.GoalStatus(d.Status)
 		i.alertGoalTransitionLocked(i.goalStatus, status)
 		i.goalStatus = status
+		i.goalDetail, i.goalDetailKnown = copyGoal(d.Goal), true
+		// Older daemons omit history; keep the snapshot's copy then.
+		if d.History != nil {
+			i.goalHistory = append([]core.SessionGoal(nil), d.History...)
+		}
 	case session.TitleEvent:
 		i.sessionTitle = core.NormalizeSessionTitle(d.Title)
 		i.writeTerminalTitleLocked(i.sessionTitle)
@@ -1167,6 +1049,9 @@ func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult)
 			return true
 		}
 		i.sessionGen++
+		i.clearShellOverlayLocked()
+		i.shellRun = nil
+		i.resetSkillPinsLocked()
 		i.closeSearchReaderLocked()
 		if i.subCancel != nil {
 			i.subCancel()
@@ -1193,6 +1078,9 @@ func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult)
 			return false
 		}
 		i.sessionGen++
+		i.clearShellOverlayLocked()
+		i.shellRun = nil
+		i.resetSkillPinsLocked()
 		i.closeSearchReaderLocked()
 		// Cancelling the old controlling stream releases it (detach).
 		if i.subCancel != nil {
@@ -1246,11 +1134,11 @@ func (i *Interactive) SwitchSession(ctx context.Context, id session.ID, port ses
 	i.stopSubscription()
 	i.mu.Lock()
 	i.sessionGen++
+	i.clearShellOverlayLocked()
+	i.shellRun = nil
+	i.resetSkillPinsLocked()
 	i.closeSearchReaderLocked()
 	i.port = port
-	if port != nil {
-		i.portMode.Store(true)
-	}
 	i.sessionID = id
 	i.extNotes = nil
 	i.statusErr, i.statusOK = "", ""

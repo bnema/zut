@@ -297,7 +297,7 @@ func TestAdvisorNativeModeFollowsExecutor(t *testing.T) {
 	}
 
 	// A refresh with stale launch args follows the live executor.
-	if _, err := refreshAgentToolsAndPrompt(advisorAnthropicArgs(project, "claude-sonnet-4-6"), nil, nil, switched, nil, nil); err != nil {
+	if _, err := refreshAgentToolsAndPrompt(advisorAnthropicArgs(project, "claude-sonnet-4-6"), nil, nil, switched, nil); err != nil {
 		t.Fatal(err)
 	}
 	if switched.ServerAdvisor() != nil {
@@ -312,7 +312,7 @@ func TestAdvisorNativeModeFollowsExecutor(t *testing.T) {
 	if _, err := (advisorSettingsStore{}).SetAdvisor(session.AdvisorChange{Enabled: &off}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := refreshAgentToolsAndPrompt(advisorAnthropicArgs(project, "claude-sonnet-4-6"), nil, nil, ag, nil, nil); err != nil {
+	if _, err := refreshAgentToolsAndPrompt(advisorAnthropicArgs(project, "claude-sonnet-4-6"), nil, nil, ag, nil); err != nil {
 		t.Fatal(err)
 	}
 	system, current := ag.PromptConfig()

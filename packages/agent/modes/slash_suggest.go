@@ -3,6 +3,8 @@ package modes
 import (
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/mattn/go-runewidth"
 
@@ -32,15 +34,28 @@ func slashCancelsTurn(head string) bool {
 	return false
 }
 
-func slashCommandCancelsTurn(cmd string) bool {
-	parts := strings.Fields(cmd)
-	if len(parts) == 0 {
-		return false
+// splitSlash separates the command from its arguments at the first whitespace.
+// Only that separator is consumed; the rest is passed to extensions verbatim.
+func splitSlash(text string) (head, args string) {
+	text = strings.TrimLeftFunc(text, unicode.IsSpace)
+	if idx := strings.IndexFunc(text, unicode.IsSpace); idx >= 0 {
+		_, size := utf8.DecodeRuneInString(text[idx:])
+		return text[:idx], text[idx+size:]
 	}
-	if slashCancelsTurn(parts[0]) {
+	return text, ""
+}
+
+func slashCommandCancelsTurn(cmd string) bool {
+	head, args := splitSlash(cmd)
+	return parsedSlashCancelsTurn(head, args)
+}
+
+func parsedSlashCancelsTurn(head, args string) bool {
+	if slashCancelsTurn(head) {
 		return true
 	}
-	return strings.EqualFold(parts[0], "/session") && len(parts) > 1 && strings.EqualFold(parts[1], "fork")
+	action, _ := splitSlash(args)
+	return strings.EqualFold(head, "/session") && strings.EqualFold(action, "fork")
 }
 
 // slashCatalog lists every slash command the interactive mode handles.
@@ -70,7 +85,7 @@ var slashCatalog = []slashCommand{
 	{Name: "/skills", Desc: "list discovered skills (SKILL.md files)"},
 	{Name: "/subagents", Desc: "supervise background subagents with lifecycle, logs, and optional worktrees"},
 	{Name: "/reload-ext", Desc: "hot-reload all extensions (re-read manifests and respawn)"},
-	{Name: "/telegram", Desc: "connect, disconnect, or show status of the telegram bridge"},
+	{Name: "/telegram", Desc: "connect or disconnect the telegram bridge"},
 	{Name: "/settings", Desc: "open settings"},
 	{Name: "/copy", Desc: "copy the last assistant quote/code block (or /copy all)"},
 	{Name: "/clear", Desc: "clear the chat transcript"},
@@ -228,17 +243,11 @@ func (s *slashSuggester) baseCatalog() []slashCommand {
 // digits, hyphens, and underscores. The /skill:<name> form additionally
 // permits one colon. Paths, regexes, and URLs are still excluded.
 func looksLikeSlashCommand(text string) bool {
-	text = strings.TrimSpace(text)
-	if len(text) < 2 || text[0] != '/' {
+	head, _ := splitSlash(text)
+	if len(head) < 2 || head[0] != '/' {
 		return false
 	}
-	head := text[1:]
-	if i := strings.IndexAny(head, " \t\n"); i >= 0 {
-		head = head[:i]
-	}
-	if head == "" {
-		return false
-	}
+	head = head[1:]
 	if strings.HasPrefix(strings.ToLower(head), "skill:") {
 		head = head[len("skill:"):]
 		if head == "" {
@@ -255,19 +264,11 @@ func looksLikeSlashCommand(text string) bool {
 }
 
 // isKnownSlashCommand reports whether text's head matches a registered
-// slash command name in slashCatalog or hiddenSlashCommands. Built-in
-// only; extension commands are looked up separately by the dispatcher
-// (which consults the extension manager).
+// slash command name in slashCatalog or hiddenSlashCommands. Extension
+// commands are looked up by the attached session instead.
 func isKnownSlashCommand(text string) bool {
-	text = strings.TrimSpace(text)
-	if text == "" || text[0] != '/' {
-		return false
-	}
-	head := text
-	if i := strings.IndexAny(text, " \t\n"); i >= 0 {
-		head = text[:i]
-	}
-	if len(head) >= len(skillCommandPrefix) && strings.EqualFold(head[:len(skillCommandPrefix)], skillCommandPrefix) {
+	head, _ := splitSlash(text)
+	if isSkillCommand(head) {
 		return true
 	}
 	for _, c := range slashCatalog {

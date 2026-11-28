@@ -69,7 +69,7 @@ func TestNewSessionDepsAppliesZutfileSpec(t *testing.T) {
 		t.Fatalf("extra skill dirs = %v", a.args.ExtraSkillDirs)
 	}
 	found := false
-	for _, sk := range deps.SkillStore.SkillSnapshot() {
+	for _, sk := range deps.SkillStore.SkillSnapshot(cwd) {
 		found = found || sk.Name == "packaged-skill"
 	}
 	if !found {

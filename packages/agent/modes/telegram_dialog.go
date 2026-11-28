@@ -5,9 +5,8 @@ import (
 )
 
 // telegramDialog is the picker shown when the user runs `/telegram`
-// without an argument. Lists the three actions (connect, disconnect,
-// status) and routes the choice back to the Interactive via
-// telegramAction.
+// without an argument. Lists the actions (connect, disconnect) and routes
+// the choice back to the Interactive via telegramAction.
 //
 // Shape mirrors logoutDialog: a tiny list of rows with the cursor
 // moved by arrow keys and enter to pick, esc to cancel.
@@ -19,7 +18,7 @@ type telegramDialog struct {
 
 type telegramItem struct {
 	label  string
-	action string // "connect" | "disconnect" | "status"
+	action string // "connect" | "disconnect"
 	hint   string // muted text shown after the label (e.g. "not configured", "active")
 }
 

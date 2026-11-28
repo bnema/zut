@@ -145,6 +145,15 @@ func (c *Conn) Notify(frame any) error {
 // Call assigns a fresh opaque id, sends frame and waits for its result. out may
 // be nil; otherwise typed content in result data is restored by the codec.
 func (c *Conn) Call(ctx context.Context, frame any, out any) error {
+	return c.call(ctx, frame, out, false)
+}
+
+// CallCancellable asks the peer to cancel this specific request if ctx ends.
+func (c *Conn) CallCancellable(ctx context.Context, frame any, out any) error {
+	return c.call(ctx, frame, out, true)
+}
+
+func (c *Conn) call(ctx context.Context, frame any, out any, cancellable bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -161,6 +170,9 @@ func (c *Conn) Call(ctx context.Context, frame any, out any) error {
 	}
 	id := strconv.FormatUint(c.next.Add(1), 10)
 	m["id"], _ = json.Marshal(id)
+	if cancellable {
+		m["cancellable"] = json.RawMessage(`true`)
+	}
 	ch := make(chan Result, 1)
 	c.mu.Lock()
 	c.pending[id] = ch
@@ -171,6 +183,12 @@ func (c *Conn) Call(ctx context.Context, frame any, out any) error {
 	}
 	select {
 	case <-ctx.Done():
+		if cancellable {
+			_ = c.Notify(struct {
+				Type      string `json:"type"`
+				RequestID string `json:"request_id"`
+			}{"cancel_request", id})
+		}
 		return ctx.Err()
 	case <-c.done:
 		return ErrClosed
@@ -201,6 +219,7 @@ func (c *Conn) Serve(ctx context.Context) error {
 		case <-c.done:
 		}
 	}()
+	var active sync.Map // request ID -> context.CancelFunc
 	r := bufio.NewReader(c.conn)
 	for {
 		var frame []byte
@@ -228,7 +247,11 @@ func (c *Conn) Serve(ctx context.Context) error {
 		if len(frame) > c.opts.MaxFrame {
 			return ErrFrameTooLarge
 		}
-		var e Envelope
+		var e struct {
+			Envelope
+			Cancellable bool   `json:"cancellable"`
+			RequestID   string `json:"request_id"`
+		}
 		if err := json.Unmarshal(frame, &e); err != nil {
 			return fmt.Errorf("decode daemon frame: %w", err)
 		}
@@ -254,17 +277,36 @@ func (c *Conn) Serve(ctx context.Context) error {
 			}
 			continue
 		}
-		req := Request{Envelope: e, Raw: append(json.RawMessage(nil), frame...)}
+		req := Request{Envelope: e.Envelope, Raw: append(json.RawMessage(nil), frame...)}
 		if e.ID == "" {
+			if e.Type == "cancel_request" {
+				if cancel, ok := active.Load(e.RequestID); ok {
+					cancel.(context.CancelFunc)()
+				}
+				continue
+			}
 			if c.opts.OnNotification != nil {
 				c.opts.OnNotification(req)
 			}
 			continue
 		}
-		go c.handle(ctx, req)
+		if !e.Cancellable {
+			go c.handle(ctx, ctx, req)
+			continue
+		}
+		requestCtx, stop := context.WithCancel(ctx)
+		if _, duplicate := active.LoadOrStore(e.ID, stop); duplicate {
+			stop()
+			return fmt.Errorf("duplicate cancellable request id")
+		}
+		go func() {
+			defer active.Delete(req.ID)
+			defer stop()
+			c.handle(requestCtx, ctx, req)
+		}()
 	}
 }
-func (c *Conn) handle(ctx context.Context, r Request) {
+func (c *Conn) handle(ctx, replyCtx context.Context, r Request) {
 	var data any
 	var err error
 	if c.opts.OnRequest == nil {
@@ -282,7 +324,12 @@ func (c *Conn) handle(ctx context.Context, r Request) {
 			res.Error = "encode result data: " + err.Error()
 		}
 	}
-	if err = c.write(ctx, res); err != nil {
+	err = c.write(replyCtx, res)
+	if errors.Is(err, ErrFrameTooLarge) {
+		// writeBytes checks the limit before writing any bytes.
+		err = c.write(replyCtx, Result{ID: r.ID, Type: "result", Error: "result too large"})
+	}
+	if err != nil {
 		c.Close()
 	}
 }

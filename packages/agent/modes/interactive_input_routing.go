@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bnema/zut/packages/agent/extproto"
 	sessionpkg "github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 )
@@ -186,7 +186,7 @@ func (i *Interactive) handleKey(ctx context.Context, k tui.Key) (done bool) {
 	}
 
 	// A tree checkout must finish before Enter can send to the new daemon session.
-	if i.portMode.Load() && k.Kind == tui.KeyEnter {
+	if k.Kind == tui.KeyEnter {
 		i.mu.Lock()
 		loading := i.sessionLoading
 		i.mu.Unlock()
@@ -548,17 +548,16 @@ func (i *Interactive) handlePanelKey(ctx context.Context, k tui.Key) (handled, d
 		return true, false
 	}
 	if i.extPanel.Active() {
+		i.mu.Lock()
+		ext, id := i.extPanel.ext, i.extPanel.id
+		i.mu.Unlock()
+		// The session closes the panel and publishes ext_panel close; a
+		// failed close falls back to closing it here.
 		if k.Kind == tui.KeyCtrlC || k.Kind == tui.KeyEsc {
-			if i.cfg.Extensions != nil {
-				_ = i.cfg.Extensions.SendPanelClose(i.extPanel.ext, i.extPanel.id)
-			}
-			i.extPanel.Close()
-			i.invalidate()
+			i.sendPanelInput(ext, id, extproto.PanelKeyFromHost{Type: "panel_close", PanelID: id})
 			return true, false
 		}
-		if i.cfg.Extensions != nil {
-			_ = i.cfg.Extensions.SendPanelKey(i.extPanel.ext, i.extPanel.id, panelKeyName(k), panelKeyText(k))
-		}
+		i.sendPanelInput(ext, id, extproto.PanelKeyFromHost{Type: "panel_key", PanelID: id, Key: panelKeyName(k), Text: panelKeyText(k)})
 		return true, false
 	}
 	if i.jumpDialog.Active() {
@@ -636,7 +635,7 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 			i.armCtrlCExit()
 			return true, false
 		}
-		if i.port != nil && (i.busy || portClear || (i.ed.IsEmpty() && len(i.queued) == 0 && (i.agent == nil || i.agent.QueuedMessageCount() == 0))) {
+		if i.port != nil && (i.busy || portClear || i.ed.IsEmpty()) {
 			i.mu.Lock()
 			i.daemonExitMenu = true
 			i.statusOK, i.statusErr = daemonExitPrompt, ""
@@ -716,6 +715,13 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 		if i.suggest.Active(i.ed.Value()) || i.fileSuggest.Active(i.ed.Value()) {
 			break
 		}
+		// Esc takes back a command parked behind the turn it cancels.
+		if i.discardPendingSlashes(i.sessionGen, i.pendingSlashSeq, nil) {
+			i.mu.Lock()
+			i.statusOK, i.statusErr = "command cancelled", ""
+			i.mu.Unlock()
+			return true, false
+		}
 		i.mu.Lock()
 		hadHelp := len(i.helpBlock) > 0
 		hadNotes := len(i.extNotes) > 0
@@ -730,28 +736,23 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 			i.invalidate()
 			return true, false
 		}
-		if i.port != nil {
+		i.mu.Lock()
+		shellRunning := i.shellRunning
+		i.mu.Unlock()
+		if i.port != nil && !shellRunning {
 			if i.portRunning() {
 				i.portSlideBackQueued(ctx, true)
 				return true, false
 			}
 			break
 		}
+		// A running !command (or a session not yet attached) cancels its
+		// own context; daemon-queued input stays queued.
 		i.mu.Lock()
 		busyCancel := i.busy && i.cancelTurn != nil
 		cancelTurn := i.cancelTurn
-		var restoreQueued core.QueuedMessage
-		var hasRestoreQueued bool
-		if busyCancel {
-			// Keep the most recently queued follow-up as an editable draft
-			// instead of losing it with the cancelled turn's stale queue.
-			restoreQueued, hasRestoreQueued = i.popQueuedUserMessageLocked()
-		}
 		i.mu.Unlock()
 		if busyCancel {
-			if hasRestoreQueued {
-				i.restoreQueuedMessageToEditor(restoreQueued)
-			}
 			cancelTurn()
 			// If a confirm dialog is pending, refuse it so the agent
 			// goroutine unblocks and the context cancellation can
@@ -812,15 +813,6 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 				i.mu.Unlock()
 				if hasQueued {
 					i.portSlideBackQueued(ctx, false)
-					return true, false
-				}
-			}
-			if i.port == nil {
-				i.mu.Lock()
-				message, ok := i.popQueuedUserMessageLocked()
-				i.mu.Unlock()
-				if ok && i.restoreQueuedMessageToEditor(message) {
-					i.invalidate()
 					return true, false
 				}
 			}
@@ -965,11 +957,11 @@ func (i *Interactive) handleSubmit(ctx context.Context) (done bool) {
 	// SubmitValue() expands any [pasted text #N +L lines]
 	// placeholders back into their bodies; the raw Value()
 	// is only what the user sees on screen.
-	text := strings.TrimRight(i.ed.SubmitValue(), "\n")
+	text := i.ed.SubmitValue()
 	// Expand [file:name] and [dir:name/] chips to full paths.
 	text = expandFileChips(text, i.cfg.CWD)
 	text, images := preparePromptWithClipboardImages(text, i.clipboardImages)
-	if text == "" && len(images) == 0 {
+	if strings.TrimRight(text, "\n") == "" && len(images) == 0 {
 		return false
 	}
 	clearSubmittedInput := func() {
@@ -994,42 +986,11 @@ func (i *Interactive) handleSubmit(ctx context.Context) (done bool) {
 
 	if len(images) == 0 && looksLikeSlashCommand(text) {
 		clearSubmittedInput()
-		head := text
-		rest := ""
-		if idx := strings.IndexAny(text, " \t"); idx >= 0 {
-			head = text[:idx]
-			rest = strings.TrimSpace(text[idx:])
-		}
-		if !isKnownSlashCommand(text) {
-			// Try extensions before giving up. Extensions register
-			// commands by bare name (no leading slash); strip it here.
-			extName := strings.TrimPrefix(head, "/")
-			if i.cfg.Extensions != nil && i.cfg.Extensions.HasCommand(extName) {
-				go i.invokeExtensionCommand(ctx, extName, rest)
-				return false
-			}
-			i.mu.Lock()
-			i.statusErr = "unknown command " + head + " — type /help to see the list"
-			i.statusOK = ""
-			i.mu.Unlock()
-			return false
-		}
-		// Slash commands run regardless of busy state. Commands that
-		// would mutate the transcript or replace the agent (/clear,
-		// /compact, /logout, /login, /model, /fork, /session fork)
-		// cancel the active turn
-		// first and wait for the goroutine to wind down so they don't
-		// race with a streaming response. Safe commands (/help,
-		// /jump, /find, /jail, /unjail, /exit) run immediately
-		// without disturbing the active turn.
-		if slashCommandCancelsTurn(text) {
-			i.cancelAndWaitForIdle()
-		}
 		return i.runSlash(ctx, text)
 	}
 
 	clearSubmittedInput()
-	i.portSubmit(ctx, text, images)
+	i.portSubmit(ctx, strings.TrimRight(text, "\n"), images)
 	return false
 }
 
@@ -1113,7 +1074,6 @@ func (i *Interactive) handleInputHistoryKey(k tui.Key) bool {
 func (i *Interactive) inputHistory() []string {
 	i.mu.Lock()
 	msgs, _, ok := i.portTranscriptLocked()
-	expanded, original := i.skillPins.expanded, i.skillPins.original
 	i.mu.Unlock()
 	if !ok {
 		return nil
@@ -1123,9 +1083,9 @@ func (i *Interactive) inputHistory() []string {
 		if !isForkableUserMessage(m) {
 			continue
 		}
-		text := userMessageText(m)
-		if expanded != "" && text == expanded {
-			text = original
+		text, ok := m.Meta[sessionpkg.SkillPinsRawMetaKey]
+		if !ok {
+			text = userMessageText(m)
 		}
 		if strings.TrimSpace(text) == "" {
 			continue

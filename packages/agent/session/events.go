@@ -12,7 +12,8 @@ type EventKind string
 
 const (
 	// EvAgent carries a core.AgentEvent in Event.Agent.
-	EvAgent EventKind = "agent"
+	EvAgent       EventKind = "agent"
+	EvShellOutput EventKind = "shell_output"
 	// EvInfo carries InfoEvent in Event.Data.
 	EvInfo EventKind = "info"
 	// EvQueue carries QueueEvent in Event.Data.
@@ -70,6 +71,11 @@ type Event struct {
 	Kind         EventKind       `json:"kind"`
 	Agent        core.AgentEvent `json:"agent"`
 	Data         any             `json:"data"`
+}
+
+// ShellOutputEvent carries a chunk of live shell output.
+type ShellOutputEvent struct {
+	Chunk string `json:"chunk"`
 }
 
 // InfoEvent is a terminal-free session contract payload.
@@ -142,6 +148,9 @@ type PlanEvent struct {
 type GoalEvent struct {
 	Goal   *core.SessionGoal `json:"goal"`
 	Status string            `json:"status"`
+	// History is the session's prior goal states in chronological order, as
+	// in Snapshot.GoalHistory. Absent from older daemons and when empty.
+	History []core.SessionGoal `json:"history,omitempty"`
 }
 
 // TitleEvent is a terminal-free session contract payload.

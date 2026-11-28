@@ -271,7 +271,8 @@ type Manager struct {
 	// onReload, if set, is invoked after a successful Reload. Used
 	// by the host so it can rebuild the agent's tool registry with
 	// the freshly-registered extension tools.
-	onReload func()
+	onReload          func()
+	onCommandsChanged func()
 
 	// onStartup, when set, receives per-extension startup timings.
 	onStartup func(name, phase string, d time.Duration, err error)
@@ -463,11 +464,16 @@ func (m *Manager) loadOne(ctx context.Context, dir string) (err error) {
 
 	m.mu.Lock()
 	m.ext[mf.Name] = ext
+	callback := m.onCommandsChanged
+	registered := len(ext.commands) > 0
 	// Note: ext.commands and ext.tools may be empty here — they're
 	// populated by the read loop as register_* frames arrive after
 	// hello. Indexing happens in the read loop too. Discover()'s
 	// caller can WaitForReady() before relying on the registries.
 	m.mu.Unlock()
+	if registered && callback != nil {
+		callback()
+	}
 	return nil
 }
 
@@ -557,6 +563,14 @@ func (m *Manager) SetOnReload(fn func()) {
 	m.mu.Unlock()
 }
 
+// SetOnCommandsChanged registers a callback for command catalog mutations.
+// Notifications may run concurrently and always run outside the manager lock.
+func (m *Manager) SetOnCommandsChanged(fn func()) {
+	m.mu.Lock()
+	m.onCommandsChanged = fn
+	m.mu.Unlock()
+}
+
 // ReloadStats summarises the outcome of Reload.
 type ReloadStats struct {
 	Stopped int     // how many old processes were torn down
@@ -585,11 +599,16 @@ func (m *Manager) Reload(ctx context.Context, grace time.Duration) ReloadStats {
 	explicit := append([]string(nil), m.explicitPaths...)
 	stats.Stopped = len(old)
 	m.ext = map[string]*Extension{}
+	hadCommands := len(m.commandIndex) > 0
 	m.commandIndex = map[string]commandRegistration{}
 	m.toolIndex = map[string]*Extension{}
 	m.explicitPaths = nil
 	callback := m.onReload
+	commandsChanged := m.onCommandsChanged
 	m.mu.Unlock()
+	if hadCommands && commandsChanged != nil {
+		commandsChanged()
+	}
 
 	// Graceful stop of the old set (reuses Stop's shutdown logic,
 	// but Stop re-reads m.ext which is now empty, so we replicate
@@ -921,9 +940,12 @@ func (m *Manager) readLoop(ext *Extension, scanner *bufio.Scanner) {
 		// future invocations don't dangle. The subprocess is gone; we
 		// won't hear back about its commands or tool calls anymore.
 		m.mu.Lock()
+		removed := false
+		callback := m.onCommandsChanged
 		for name, registration := range m.commandIndex {
 			if registration.ext == ext {
 				delete(m.commandIndex, name)
+				removed = true
 			}
 		}
 		for name, owner := range m.toolIndex {
@@ -932,6 +954,9 @@ func (m *Manager) readLoop(ext *Extension, scanner *bufio.Scanner) {
 			}
 		}
 		m.mu.Unlock()
+		if removed && callback != nil {
+			callback()
+		}
 		// Remove registrations before waking pending calls: callers observing
 		// the disconnect must not still discover tools owned by this peer.
 		// Closing the transport also releases deadline-free interactive calls.
@@ -972,7 +997,12 @@ func (m *Manager) readLoop(ext *Extension, scanner *bufio.Scanner) {
 				if !shadowed {
 					m.commandIndex[key] = commandRegistration{ext: ext, name: rc.Name}
 				}
+				callback := m.onCommandsChanged
+				visible := m.ext[ext.Manifest.Name] == ext
 				m.mu.Unlock()
+				if visible && callback != nil {
+					callback()
+				}
 				if shadowed {
 					ext.recordDiagnostic(fmt.Sprintf("command /%s conflicts with another extension registering the same name", rc.Name))
 				}

@@ -136,7 +136,7 @@ func TestConfirmRestoredOwnershipAndSendBack(t *testing.T) {
 	turn.EXPECT().turnInfo().Return(turnInfoProjection{})
 	turn.EXPECT().isBusy().Return(false)
 	turn.EXPECT().turnOrigin().Return(InputOrigin("")).Maybe()
-	turn.EXPECT().startTurn(Input{Origin: InputOriginUser, Text: "The user reviewed a previously denied action and approves it: bash — hi. Retry it if still relevant."}).Return(nil).Once()
+	turn.EXPECT().startTurn(Input{Origin: InputOriginUser, NoSkillPins: true, Text: "The user reviewed a previously denied action and approves it: bash — hi. Retry it if still relevant."}).Return(nil).Once()
 	require.NoError(t, c.call(ctx, func() { c.turnSeam = turn }))
 	require.NoError(t, c.ResolveDeferred(ctx, "old", "send_to_agent"))
 }
@@ -220,7 +220,7 @@ func ConfirmTestDispatch(t *testing.T, c *Controller) {
 	turn.EXPECT().isBusy().Return(false)
 	turn.EXPECT().turnOrigin().Return(InputOrigin(""))
 	turn.EXPECT().turnInfo().Return(turnInfoProjection{})
-	turn.EXPECT().startTurn(Input{Origin: InputOriginUser, Text: "The user reviewed a previously denied action and approves it: bash — hi. Retry it if still relevant."}).Return(nil).Once()
+	turn.EXPECT().startTurn(Input{Origin: InputOriginUser, NoSkillPins: true, Text: "The user reviewed a previously denied action and approves it: bash — hi. Retry it if still relevant."}).Return(nil).Once()
 	require.NoError(t, c.call(context.Background(), func() { c.turnSeam = turn }))
 }
 

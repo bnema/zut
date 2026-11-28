@@ -779,6 +779,15 @@
     "type": "event",
     "session": "s",
     "seq": 42,
+    "kind": "shell_output",
+    "data": {
+      "chunk": "hello"
+    }
+  },
+  {
+    "type": "event",
+    "session": "s",
+    "seq": 42,
     "kind": "queue",
     "data": {
       "queue": null

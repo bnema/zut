@@ -95,12 +95,8 @@ func newSessionDepsTimed(ctx context.Context, spec session.CreateSpec, version s
 	deps := a.deps()
 	deps.Headless = spec.Headless
 	deps.HeadlessOrchestrate = spec.Headless && args.Orchestrate
-	if spec.Headless && a.fresh {
-		pinArgs, bundled := a.args, a.extMgr.Skills()
-		deps.FirstPromptTransform = func(prompt string) string {
-			return preloadSkillPins(pinArgs, true, prompt, bundled, os.Stderr)
-		}
-	}
+	deps.PreloadSkillPins = !args.NoSkill
+	deps.FreshConversation = a.fresh
 	preOutput := a.preOutput
 	a.preOutput = "" // handed off; the assembly keeps no copy
 	return deps, a.cleanup, preOutput, nil
@@ -144,6 +140,12 @@ func BindSessionHooks(deps session.Deps, hooks extensions.HostHooks, confirmer c
 	}
 	host.bind.setAsker(asker)
 	host.bind.setHooks(hooks)
+	// Register first, then reconcile once to cover changes between the
+	// controller's initial snapshot and binding.
+	if target, ok := hooks.(interface{ CommandsChanged() }); ok && host.Manager != nil {
+		host.SetOnCommandsChanged(target.CommandsChanged)
+		target.CommandsChanged()
+	}
 	return nil
 }
 
@@ -179,6 +181,7 @@ type sessionAssembly struct {
 	next       *core.Agent
 	provider   string
 	model      string
+	authMethod string
 	planSnaps  map[string]core.PlanUpdate
 
 	webSearchAllowed                                                   bool
@@ -224,6 +227,15 @@ func (a *sessionAssembly) build(ctx context.Context, spec session.CreateSpec) er
 	}
 	a.authMgr = auth.NewManager(AuthStoreFor())
 	a.sandbox = a.r.Sandbox
+	// A successor inherits its predecessor's live jail; the tools share
+	// this sandbox pointer, so this precedes any agent build.
+	if spec.Jail != nil && a.sandbox != nil {
+		if *spec.Jail {
+			a.sandbox.Lock()
+		} else {
+			a.sandbox.Unlock()
+		}
+	}
 	a.provider, a.model = a.r.Provider, a.r.Model
 	timer.phase("auth manager")
 
@@ -291,13 +303,8 @@ func (a *sessionAssembly) build(ctx context.Context, spec session.CreateSpec) er
 	// alone decides whether a tool call consults it (cli.go:1781–1831).
 	a.gate = core.NewConfirmGate(nil)
 
-	a.extMgr.SetOnReload(func() {
-		if current := a.liveAgent(); current != nil {
-			if _, err := refreshAgentToolsAndPrompt(a.args, a.sandbox, a.extAdapter, current, a.prepareRegistry, nil); err != nil {
-				a.bind.hooks().Notify("extensions", "error", err.Error())
-			}
-		}
-	})
+	// Reload runs off-actor; a turn or shell can start after its idle check.
+	a.extMgr.SetOnReload(a.bind.requestToolRefresh)
 
 	timer.phase("registry prepare + hooks")
 	if err := a.openSession(ctx, life, spec); err != nil {
@@ -360,11 +367,15 @@ func (a *sessionAssembly) openSession(ctx, life context.Context, spec session.Cr
 		a.args.Continue, a.args.Resume, a.args.ResumeSessionID = false, false, ""
 	}
 	var ag *core.Agent
+	method := a.r.AuthMethod
+	a.authMethod = method
 	if a.r.HasCredential() {
 		ag = a.wireAgentExt(life, a.r.newInteractiveAgent())
 	}
 	a.timer.phase("provider client + agent", "has_credential", ag != nil)
-	a.fresh = a.args.NoSess // like openOrCreateSessionState without a session file
+	// Without credentials, a normal launch still starts a fresh conversation.
+	// Do not arm pending restoration requests whose transcript was not opened.
+	a.fresh = a.args.NoSess || (ag == nil && a.args.Session == "" && !a.args.Continue && !a.args.Resume)
 	if !a.args.NoSess && ag != nil {
 		sess, fresh, err := openOrCreateSessionState(ctx, a.args, a.r, ag, a.version)
 		if err != nil {
@@ -375,7 +386,11 @@ func (a *sessionAssembly) openSession(ctx, life context.Context, spec session.Cr
 		if sess != nil {
 			candidate, err := applySessionResume(sess, ag, a.r.Provider, a.r.Model,
 				strings.TrimSpace(a.args.Provider) != "", strings.TrimSpace(a.args.Model) != "",
-				func(p, m string) (*core.Agent, string, string, error) { return a.buildFor(life, p, m, false) })
+				func(p, m string) (*core.Agent, string, string, error) {
+					ag, p, m, resolvedMethod, err := a.buildFor(life, p, m, false)
+					method = resolvedMethod
+					return ag, p, m, err
+				})
 			if err != nil {
 				return err
 			}
@@ -388,7 +403,7 @@ func (a *sessionAssembly) openSession(ctx, life context.Context, spec session.Cr
 		a.sess = sess
 	}
 	a.timer.phase("session file open/resume", "fresh", a.fresh)
-	a.wireAgentPersist(ag)
+	a.wireAgentPersist(ag, method)
 	a.next = ag
 	announceSession(a.extMgr, a.sess)
 	a.runtime.SetActiveSession(ctx, a.sess)
@@ -500,14 +515,14 @@ func sessionCacheTTL(spec session.CreateSpec) string {
 
 // wireAgentPersist mirrors runInteractive's per-message persistence hooks and
 // records the agent as the live one used by flush, plan and refresh paths.
-func (a *sessionAssembly) wireAgentPersist(ag *core.Agent) *core.Agent {
+func (a *sessionAssembly) wireAgentPersist(ag *core.Agent, method string) *core.Agent {
 	if ag == nil {
 		return nil
 	}
 	ag.CacheTTL = a.cacheTTL
 	a.mu.Lock()
 	current := a.sess
-	a.live = ag
+	a.live, a.authMethod = ag, method
 	a.mu.Unlock()
 	if current != nil {
 		ag.SetSessionTimeContext(current.Meta.Started, current.Meta.Timezone, current.Meta.TimezoneOffset)
@@ -571,9 +586,15 @@ func (a *sessionAssembly) liveAgent() *core.Agent {
 	return a.live
 }
 
+func (a *sessionAssembly) liveAuthMethod() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.authMethod
+}
+
 // buildFor resolves a fresh agent. rescue drops launch-time key/base-url
 // overrides exactly as runInteractive's buildAgentForRescue.
-func (a *sessionAssembly) buildFor(ctx context.Context, providerOverride, modelOverride string, rescue bool) (*core.Agent, string, string, error) {
+func (a *sessionAssembly) buildFor(ctx context.Context, providerOverride, modelOverride string, rescue bool) (*core.Agent, string, string, string, error) {
 	next := a.args
 	if rescue {
 		next.APIKey, next.BaseURL = "", ""
@@ -586,7 +607,7 @@ func (a *sessionAssembly) buildFor(ctx context.Context, providerOverride, modelO
 	}
 	resolved, err := Resolve(next, true)
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", "", "", err
 	}
 	resolved.UseSandbox(a.sandbox)
 	a.runtime.SetProvider(resolved.Provider)
@@ -596,7 +617,7 @@ func (a *sessionAssembly) buildFor(ctx context.Context, providerOverride, modelO
 	a.runtime.SetFastMode(resolved.FastMode)
 	resolved.MergeExtensionTools(a.extAdapter)
 	a.prepareResolvedRegistry(resolved.ToolRegistry, resolved.WebSearchPolicy)
-	return a.wireAgentExt(ctx, resolved.newInteractiveAgent()), resolved.Provider, resolved.Model, nil
+	return a.wireAgentExt(ctx, resolved.newInteractiveAgent()), resolved.Provider, resolved.Model, resolved.AuthMethod, nil
 }
 
 func (a *sessionAssembly) cleanup() {
@@ -675,6 +696,7 @@ func (a *sessionAssembly) deps() session.Deps {
 		SessionStore:                      sessionFileStore{a},
 		ResidentBuilder:                   sessionResidentBuilder{a},
 		SkillStore:                        sessionSkillStore{a},
+		ShellRunner:                       sessionShellRunner{a},
 		ToolRefresher:                     sessionToolRefresher{a},
 		Extensions:                        &sessionExtensionHost{Manager: a.extMgr, bind: a.bind},
 		ConfirmGate:                       a.gate,
@@ -694,6 +716,8 @@ func (a *sessionAssembly) deps() session.Deps {
 		ZutHome:                           config.ZutHome(),
 		SessionsRoot:                      agentSessionsRoot(config.ZutHome(), a.args),
 		NoYolo:                            a.args.NoYolo,
+		SessionsDisabled:                  a.args.NoSess,
+		AuthMethod:                        a.liveAuthMethod,
 		AutoCompactThreshold:              a.initialCfg.AutoCompactThreshold,
 		GoalMaxTokenBudget:                a.initialCfg.Goals.MaxTokenBudget,
 		AutoSubagentsEnabled:              a.initialCfg.AutoSubagentsEnabled,
@@ -712,11 +736,38 @@ func (a *sessionAssembly) deps() session.Deps {
 		OnDemandSubagentsSystemAddendum:   OnDemandSubagentsSystemAddendum,
 		SubagentsSystemAddendum:           subagents.SystemPromptAddendum(discovered),
 	}
+	if a.sandbox != nil {
+		d.Sandbox = a.sandbox
+	}
 	// Avoid a typed-nil interface when packaged agents disable residents.
 	if resident := a.runtime.ResidentManager(); resident != nil {
 		d.ResidentManager = resident
 	}
 	return d
+}
+
+type sessionShellRunner struct{ a *sessionAssembly }
+
+func (s sessionShellRunner) RunShell(ctx context.Context, command string, progress func(string)) (core.ToolResult, error) {
+	// The controller's busy reservation already excludes ChangeCWD and
+	// session loads for the whole run; the read lock makes the snapshot of
+	// the workspace race-free on its own. It is released before executing so
+	// a long command never holds up a transition's writer.
+	s.a.transition.RLock()
+	cwd, env, sandbox := s.a.args.CWD, s.a.args.Env, s.a.sandbox
+	s.a.transition.RUnlock()
+	if sandbox == nil {
+		return core.ToolResult{}, errors.New("session sandbox unavailable")
+	}
+	bash := tools.BashTool{CWD: cwd, Env: env, Sandbox: sandbox}
+	raw, err := json.Marshal(struct {
+		Command string `json:"command"`
+		Timeout int    `json:"timeout"`
+	}{command, session.ShellEscapeTimeoutSeconds})
+	if err != nil {
+		return core.ToolResult{}, err
+	}
+	return bash.Execute(ctx, raw, progress)
 }
 
 // sessionAgentBuilder implements session.AgentBuilder. The first BuildAgent
@@ -734,18 +785,18 @@ func (b sessionAgentBuilder) BuildAgent() (*core.Agent, string, string, error) {
 	if staged != nil {
 		return staged, providerName, model, nil
 	}
-	ag, p, m, err := a.buildFor(context.Background(), "", "", false)
-	return a.wireAgentPersist(ag), p, m, err
+	ag, p, m, method, err := a.buildFor(context.Background(), "", "", false)
+	return a.wireAgentPersist(ag, method), p, m, err
 }
 
 func (b sessionAgentBuilder) BuildAgentFor(providerOverride, modelOverride string) (*core.Agent, string, string, error) {
-	ag, p, m, err := b.a.buildFor(context.Background(), providerOverride, modelOverride, false)
-	return b.a.wireAgentPersist(ag), p, m, err
+	ag, p, m, method, err := b.a.buildFor(context.Background(), providerOverride, modelOverride, false)
+	return b.a.wireAgentPersist(ag, method), p, m, err
 }
 
 func (b sessionAgentBuilder) BuildAgentForRescue(providerOverride, modelOverride string) (*core.Agent, string, string, error) {
-	ag, p, m, err := b.a.buildFor(context.Background(), providerOverride, modelOverride, true)
-	return b.a.wireAgentPersist(ag), p, m, err
+	ag, p, m, method, err := b.a.buildFor(context.Background(), providerOverride, modelOverride, true)
+	return b.a.wireAgentPersist(ag, method), p, m, err
 }
 
 // sessionFileStore implements session.SessionStore over the open core.Session.
@@ -882,6 +933,7 @@ func (s sessionFileStore) LoadSession(path string) (loadErr error) {
 	}
 	a.mu.Lock()
 	currentProvider, currentModel, oldSess := a.provider, a.model, a.sess
+	method := a.authMethod
 	if oldSess != nil {
 		next, flushErr := writeNewTranscriptLocked(current, oldSess, a.baseline)
 		a.baseline = next
@@ -906,7 +958,9 @@ func (s sessionFileStore) LoadSession(path string) (loadErr error) {
 		}
 	}()
 	build := func(p, m string) (*core.Agent, string, string, error) {
-		return a.buildFor(context.Background(), p, m, false)
+		ag, p, m, resolvedMethod, err := a.buildFor(context.Background(), p, m, false)
+		method = resolvedMethod
+		return ag, p, m, err
 	}
 	if workspaceChanged {
 		candidate, err = prepareSessionResumeForWorkspace(path, current, currentProvider, currentModel, build)
@@ -916,7 +970,6 @@ func (s sessionFileStore) LoadSession(path string) (loadErr error) {
 	if err != nil {
 		return err
 	}
-	a.wireAgentPersist(candidate.agent)
 	scope := residentSessionScope(context.Background(), config.ZutHome(), candidate.session)
 
 	a.mu.Lock()
@@ -940,12 +993,13 @@ func (s sessionFileStore) LoadSession(path string) (loadErr error) {
 		current.SeedCost(candidate.cumulative)
 		current.SeedLastTurnUsage(candidate.lastTurn)
 	}
-	a.live, a.next = candidate.agent, candidate.agent
+	a.live, a.next, a.authMethod = candidate.agent, candidate.agent, method
 	a.provider, a.model = candidate.provider, candidate.model
 	a.planSnaps = candidate.planSnapshots
 	a.runtime.setActiveSessionScope(scope)
 	committed = true
 	a.mu.Unlock()
+	a.wireAgentPersist(candidate.agent, method)
 	if candidate.agent != current {
 		closeAgentLSP(current)
 	}
@@ -1049,7 +1103,7 @@ func (s sessionFileStore) ChangeCWD(path string) error {
 		return errors.New("no agent running; log in first")
 	}
 	rollback := a.stageWorkspace(absPath, true)
-	newAg, newProvider, newModel, err := a.buildFor(context.Background(), "", "", false)
+	newAg, newProvider, newModel, method, err := a.buildFor(context.Background(), "", "", false)
 	if err != nil {
 		rollback()
 		return fmt.Errorf("rebuild agent: %w", err)
@@ -1096,7 +1150,7 @@ func (s sessionFileStore) ChangeCWD(path string) error {
 	a.provider, a.model = newProvider, newModel
 	a.planSnaps = nil
 	a.mu.Unlock()
-	a.wireAgentPersist(newAg)
+	a.wireAgentPersist(newAg, method)
 	a.mu.Lock()
 	a.next = newAg
 	a.mu.Unlock()
@@ -1106,7 +1160,8 @@ func (s sessionFileStore) ChangeCWD(path string) error {
 		a.extMgr.EmitSessionEvent("session_opened", sessionContext(newSess), newStates)
 	}
 	if oldCloseErr != nil {
-		return fmt.Errorf("close current session: %w", oldCloseErr)
+		// The workspace switch is committed; the controller must adopt a.next.
+		slog.Warn("close previous session after changing directory", "error", oldCloseErr)
 	}
 	return nil
 }
@@ -1147,8 +1202,12 @@ func (b sessionResidentBuilder) ResolveSubagent(name string) (*subagents.Profile
 // sessionSkillStore implements session.SkillStore.
 type sessionSkillStore struct{ a *sessionAssembly }
 
-func (s sessionSkillStore) SkillSnapshot() []*skills.Skill {
-	return userSkillSnapshot(s.a.args, s.a.args.CWD, s.a.extMgr.Skills())
+// SkillSnapshot uses the caller's captured cwd, even if the session has moved.
+func (s sessionSkillStore) SkillSnapshot(cwd string) []*skills.Skill {
+	s.a.transition.RLock()
+	args := s.a.args
+	s.a.transition.RUnlock()
+	return userSkillSnapshot(args, cwd, s.a.extMgr.Skills())
 }
 
 func (s sessionSkillStore) LoadSkillPins(cwd string) (skills.Pins, error) {
@@ -1166,7 +1225,7 @@ func (s sessionSkillStore) ToggleSkillPin(cwd, name string, global bool) error {
 type sessionToolRefresher struct{ a *sessionAssembly }
 
 func (t sessionToolRefresher) RefreshTools() error {
-	policy, err := refreshAgentToolsAndPrompt(t.a.args, t.a.sandbox, t.a.extAdapter, t.a.liveAgent(), t.a.prepareRegistry, nil)
+	policy, err := refreshAgentToolsAndPrompt(t.a.args, t.a.sandbox, t.a.extAdapter, t.a.liveAgent(), t.a.prepareRegistry)
 	if err != nil {
 		t.SetWebSearchAvailable(false)
 		return err

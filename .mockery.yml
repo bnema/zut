@@ -35,6 +35,8 @@ packages:
       ResidentBuilder:
       SkillStore:
       ToolRefresher:
+      JailSandbox:
+      ShellRunner:
       ExtensionHost:
       ResidentHost:
         configs:

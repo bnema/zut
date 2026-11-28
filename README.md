@@ -522,7 +522,7 @@ TUI and messaging commands ignore name case, not argument case. Type `/` in the 
 - `/logout openai-codex` clears ChatGPT/Codex subscription auth but preserves a public OpenAI API key. `/logout kimi` also disables fallback to the official Kimi Code CLI token until you log in to Kimi through zut again.
 - `/llama` appears after llama.cpp login is configured. Connect to the router, load/unload/remove cached models, or search/download Hugging Face GGUFs with live progress.
 - `/study` runs "Read and understand everything in the current directory." before targeted questions. Supply a typed, drag-dropped, or `@`-selected path to narrow it: `/study [dir:packages/]`, `/study cmd/zut/main.go`.
-- `/telegram [connect|disconnect|status]` opens a picker without an argument. When connected, paired-user DMs become prompts in the running session; assistant replies are mirrored to Telegram.
+- `/telegram [connect|disconnect]` opens a picker without an argument. When connected, paired-user DMs become prompts in the running session; assistant replies are mirrored to Telegram.
 
 Extension commands appear below a divider in autocomplete, sorted by name.
 
@@ -709,7 +709,7 @@ Without spawn permission, metadata is omitted; the proactive interactive primary
 - **lsp in main session:** on by default; `lsp_enabled` enables built-in `lsp` and code diagnostics.
 - **lsp in sub-agents:** on by default; `subagent_lsp_enabled` applies to newly started children.
 - **auto-compact threshold:** `off`, `70%`, `80%`, `85%` (default), `90%`, or `95%` of advertised model context; `auto_compact_threshold`. Controls before/after interactive-turn compaction. Accounting includes uncached input plus provider cache reads/writes, so cached turns still qualify. See `/compact` for recovery, handoff, and cancellation rules; `off` disables only percentage triggers.
-- **jail new sessions by default:** off by default; `jail_by_default` confines new interactive, print, JSON, RPC, and background agents to their cwd and updates the current interactive session immediately. `/jail` and `/unjail` override only that session, not the default.
+- **jail new sessions by default:** off by default; `jail_by_default` confines new interactive, print, JSON, RPC, and background agents to their cwd and updates the current interactive session immediately. `/jail` and `/unjail` apply to the current session and the sessions that follow it (`/clear`, fork, resume), not to the default.
 - **show loaded resources at startup:** off by default; immediate; `show_instructions_at_startup`. Compact sections above the transcript list the active Zutfile agent (`zut run`), loaded `AGENTS.md` paths, extensions, and user-installed skills, excluding built-ins.
 - **TUI settings:** sub-view ordered status, working spinner, input, subagent operations. **Input style:** `plain` (default prompt line), `lines` (separators above/below), or `block` (user-bubble style). **Status position:** model/usage/cwd above or below input. **Working spinner position:** busy spinner above or below input. Immediate; keys `tui_input_style`, `tui_status_position`, `tui_working_position`.
 - **reasoning level:** off, minimum, low, medium, high, xhigh, max; saved in `config.json`, effective next call. Selector shows only distinct supported levels; non-reasoning models offer only `off`. Opt-in `max` is native on GPT-5.6 and adaptive-thinking Claude; other backends clamp to highest accepted effort. `/reasoning` opens it; `Ctrl+R` cycles supported levels.
@@ -754,7 +754,7 @@ Merge these fields into `$ZUT_HOME/config.json` while zut is closed. `quick_mode
 
 Lists discovered SKILL.md names, sources, descriptions; built-ins hidden. `enter` previews; `up`/`down`/`pgup`/`pgdn` scroll; `esc` returns. Reopening rediscovers edits. User discovery follows directory symlinks, skips cycles/dangling links, preserves nested aliases. Extension skills stay within their directory.
 
-`p`/`g` toggle project/global pins. Bodies join fresh supported conversations' first user prompt; a read-only pending-selection notice leaves the editor unchanged. Resume never reloads pins. Pins save invocation, not tokens. See [pinning skills](docs/skills.md#pinning-skills) for storage, lifecycle, modes.
+`p`/`g` toggle project/global pins. The session folds their bodies once into a fresh session's first genuine user prompt (interactive or headless); a read-only pending-selection notice leaves the editor unchanged. Resume and fork never reload pins. Pins save invocation, not tokens. See [pinning skills](docs/skills.md#pinning-skills) for storage, lifecycle, modes.
 
 ### `/compact`
 
@@ -778,7 +778,7 @@ Roots an accident-prevention sandbox at the status-bar cwd:
 - `worktree`: repository root, Git metadata, and resolved destination must all stay inside.
 - `bash`: rejects obvious escapes (`sudo`, `rm -rf /`, leading `cd /`, `cd ..`, `cd ~`, `chmod -R`, `dd of=/`, and similar), plus outside-pointing shell arguments/redirections.
 
-Status shows `jailed, ~/your/cwd`. Persist across launches with `/settings` → **jail new sessions by default**; `/unjail` unlocks only the current session.
+Status shows `jailed, ~/your/cwd`. Persist across launches with `/settings` → **jail new sessions by default**; `/unjail` unlocks the current session and the sessions that follow it (`/clear`, fork, resume), but does not change that setting.
 
 This is not a hard security boundary. For real isolation, run zut in docker or a proper sandbox.
 
@@ -1322,7 +1322,7 @@ Recall keys: `Alt+↑` (`Option+↑` on macOS); `Alt+Shift+↑` in Vev (pane nav
 
 Busy slash commands:
 - Immediate: `/help`, `/info`, `/jump`, `/btw`, `/find`, `/skills`, `/reasoning`, `/settings`, `/jail`, `/unjail`, `/exit`.
-- Cancel the turn first: `/clear`, `/compact`, `/login`, `/logout`, `/model`, `/reload-ext`.
+- Cancel the turn first: `/clear`, `/compact`, `/login`, `/logout`, `/model`, `/reload-ext`, `/cd`, `/llama`, `/fork`, `/session fork`. The command waits for the turn, compaction or `!command` to stop, then runs; `esc` drops it, and a failed cancel drops it with an error. Running background agents alone do not hold it back.
 
 ## Keys (interactive mode)
 
@@ -1439,7 +1439,7 @@ Both modes run in the daemon: bridge the current TUI session, or run a separate 
 
 ### From inside the TUI
 
-`/telegram` opens **connect**, **disconnect**, **status**. Direct commands: `/telegram connect`, `/telegram disconnect`, `/telegram status` (alias `/tg`).
+`/telegram` opens **connect**, **disconnect**. Direct commands: `/telegram connect`, `/telegram disconnect` (alias `/tg`).
 
 When connected:
 - Paired-user DMs prompt the same session; switch between phone and terminal.

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 )
@@ -54,21 +53,14 @@ func (i *Interactive) sessionTreeEscapeNow() time.Time {
 	return time.Now()
 }
 
-// currentSessionPath is the nil-safe session callback shared by slash
-// commands and tree operations. Running without persistence (for example
-// --no-session) is a supported mode, so callers must treat a missing
-// callback exactly like an empty path rather than invoking it blindly.
+// currentSessionPath is the attached session's file. Running without
+// persistence (for example --no-session) is supported, so callers must treat
+// an empty path as "no session file".
 func (i *Interactive) currentSessionPath() string {
 	if i == nil {
 		return ""
 	}
-	if i.portMode.Load() {
-		return i.SessionInfo().SessionPath
-	}
-	if i.cfg.CurrentSessionPath == nil {
-		return ""
-	}
-	return i.cfg.CurrentSessionPath()
+	return i.SessionInfo().SessionPath
 }
 
 // sessionTreeEscapeBlocked reports interactions that must retain precedence
@@ -125,19 +117,18 @@ func (i *Interactive) sessionTreeEscapeBlocked() bool {
 // the user would never receive the gate's status error.
 func (i *Interactive) canArmSessionTreeEscape() bool {
 	if i == nil || i.ed == nil || i.cfg.CWD == "" || i.sessionsRoot() == "" ||
-		(!i.portMode.Load() && (i.cfg.CurrentSessionPath == nil || i.cfg.LoadSession == nil)) {
+		i.SessionPort() == nil {
 		return false
 	}
 	if !i.ed.IsEmpty() || len(i.clipboardImages) != 0 || i.sessionTreeEscapeBlocked() {
 		return false
 	}
 	i.mu.Lock()
-	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.awaitingStartupPre || i.sessionLoading || i.modelRefreshing
+	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.sessionLoading || i.modelRefreshing
 	queued := i.hasQueuedInputLocked()
-	ag := i.agent
 	pendingFork := i.pendingFork
 	i.mu.Unlock()
-	if busy || queued || pendingFork || !i.sessionTreeBackendReady(ag) {
+	if busy || queued || pendingFork || !i.sessionTreeBackendReady() {
 		return false
 	}
 	return i.currentSessionPath() != ""
@@ -149,7 +140,7 @@ func (i *Interactive) canArmSessionTreeEscape() bool {
 // asynchronous dialog loader validates the family after the overlay opens.
 func (i *Interactive) canOpenSessionTree() bool {
 	if i == nil || i.ed == nil || i.cfg.CWD == "" || i.sessionsRoot() == "" ||
-		(!i.portMode.Load() && (i.cfg.CurrentSessionPath == nil || i.cfg.LoadSession == nil)) {
+		i.SessionPort() == nil {
 		return false
 	}
 	if !i.ed.IsEmpty() || len(i.clipboardImages) != 0 || i.sessionTreeEscapeBlocked() {
@@ -157,12 +148,11 @@ func (i *Interactive) canOpenSessionTree() bool {
 	}
 
 	i.mu.Lock()
-	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.awaitingStartupPre || i.sessionLoading || i.modelRefreshing
+	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.sessionLoading || i.modelRefreshing
 	queued := i.hasQueuedInputLocked()
-	ag := i.agent
 	pendingFork := i.pendingFork
 	i.mu.Unlock()
-	if busy || queued || pendingFork || !i.sessionTreeBackendReady(ag) {
+	if busy || queued || pendingFork || !i.sessionTreeBackendReady() {
 		return false
 	}
 
@@ -174,37 +164,30 @@ func (i *Interactive) canOpenSessionTree() bool {
 // reusing canOpenSessionTree here would reject every Enter selection because
 // the dialog is itself an overlay.
 func (i *Interactive) canCommitSessionTreeSelection() bool {
-	if i == nil || (!i.portMode.Load() && (i.cfg.CurrentSessionPath == nil || i.cfg.LoadSession == nil)) || i.sessionsRoot() == "" || i.cfg.CWD == "" {
+	if i == nil || i.SessionPort() == nil || i.sessionsRoot() == "" || i.cfg.CWD == "" {
 		return false
 	}
 	i.mu.Lock()
-	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.awaitingStartupPre || i.sessionLoading || i.modelRefreshing
+	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.sessionLoading || i.modelRefreshing
 	queued := i.hasQueuedInputLocked()
-	ag := i.agent
 	i.mu.Unlock()
-	if busy || queued || !i.sessionTreeBackendReady(ag) {
+	if busy || queued || !i.sessionTreeBackendReady() {
 		return false
 	}
 	return i.currentSessionPath() != ""
 }
 
-// hasQueuedInputLocked reports queued input of the attached session, or of
-// the legacy host queue without one (L16 SHIM). Callers hold i.mu.
+// hasQueuedInputLocked reports queued input of the attached session; the
+// daemon owns the queue. Callers hold i.mu.
 func (i *Interactive) hasQueuedInputLocked() bool {
-	if i.port != nil {
-		return len(i.portQueue) != 0
-	}
-	return len(i.queued) != 0
+	return len(i.portQueue) != 0
 }
 
-// sessionTreeBackendReady uses daemon state instead of requiring a local agent.
-func (i *Interactive) sessionTreeBackendReady(ag *core.Agent) bool {
-	if i.portMode.Load() {
-		i.mu.Lock()
-		defer i.mu.Unlock()
-		return i.client != nil && i.portInfo.Run == session.RunStateIdle && len(i.portQueue) == 0
-	}
-	return ag != nil && ag.QueuedMessageCount() == 0
+// sessionTreeBackendReady reports whether the attached daemon session is idle.
+func (i *Interactive) sessionTreeBackendReady() bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.port != nil && i.client != nil && i.portInfo.Run == session.RunStateIdle && len(i.portQueue) == 0
 }
 
 func (i *Interactive) setSessionTreeError(message string) {
@@ -241,7 +224,7 @@ func (i *Interactive) openSessionTree() bool {
 	if loadCtx == nil {
 		loadCtx = context.Background()
 	}
-	i.sessionTreeLoads = i.sessionTreeDialog.OpenSessionFamilyAsync(loadCtx, i.sessionsRoot(), i.cfg.CWD, current, i.cfg.FlushSession)
+	i.sessionTreeLoads = i.sessionTreeDialog.OpenSessionFamilyAsync(loadCtx, i.sessionsRoot(), i.cfg.CWD, current, nil)
 	i.mu.Lock()
 	i.statusErr = ""
 	i.statusOK = ""

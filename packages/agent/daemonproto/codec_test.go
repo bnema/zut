@@ -84,6 +84,7 @@ func sessionPayloadCases() []struct {
 		v any
 	}{
 		{session.EvInfo, session.InfoEvent{}},
+		{session.EvShellOutput, session.ShellOutputEvent{Chunk: "hello"}},
 		{session.EvQueue, session.QueueEvent{}},
 		{session.EvPending, session.PendingEvent{}},
 		{session.EvPendingResolved, session.PendingResolvedEvent{}},

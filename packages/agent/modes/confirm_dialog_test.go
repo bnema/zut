@@ -3,58 +3,43 @@ package modes
 import (
 	"context"
 	"encoding/json"
-	"runtime"
+	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/bnema/zut/packages/agent/extproto"
-	"github.com/bnema/zut/packages/agent/tools"
+	"github.com/bnema/zut/packages/agent/session"
+	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/tui"
+	"github.com/stretchr/testify/mock"
 )
 
-func TestConfirmToolCallAttachesDiffBeforeDecision(t *testing.T) {
-	dialog := newConfirmDialog()
-	btw := &btwDialog{
-		active:   true,
-		toolView: &tui.View{Theme: tui.Dark},
-		turns: []btwTurn{{Tools: []tui.ToolCallView{{
-			ID: "call-1", Name: "edit",
-		}}}},
-		editor: tui.NewEditor(""),
-	}
-	i := &Interactive{
-		toolCalls: map[string]*tui.ToolCallView{
-			"call-1": {ID: "call-1", Name: "edit"},
-		},
-		btwDialog:     btw,
-		confirmDialog: dialog,
-		dirty:         make(chan struct{}, 1),
-	}
-	decision := make(chan core.ConfirmDecision, 1)
-	go func() {
-		decision <- i.ConfirmToolCall(core.ToolCallConfirmation{
-			ID:      "call-1",
-			Name:    "edit",
-			Summary: "sample.go",
-			Content: "-old\n+new\n",
-			Origin:  btwOrigin(0),
-		})
-	}()
+func btwPendingConfirm(id string, call core.ToolCallConfirmation) session.Event {
+	return session.Event{Kind: session.EvPending, Data: session.PendingEvent{Pending: session.PendingRequest{ID: id, Kind: "confirm", Confirm: &call}}}
+}
 
-	deadline := time.Now().Add(time.Second)
-	for !dialog.Active() && time.Now().Before(deadline) {
-		runtime.Gosched()
-	}
-	if !dialog.Active() {
-		t.Fatal("confirmation dialog did not open")
-	}
+func TestBtwForkConfirmationAttachesDiffBeforeDecision(t *testing.T) {
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
+	i.toolCalls["call-1"] = &tui.ToolCallView{ID: "call-1", Name: "edit"}
+	btw, dialog := i.btwDialog, i.confirmDialog
+	fork := openBtwFork(t, btw, "edit it", i.invalidate)
+	answered := make(chan core.ConfirmDecision, 1)
+	fork.port.EXPECT().AnswerConfirmation(mock.Anything, "c1", mock.Anything).RunAndReturn(func(_ context.Context, _ string, d core.ConfirmDecision) error {
+		answered <- d
+		return nil
+	}).Once()
+	fork.agent(core.EvToolUseStart{ID: "call-1", Name: "edit"})
+	fork.events <- btwPendingConfirm("c1", core.ToolCallConfirmation{ID: "call-1", Name: "edit", Summary: "sample.go", Content: "-old\n+new\n"})
+
+	fork.waitUpdate(t, "confirmation dialog", dialog.Active)
 	i.mu.Lock()
 	mainPreview := i.toolCalls["call-1"].Preview
 	i.mu.Unlock()
 	if mainPreview != "" {
-		t.Fatalf("main tool preview = %q, want side-chat origin to leave it untouched", mainPreview)
+		t.Fatalf("main tool preview = %q, want side-chat confirmation to leave it untouched", mainPreview)
 	}
 	btw.mu.Lock()
 	btwPreview := btw.turns[0].Tools[0].Preview
@@ -71,84 +56,75 @@ func TestConfirmToolCallAttachesDiffBeforeDecision(t *testing.T) {
 
 	dialog.HandleKey(tui.Key{Kind: tui.KeyEnter})
 	select {
-	case got := <-decision:
+	case got := <-answered:
 		if !got.Allow {
 			t.Fatalf("confirmation decision = %+v", got)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("confirmation did not return")
+	case <-time.After(5 * time.Second):
+		t.Fatal("confirmation was not answered through the fork")
 	}
+	fork.agent(core.EvDone{})
+	fork.waitIdle(t, btw)
 }
 
-func TestConfirmToolCallRejectsClosedSideChatGeneration(t *testing.T) {
-	i := newConfirmationInputInteractive()
-	i.btwDialog.Open(tui.Dark, i.agent, i.agent.System, i.agent.Model, t.TempDir(), "", true, nil)
-	i.btwDialog.mu.Lock()
-	origin := btwOrigin(i.btwDialog.generation)
-	i.btwDialog.mu.Unlock()
-	i.btwDialog.Close()
+func TestBtwForkConfirmationRejectsClosedSideChatGeneration(t *testing.T) {
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
+	d := i.btwDialog
+	openBtwFork(t, d, "", nil)
+	d.mu.Lock()
+	rem, generation := d.remote, d.generation
+	d.mu.Unlock()
+	d.Close()
 
-	decision := i.ConfirmToolCall(core.ToolCallConfirmation{
-		ID:     "call-1",
-		Name:   "edit",
-		Origin: origin,
-	})
-	if decision.Allow || decision.Reason != "side-chat tool call canceled" {
-		t.Fatalf("stale side-chat decision = %+v", decision)
-	}
+	// A request from the closed fork never reaches the main dialog.
+	d.handleRemotePending(rem, generation, btwPendingConfirm("c1", core.ToolCallConfirmation{ID: "call-1", Name: "edit"}))
 	if i.confirmDialog.Active() {
 		t.Fatal("stale side-chat confirmation activated the main dialog")
 	}
 }
 
 func TestBtwCloseCancelsSideChatConfirmation(t *testing.T) {
-	i := newConfirmationInputInteractive()
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
 	d := i.btwDialog
-	d.mu.Lock()
-	d.active = true
-	d.generation = 1
-	d.turns = []btwTurn{{Tools: []tui.ToolCallView{{ID: "call-1", Name: "edit"}}}}
-	d.mu.Unlock()
+	mainResp := make(chan core.ConfirmDecision, 1)
+	i.confirmDialog.Enqueue(&confirmRequest{toolName: "main", resp: mainResp})
+	fork := openBtwFork(t, d, "", nil)
+	fork.events <- btwPendingConfirm("c1", core.ToolCallConfirmation{ID: "call-1", Name: "edit"})
+	fork.waitUpdate(t, "queued side-chat confirmation", func() bool {
+		i.confirmDialog.mu.Lock()
+		defer i.confirmDialog.mu.Unlock()
+		return len(i.confirmDialog.pending) == 2
+	})
 
-	decision := make(chan core.ConfirmDecision, 1)
-	go func() {
-		decision <- i.ConfirmToolCall(core.ToolCallConfirmation{
-			ID:     "call-1",
-			Name:   "edit",
-			Origin: btwOrigin(1),
-		})
-	}()
-
-	deadline := time.Now().Add(time.Second)
-	for !i.confirmDialog.Active() && time.Now().Before(deadline) {
-		runtime.Gosched()
-	}
-	if !i.confirmDialog.Active() {
-		t.Fatal("side-chat confirmation did not enter the queue")
-	}
+	// The strict fork port has no AnswerConfirmation expectation: closing
+	// retracts the prompt without answering it through the fork.
 	d.Close()
-
-	select {
-	case got := <-decision:
-		if got.Allow || got.Reason != "side chat closed" {
-			t.Fatalf("close decision = %+v", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("closing /btw did not unblock its confirmation")
+	i.confirmDialog.mu.Lock()
+	pending := append([]*confirmRequest(nil), i.confirmDialog.pending...)
+	i.confirmDialog.mu.Unlock()
+	if len(pending) != 1 || pending[0].toolName != "main" {
+		t.Fatalf("pending after /btw close = %d, want only the main confirmation", len(pending))
 	}
-	if i.confirmDialog.Active() {
-		t.Fatal("side-chat confirmation remained active after /btw closed")
+	select {
+	case decision := <-mainResp:
+		t.Fatalf("closing /btw answered the main confirmation: %+v", decision)
+	default:
 	}
 }
 
-func newConfirmationInputInteractive() *Interactive {
-	agent := core.NewAgent(nil, "test-model", "test system", nil)
-	return NewInteractive(InteractiveConfig{
+func newConfirmationInputInteractive(t *testing.T) *Interactive {
+	t.Helper()
+	// /btw forks the attached session; the fork itself is not under test.
+	client := newMockSessionClient(t)
+	client.EXPECT().Create(mock.Anything, mock.Anything).Return(session.Info{}, errors.New("fork not under test")).Maybe()
+	i := NewInteractive(InteractiveConfig{
 		Theme:    tui.Dark,
 		Terminal: tui.NewProcTerm(),
-		Agent:    agent,
-		Sandbox:  tools.NewSandbox("."),
+		Port:     sessionmocks.NewMockPort(t),
+		Client:   client,
 	})
+	i.portInfo.SessionPath = filepath.Join(t.TempDir(), "s.jsonl")
+	return i
 }
 
 func enqueueConfirmation(i *Interactive) <-chan core.ConfirmDecision {
@@ -158,7 +134,7 @@ func enqueueConfirmation(i *Interactive) <-chan core.ConfirmDecision {
 }
 
 func TestConfirmDialogSlashOpensBtwBeforeDecision(t *testing.T) {
-	i := newConfirmationInputInteractive()
+	i := newConfirmationInputInteractive(t)
 	resp := enqueueConfirmation(i)
 
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyRune, Rune: '/'})
@@ -241,7 +217,7 @@ func TestConfirmDialogPrioritizesSideChatToolAndReturnsToSideChat(t *testing.T) 
 }
 
 func TestConfirmDialogEscCancelsSlashInputOnly(t *testing.T) {
-	i := newConfirmationInputInteractive()
+	i := newConfirmationInputInteractive(t)
 	resp := enqueueConfirmation(i)
 
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyRune, Rune: '/'})
@@ -262,7 +238,7 @@ func TestConfirmDialogEscCancelsSlashInputOnly(t *testing.T) {
 }
 
 func TestConfirmDialogHelpEscDismissesHelpOnly(t *testing.T) {
-	i := newConfirmationInputInteractive()
+	i := newConfirmationInputInteractive(t)
 	resp := enqueueConfirmation(i)
 
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyRune, Rune: '/'})
@@ -292,10 +268,10 @@ func TestConfirmDialogHelpEscDismissesHelpOnly(t *testing.T) {
 }
 
 func TestConfirmDialogExtensionNoteEscDismissesNoteOnly(t *testing.T) {
-	i := newConfirmationInputInteractive()
+	i := newConfirmationInputInteractive(t)
 	resp := enqueueConfirmation(i)
 
-	i.Display("example", "command output")
+	i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvExtDisplay, Data: session.ExtDisplayEvent{Ext: "example", Text: "command output"}})
 	if len(i.extNotes) == 0 {
 		t.Fatal("extension note was not displayed")
 	}
@@ -319,10 +295,10 @@ func TestConfirmDialogExtensionNoteEscDismissesNoteOnly(t *testing.T) {
 }
 
 func TestConfirmDialogExtensionPanelTakesAndReturnsFocus(t *testing.T) {
-	i := newConfirmationInputInteractive()
+	i := newConfirmationInputInteractive(t)
 	resp := enqueueConfirmation(i)
 
-	i.OpenPanel("todo", extproto.PanelSpec{ID: "todos", Title: "Todos", Lines: []string{"one"}})
+	openTestPanel(i)
 	if !i.extPanel.Active() {
 		t.Fatal("extension panel did not open")
 	}
@@ -330,7 +306,13 @@ func TestConfirmDialogExtensionPanelTakesAndReturnsFocus(t *testing.T) {
 		t.Fatal("confirmation retained focus over extension panel")
 	}
 
+	sent := make(chan struct{})
+	i.port.(*sessionmocks.MockPort).EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", extproto.PanelKeyFromHost{Type: "panel_close", PanelID: "todos"}).
+		RunAndReturn(func(context.Context, string, string, extproto.PanelKeyFromHost) error { close(sent); return nil }).Once()
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyEsc})
+	waitSignal(t, sent, "ExtensionPanelInput(panel_close)")
+	// The session closes the panel and publishes the close.
+	i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvExtPanel, Data: session.ExtPanelEvent{Op: "close", Panel: session.ExtPanel{Ext: "todo", Spec: extproto.PanelSpec{ID: "todos"}}}})
 	if i.extPanel.Active() {
 		t.Fatal("esc did not close extension panel")
 	}
@@ -344,17 +326,21 @@ func TestConfirmDialogExtensionPanelTakesAndReturnsFocus(t *testing.T) {
 	}
 }
 
-func TestCancelAndWaitDrainsPendingConfirmation(t *testing.T) {
-	i := newConfirmationInputInteractive()
+func TestCancellingSlashDrainsPendingConfirmation(t *testing.T) {
+	i := newConfirmationInputInteractive(t)
 	resp := enqueueConfirmation(i)
 	i.busy = true
-	i.cancelTurn = func() {
-		i.mu.Lock()
-		i.busy = false
-		i.mu.Unlock()
-	}
+	cancelled := make(chan struct{})
+	i.cancelTurn = func() { close(cancelled) }
+	aborted := make(chan struct{})
+	i.port.(*sessionmocks.MockPort).EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
+		close(aborted)
+		return nil
+	}).Once()
 
-	i.cancelAndWaitForIdle()
+	i.runSlash(context.Background(), "/clear")
+	waitSignal(t, cancelled, "local shell cancellation")
+	waitSignal(t, aborted, "Abort")
 
 	if i.confirmDialog.Active() {
 		t.Fatal("confirmation remained active after turn cancellation")

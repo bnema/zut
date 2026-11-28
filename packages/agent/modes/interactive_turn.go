@@ -2,13 +2,10 @@ package modes
 
 import (
 	"context"
-	"encoding/json"
-	"os"
+	"errors"
 	"strings"
-	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/provider"
 )
 
@@ -26,6 +23,12 @@ func ShellEscapeCommand(text string) (string, bool) {
 	}
 	return cmd, true
 }
+
+type shellEscapeRun struct {
+	gen               uint64
+	replied, hydrated bool
+}
+
 func (i *Interactive) startShellEscape(parent context.Context, cmd string) {
 	i.mu.Lock()
 	if i.busy || i.shellRunning {
@@ -41,10 +44,13 @@ func (i *Interactive) startShellEscape(parent context.Context, cmd string) {
 	if parent == nil {
 		parent = context.Background()
 	}
+	port := i.port
+	run := &shellEscapeRun{gen: i.sessionGen}
 	ctx, cancel := context.WithCancel(parent)
 	i.requestNextPromptDismissalLocked()
 	i.busy = true
 	i.shellRunning = true
+	i.shellRun = run
 	i.shellLive = "$ " + cmd + "\n\n"
 	i.cancelTurn = cancel
 	i.statusErr = ""
@@ -58,85 +64,77 @@ func (i *Interactive) startShellEscape(parent context.Context, cmd string) {
 	i.parkedTurn = 0
 	i.parkedTotal = 0
 	i.helpBlock = nil
-	sandbox := i.cfg.Sandbox
-	cwd := i.cfg.CWD
 	i.mu.Unlock()
 	i.invalidate()
 
 	go func() {
 		defer cancel()
-		raw, _ := json.Marshal(map[string]any{
-			"command": cmd,
-			"timeout": ShellEscapeTimeoutSeconds,
-		})
-		bash := &tools.BashTool{CWD: cwd, Env: os.Environ(), Sandbox: sandbox}
-		progress := func(chunk string) {
-			i.mu.Lock()
-			i.shellLive += chunk
-			i.mu.Unlock()
-			i.invalidate()
-		}
-		res, err := bash.Execute(ctx, raw, progress)
-
-		var out string
-		if err != nil {
-			out = "$ " + cmd + "\n\n" + err.Error() + "\n\n[error]"
-		} else {
-			for _, c := range res.Content {
-				if tb, ok := c.(provider.TextBlock); ok {
-					out += tb.Text
-				}
-			}
-		}
-		cancelled := ctx.Err() != nil
-		failed := err != nil || res.IsError || cancelled
-		if cancelled {
-			out += "\n\n[cancelled]"
+		var res session.ShellResult
+		err := errors.New("no session attached")
+		if port != nil {
+			res, err = port.RunShell(ctx, cmd)
 		}
 
-		var contextErr error
-		if port := i.SessionPort(); port != nil {
-			// The daemon owns the transcript: send the output so the next
-			// prompt sees it, as the in-process path did below.
-			contextErr = appendPortShellContext(port, out)
-		} else if i.agent != nil {
-			i.agent.AppendUserContext(out, map[string]string{shellEscapeMetaKey: "true"})
-		}
-
-		i.mu.Lock()
-		i.shellRunning = false
-		i.shellLive = ""
-		i.busy = false
-		i.cancelTurn = nil
-		i.drainChatArchiveLocked()
-		pendingIdleWork := i.takePendingIdleWorkLocked()
-		awaitingPre := i.awaitingStartupPre
-		if failed {
-			if cancelled {
-				i.statusErr = "shell command cancelled"
-			} else {
-				i.statusErr = "shell command failed"
-			}
-			i.statusOK = ""
-		} else {
-			i.statusOK = "shell command finished"
-			i.statusErr = ""
-		}
-		if contextErr != nil {
-			i.statusOK = ""
-			i.statusErr = "shell output not added to the session: " + contextErr.Error()
-		}
-		i.mu.Unlock()
-		runPendingIdleWork(pendingIdleWork)
-		i.invalidate()
-		if awaitingPre {
-			i.completeStartupPre()
+		select {
+		case i.loopCalls <- func() { i.applyShellResult(run, res, err) }:
+		case <-parent.Done():
 		}
 	}()
 }
 
-func mainAlertReason(ctx context.Context, err, turnErr error, stop provider.StopReason, awaitingPre, hasNext, rescue, recovering, autoCompacting bool) alertReason {
-	if awaitingPre || ctx.Err() != nil || hasNext || recovering || autoCompacting {
+func (i *Interactive) applyShellResult(run *shellEscapeRun, res session.ShellResult, err error) {
+	i.mu.Lock()
+	if i.sessionGen != run.gen || i.shellRun != run {
+		i.mu.Unlock()
+		return
+	}
+	// A successful RPC says nothing about how far the subscription has
+	// caught up. The context message, not the reply, replaces the overlay.
+	i.cancelTurn = nil
+	run.replied = err == nil
+	if i.shellRunning && (err != nil || run.hydrated) {
+		i.finishShellOverlayLocked()
+	}
+	i.statusOK, i.statusErr = "", ""
+	switch {
+	case errors.Is(err, session.ErrUnknownRequest):
+		i.statusErr = "daemon too old for !commands; restart the daemon"
+	case res.Cancelled || errors.Is(err, context.Canceled):
+		i.statusErr = "shell command cancelled"
+	case err != nil:
+		i.statusErr = "shell command failed: " + err.Error()
+	case res.IsError:
+		i.statusErr = "shell command failed"
+	default:
+		i.statusOK = "shell command finished"
+	}
+	i.mu.Unlock()
+	i.invalidate()
+}
+
+func (i *Interactive) shellOverlayCurrentLocked() bool {
+	return i.shellRunning && i.shellRun != nil && i.shellRun.gen == i.sessionGen
+}
+
+func (i *Interactive) finishShellOverlayLocked() {
+	i.clearShellOverlayLocked()
+	i.busy = i.portInfo.Run == session.RunStateRunning || i.portInfo.Run == session.RunStateCompacting
+	if !i.busy {
+		i.activity.activity = activity{kind: activityIdle}
+		i.drainChatArchiveLocked()
+	}
+}
+
+// Clear local ownership on a session switch, without draining work against
+// the old session's Info. Hydration will project the new session's state.
+func (i *Interactive) clearShellOverlayLocked() {
+	i.shellRunning = false
+	i.shellLive = ""
+	i.cancelTurn = nil
+}
+
+func mainAlertReason(ctx context.Context, err, turnErr error, stop provider.StopReason, hasNext, rescue, recovering, autoCompacting bool) alertReason {
+	if ctx.Err() != nil || hasNext || recovering || autoCompacting {
 		return ""
 	}
 	if rescue {
@@ -172,17 +170,3 @@ func ShouldAutoCompact(inputTokens, contextWindow, thresholdPercent int) bool {
 	}
 	return float64(inputTokens)/float64(contextWindow) >= float64(thresholdPercent)/100
 }
-
-// appendPortShellContext sends shell-escape output to the daemon session,
-// keeping the tail within the session's size limit.
-func appendPortShellContext(port session.Port, out string) error {
-	if len(out) > session.MaxShellContextBytes {
-		const marker = "[shell output truncated]\n"
-		out = marker + strings.ToValidUTF8(out[len(out)-(session.MaxShellContextBytes-len(marker)):], "")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), shellContextTimeout)
-	defer cancel()
-	return port.AppendShellContext(ctx, out)
-}
-
-const shellContextTimeout = 30 * time.Second

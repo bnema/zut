@@ -198,13 +198,11 @@ func (i *Interactive) finderSessionGuard(ctx context.Context, item finderItem, d
 		}
 		return true, ""
 	}
-	if i.portMode.Load() {
-		i.mu.Lock()
-		loaded := i.finder != nil && i.finder.liveLoaded
-		i.mu.Unlock()
-		if !loaded {
-			return false, "finder: running sessions are not known yet; try again"
-		}
+	i.mu.Lock()
+	loaded := i.finder != nil && i.finder.liveLoaded
+	i.mu.Unlock()
+	if !loaded {
+		return false, "finder: running sessions are not known yet; try again"
 	}
 	if item.Live {
 		if deleting {
@@ -235,13 +233,7 @@ func (i *Interactive) finderRename(ctx context.Context, item finderItem, title s
 		i.setFinderStatusErr(guard)
 		return
 	}
-	if current {
-		i.markSessionTitleSwitching()
-	}
 	if err := core.RenameSession(item.Key, title); err != nil {
-		if current {
-			i.restoreFailedSessionTitle()
-		}
 		i.setFinderStatusErr("rename: " + err.Error())
 		return
 	}
@@ -258,20 +250,11 @@ func (i *Interactive) finderRename(ctx context.Context, item finderItem, title s
 }
 
 // finderDelete deletes item's session file with finderSessionGuard's
-// protections. In port mode the daemon list is fetched again first so a
-// session that started running since the finder opened is not deleted.
+// protections. The daemon list is fetched again first so a session that
+// started running since the finder opened is not deleted.
 func (i *Interactive) finderDelete(ctx context.Context, item finderItem) {
-	// Without a way to know the active session, deleting is refused.
-	if !i.portMode.Load() && i.cfg.CurrentSessionPath == nil {
-		i.setFinderStatusErr("session deletion is not wired in this build")
-		return
-	}
 	if _, guard := i.finderSessionGuard(ctx, item, true); guard != "" {
 		i.setFinderStatusErr(guard)
-		return
-	}
-	if !i.portMode.Load() {
-		i.finderDeleteNow(ctx, item)
 		return
 	}
 	client := i.SessionClient()

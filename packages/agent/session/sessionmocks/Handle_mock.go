@@ -228,63 +228,6 @@ func (_c *MockHandle_AnswerQuestion_Call) RunAndReturn(run func(ctx context.Cont
 	return _c
 }
 
-// AppendShellContext provides a mock function for the type MockHandle
-func (_mock *MockHandle) AppendShellContext(ctx context.Context, text string) error {
-	ret := _mock.Called(ctx, text)
-
-	if len(ret) == 0 {
-		panic("no return value specified for AppendShellContext")
-	}
-
-	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string) error); ok {
-		r0 = returnFunc(ctx, text)
-	} else {
-		r0 = ret.Error(0)
-	}
-	return r0
-}
-
-// MockHandle_AppendShellContext_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'AppendShellContext'
-type MockHandle_AppendShellContext_Call struct {
-	*mock.Call
-}
-
-// AppendShellContext is a helper method to define mock.On call
-//   - ctx context.Context
-//   - text string
-func (_e *MockHandle_Expecter) AppendShellContext(ctx any, text any) *MockHandle_AppendShellContext_Call {
-	return &MockHandle_AppendShellContext_Call{Call: _e.mock.On("AppendShellContext", ctx, text)}
-}
-
-func (_c *MockHandle_AppendShellContext_Call) Run(run func(ctx context.Context, text string)) *MockHandle_AppendShellContext_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 string
-		if args[1] != nil {
-			arg1 = args[1].(string)
-		}
-		run(
-			arg0,
-			arg1,
-		)
-	})
-	return _c
-}
-
-func (_c *MockHandle_AppendShellContext_Call) Return(err error) *MockHandle_AppendShellContext_Call {
-	_c.Call.Return(err)
-	return _c
-}
-
-func (_c *MockHandle_AppendShellContext_Call) RunAndReturn(run func(ctx context.Context, text string) error) *MockHandle_AppendShellContext_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // ApplyProfile provides a mock function for the type MockHandle
 func (_mock *MockHandle) ApplyProfile(ctx context.Context, n int) error {
 	ret := _mock.Called(ctx, n)
@@ -1548,6 +1491,72 @@ func (_c *MockHandle_ResolveDeferred_Call) RunAndReturn(run func(ctx context.Con
 	return _c
 }
 
+// RunShell provides a mock function for the type MockHandle
+func (_mock *MockHandle) RunShell(ctx context.Context, command string) (session.ShellResult, error) {
+	ret := _mock.Called(ctx, command)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RunShell")
+	}
+
+	var r0 session.ShellResult
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) (session.ShellResult, error)); ok {
+		return returnFunc(ctx, command)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string) session.ShellResult); ok {
+		r0 = returnFunc(ctx, command)
+	} else {
+		r0 = ret.Get(0).(session.ShellResult)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string) error); ok {
+		r1 = returnFunc(ctx, command)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockHandle_RunShell_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RunShell'
+type MockHandle_RunShell_Call struct {
+	*mock.Call
+}
+
+// RunShell is a helper method to define mock.On call
+//   - ctx context.Context
+//   - command string
+func (_e *MockHandle_Expecter) RunShell(ctx any, command any) *MockHandle_RunShell_Call {
+	return &MockHandle_RunShell_Call{Call: _e.mock.On("RunShell", ctx, command)}
+}
+
+func (_c *MockHandle_RunShell_Call) Run(run func(ctx context.Context, command string)) *MockHandle_RunShell_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockHandle_RunShell_Call) Return(shellResult session.ShellResult, err error) *MockHandle_RunShell_Call {
+	_c.Call.Return(shellResult, err)
+	return _c
+}
+
+func (_c *MockHandle_RunShell_Call) RunAndReturn(run func(ctx context.Context, command string) (session.ShellResult, error)) *MockHandle_RunShell_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // SessionsQuery provides a mock function for the type MockHandle
 func (_mock *MockHandle) SessionsQuery(ctx context.Context) (session.Tree, error) {
 	ret := _mock.Called(ctx)
@@ -2070,6 +2079,66 @@ func (_c *MockHandle_SetTitle_Call) Return(err error) *MockHandle_SetTitle_Call 
 }
 
 func (_c *MockHandle_SetTitle_Call) RunAndReturn(run func(ctx context.Context, title string) error) *MockHandle_SetTitle_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// SkillList provides a mock function for the type MockHandle
+func (_mock *MockHandle) SkillList(ctx context.Context) (session.SkillList, error) {
+	ret := _mock.Called(ctx)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SkillList")
+	}
+
+	var r0 session.SkillList
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context) (session.SkillList, error)); ok {
+		return returnFunc(ctx)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context) session.SkillList); ok {
+		r0 = returnFunc(ctx)
+	} else {
+		r0 = ret.Get(0).(session.SkillList)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context) error); ok {
+		r1 = returnFunc(ctx)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockHandle_SkillList_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SkillList'
+type MockHandle_SkillList_Call struct {
+	*mock.Call
+}
+
+// SkillList is a helper method to define mock.On call
+//   - ctx context.Context
+func (_e *MockHandle_Expecter) SkillList(ctx any) *MockHandle_SkillList_Call {
+	return &MockHandle_SkillList_Call{Call: _e.mock.On("SkillList", ctx)}
+}
+
+func (_c *MockHandle_SkillList_Call) Run(run func(ctx context.Context)) *MockHandle_SkillList_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *MockHandle_SkillList_Call) Return(skillList session.SkillList, err error) *MockHandle_SkillList_Call {
+	_c.Call.Return(skillList, err)
+	return _c
+}
+
+func (_c *MockHandle_SkillList_Call) RunAndReturn(run func(ctx context.Context) (session.SkillList, error)) *MockHandle_SkillList_Call {
 	_c.Call.Return(run)
 	return _c
 }

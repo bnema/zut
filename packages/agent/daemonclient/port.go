@@ -696,11 +696,21 @@ func (p *RemotePort) SetTitle(ctx context.Context, title string) error {
 	}{title}, nil)
 }
 
-// AppendShellContext implements session.Port.
-func (p *RemotePort) AppendShellContext(ctx context.Context, text string) error {
-	return p.port(ctx, "append_shell_context", struct {
-		Text string `json:"text"`
-	}{text}, nil)
+// RunShell implements session.Port. Only this RPC opts into remote cancellation.
+func (p *RemotePort) RunShell(ctx context.Context, command string) (session.ShellResult, error) {
+	var out session.ShellResult
+	conn, err := p.c.conn(ctx)
+	if err != nil {
+		return out, err
+	}
+	params := struct {
+		Command string `json:"command"`
+	}{command}
+	err = mapErr(conn.CallCancellable(ctx, portFrame{Type: "port", Session: p.id, Method: "run_shell", Params: params}, &out))
+	if isUnsupportedPortMethod(err) {
+		return out, fmt.Errorf("%w: %w", session.ErrUnknownRequest, err)
+	}
+	return out, err
 }
 
 // ToggleSkillPin implements session.Port.
@@ -709,6 +719,17 @@ func (p *RemotePort) ToggleSkillPin(ctx context.Context, name string, global boo
 		Name   string `json:"name"`
 		Global bool   `json:"global"`
 	}{name, global}, nil)
+}
+
+// SkillList implements session.Port. Daemons predating the method answer
+// daemonproto.UnsupportedPortMethod; that is mapped to ErrUnknownRequest.
+func (p *RemotePort) SkillList(ctx context.Context) (session.SkillList, error) {
+	var out session.SkillList
+	err := p.port(ctx, "skill_list", nil, &out)
+	if isUnsupportedPortMethod(err) {
+		return session.SkillList{}, fmt.Errorf("%w: %w", session.ErrUnknownRequest, err)
+	}
+	return out, err
 }
 
 // ReloadExtensions implements session.Port.

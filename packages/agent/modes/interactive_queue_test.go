@@ -237,3 +237,17 @@ func TestPortSessionForkOpensForkPicker(t *testing.T) {
 		t.Fatalf("fork picker not opened: pendingFork=%v statusErr=%q", i.pendingFork, i.statusErr)
 	}
 }
+
+// Running background residents alone do not block /fork.
+func TestPortForkOpensWhileOnlyResidentsRun(t *testing.T) {
+	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{
+		Info:     session.Info{Run: session.RunStateRunning, Activity: session.Activity{Kind: session.ActivityKindWaitingResidents}, SessionPath: "/session.jsonl"},
+		Messages: []provider.Message{{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "fork from here"}}}},
+	}, InteractiveConfig{})
+
+	i.runSlash(context.Background(), "/fork")
+
+	if !i.pendingFork || i.statusErr != "" {
+		t.Fatalf("fork picker not opened: pendingFork=%v statusErr=%q", i.pendingFork, i.statusErr)
+	}
+}
