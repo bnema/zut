@@ -309,6 +309,10 @@ func (c *Controller) updateInfo() {
 		info.ContextUsed = projection.ContextUsed
 		info.ContextMax = projection.ContextMax
 		info.LastUserInputAt = projection.LastUserInputAt
+		// A snapshot from another provider describes a different account.
+		if limits := projection.Limits; limits.Provider != "" && limits.Provider == c.deps.Provider {
+			info.Limits = &limits
+		}
 	}
 	if !turnBusy && residentsRunning && !compacting {
 		if c.waitingResidentsSince.IsZero() {

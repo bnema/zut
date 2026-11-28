@@ -621,6 +621,9 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 		if !e.External {
 			c.turn.projection.ContextUsed = e.Usage.PromptTokens()
 		}
+		if e.Limits != nil && !e.External {
+			c.turn.projection.Limits = *e.Limits
+		}
 	case core.EvAssistantMessage:
 		if c.deps.SessionStore != nil {
 			c.deps.SessionStore.FlushSession()
@@ -637,7 +640,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 
 // projectionChanged ignores activity timestamps so streaming does not flood EvInfo.
 func projectionChanged(a, b turnInfoProjection) bool {
-	return a.Activity.Kind != b.Activity.Kind || a.Activity.Tool != b.Activity.Tool || a.Usage != b.Usage || a.ContextUsed != b.ContextUsed || a.ContextMax != b.ContextMax
+	return a.Activity.Kind != b.Activity.Kind || a.Activity.Tool != b.Activity.Tool || a.Usage != b.Usage || a.ContextUsed != b.ContextUsed || a.ContextMax != b.ContextMax || a.Limits != b.Limits
 }
 
 // isBusy reports a running turn, a pending turn rescue or an in-flight compaction.
@@ -674,6 +677,8 @@ type turnInfoProjection struct {
 	Usage                   provider.Usage
 	ContextUsed, ContextMax int
 	LastUserInputAt         time.Time
+	// Limits is the latest account allowance snapshot; zero when none.
+	Limits provider.SubscriptionLimits
 }
 
 func (c *Controller) turnInfo() turnInfoProjection {

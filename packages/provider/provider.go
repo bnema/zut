@@ -383,6 +383,9 @@ func (EventKeepalive) isEvent() {}
 
 type EventUsage struct {
 	Usage Usage
+	// Limits is an optional account-wide subscription allowance snapshot
+	// reported with this response. Nil when the provider reports none.
+	Limits *SubscriptionLimits
 }
 
 func (EventUsage) isEvent() {}

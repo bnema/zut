@@ -59,6 +59,9 @@ type Info struct {
 	// Advisor is the persisted advisor configuration. Absent from older
 	// daemons and when the session has no advisor settings backend.
 	Advisor *AdvisorStatus `json:"advisor,omitempty"`
+	// Limits is the account-wide subscription allowance last reported by the
+	// session's provider. Absent when the provider reports none.
+	Limits *provider.SubscriptionLimits `json:"limits,omitempty"`
 }
 
 // Advisor effective modes reported in AdvisorStatus.Effective.

@@ -233,6 +233,9 @@ type EvUsage struct {
 	// model turn. It updates cost totals but must not be treated as the
 	// current context size.
 	External bool `json:",omitempty"`
+	// Limits is the provider's account-wide subscription allowance snapshot,
+	// when the response reported one.
+	Limits *provider.SubscriptionLimits `json:",omitempty"`
 }
 
 func (EvUsage) Type() string { return "usage" }

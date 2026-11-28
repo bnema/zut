@@ -710,6 +710,7 @@ func (i *Interactive) applyInfoLocked(info session.Info) {
 	i.busy = busy
 	i.autoCompacting = info.Run == session.RunStateCompacting
 	i.cumUsage = info.Usage
+	i.subLimits = info.Limits
 	i.lastCtxInput = info.ContextUsed
 	i.goalStatus = ""
 	if info.Goal != nil {

@@ -712,6 +712,7 @@ type Interactive struct {
 	helpBlock         []string // rendered above the chat when /help was typed
 	sessionInfoBlocks []sessionInfoBlock
 	cumUsage          provider.Usage
+	subLimits         *provider.SubscriptionLimits // account allowance from the session's provider
 	dictation         interactiveDictation
 	pendingDictation  []<-chan struct{}
 	lastCtxInput      int // input_tokens of the most recent turn — approximates current context size

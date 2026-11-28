@@ -1486,7 +1486,7 @@ func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent), turnContext 
 			sink(EvServerTool{ID: e.ID, Name: e.Name, Phase: e.Phase, Text: e.Text, ErrorCode: e.ErrorCode, Redacted: e.Redacted})
 		case provider.EventUsage:
 			cum := a.addUsage(e.Usage)
-			sink(EvUsage{Usage: e.Usage, Cumulative: cum})
+			sink(EvUsage{Usage: e.Usage, Cumulative: cum, Limits: e.Limits})
 			if a.OnUsage != nil {
 				a.OnUsage(cum)
 			}

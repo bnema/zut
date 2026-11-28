@@ -685,6 +685,11 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 	// Use the same runtime-owned metadata as buildRequest so cost and
 	// capability handling stay isolated from other SDK runtimes.
 	model, _ := c.modelForRequest(req.Model)
+	// Subscription allowance headers only describe a Claude subscription.
+	var limits *SubscriptionLimits
+	if c.oauthTok != "" && c.firstPartyAnthropic() {
+		limits = parseAnthropicUnifiedLimits(c.Name(), resp.Header)
+	}
 	out <- EventStart{Model: req.Model, Provider: c.Name()}
 
 	raw := make(chan sseEvent, 16)
@@ -770,7 +775,7 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 			usage.CacheMeasuredPromptTokens = usage.PromptTokens()
 			usage.CacheMeasuredReadTokens = usage.CacheReadTokens
 		}
-		out <- EventUsage{Usage: usage}
+		out <- EventUsage{Usage: usage, Limits: limits}
 		out <- EventDone{Stop: stop, Err: finalErr, Message: assembleMsg()}
 	}
 

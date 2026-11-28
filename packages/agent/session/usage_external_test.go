@@ -23,6 +23,24 @@ func TestExternalUsageKeepsContextUsed(t *testing.T) {
 	require.Equal(t, 0.25, usage.CostUSD)
 }
 
+func TestUsageLimitsReachInfoOnlyForTheActiveProvider(t *testing.T) {
+	c, ctx := newTestController(t)
+	limits := provider.SubscriptionLimits{Provider: "anthropic", SevenDay: provider.LimitWindow{Known: true, Utilization: 0.4}}
+	var active, other *provider.SubscriptionLimits
+	require.NoError(t, c.call(ctx, func() {
+		c.deps.Provider = "anthropic"
+		c.applyAgentEvent(core.EvUsage{Usage: provider.Usage{InputTokens: 1}, Limits: &limits})
+		// A later response without headers keeps the last snapshot.
+		c.applyAgentEvent(core.EvUsage{Usage: provider.Usage{InputTokens: 1}})
+		active = c.Info().Limits
+		c.deps.Provider = "openai-codex"
+		c.updateInfo()
+		other = c.Info().Limits
+	}))
+	require.Equal(t, &limits, active)
+	require.Nil(t, other)
+}
+
 func TestGoalCountsExternalUsageOnce(t *testing.T) {
 	var s goalState
 	s.run = &goalRun{}
