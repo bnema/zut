@@ -171,6 +171,9 @@ func EventToJSON(ev core.AgentEvent) map[string]any {
 			m["explanation"] = nil
 		}
 		m["plan"] = e.Update.Plan
+		if len(e.Update.Changed) > 0 {
+			m["changed"] = e.Update.Changed
+		}
 	case core.EvToolResult:
 		m["id"] = e.ID
 		m["is_error"] = e.Result.IsError

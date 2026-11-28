@@ -999,6 +999,7 @@ func TestPlanUpdateSnapshotsReplaysBulkAndSingleUpdates(t *testing.T) {
 	messages = append(messages, call("set", `{"action":"set","steps":[{"step":"one","status":"in_progress"},{"step":"two"},{"step":"three"}]}`, false)...)
 	messages = append(messages, call("bulk", `{"action":"update","updates":[{"index":1,"status":"completed"},{"index":2,"status":"in_progress","step":"two!"}]}`, false)...)
 	messages = append(messages, call("bad", `{"action":"update","updates":[{"index":3,"status":"completed"},{"index":9,"status":"completed"}]}`, false)...)
+	messages = append(messages, call("dup", `{"action":"update","updates":[{"index":3,"status":"completed"},{"index":3,"status":"pending"}]}`, false)...)
 	messages = append(messages, call("old", `{"action":"update","index":3,"status":"in_progress"}`, false)...)
 
 	steps, snapshots := replayPlanOps(messages)
@@ -1008,8 +1009,10 @@ func TestPlanUpdateSnapshotsReplaysBulkAndSingleUpdates(t *testing.T) {
 	if !slices.Equal(bulk.Plan, wantBulk) || !slices.Equal(bulk.Changed, []int{0, 1}) {
 		t.Fatalf("bulk snapshot = %#v, want plan %#v changed [0 1]", bulk, wantBulk)
 	}
-	if snap, ok := snapshots["bad"]; ok {
-		t.Fatalf("update with an out-of-range entry produced a snapshot: %#v", snap)
+	for _, id := range []string{"bad", "dup"} {
+		if snap, ok := snapshots[id]; ok {
+			t.Fatalf("invalid update %q produced a snapshot: %#v", id, snap)
+		}
 	}
 	if snap := snapshots["set"]; snap.Changed != nil {
 		t.Fatalf("set snapshot changed = %#v, want nil so it renders in full", snap.Changed)
@@ -1020,5 +1023,43 @@ func TestPlanUpdateSnapshotsReplaysBulkAndSingleUpdates(t *testing.T) {
 	}
 	if !slices.Equal(snapshots["old"].Changed, []int{2}) {
 		t.Fatalf("legacy update changed = %#v, want [2]", snapshots["old"].Changed)
+	}
+}
+
+// TestPlanChangedMatchesBetweenLiveAndReplay runs one operation sequence through
+// the live preview/commit path and through transcript replay. Both must yield
+// the same plan and the same changed indices after every step, because the TUI
+// renders live snapshots and replayed ones the same way.
+func TestPlanChangedMatchesBetweenLiveAndReplay(t *testing.T) {
+	renamed := "renamed"
+	ops := []struct {
+		op          PlanOperation
+		wantChanged []int
+	}{
+		{PlanOperation{Action: "set", Steps: []PlanStep{planStep("a", PlanInProgress), planStep("b", PlanPending)}}, nil},
+		{PlanOperation{Action: "add", Steps: []PlanStep{planStep("c", PlanPending), planStep("d", PlanPending)}}, []int{2, 3}},
+		{PlanOperation{Action: "update", Updates: []PlanStepUpdate{{Index: 3, Status: PlanInProgress}, {Index: 1, Status: PlanCompleted, Text: &renamed}}}, []int{2, 0}},
+		{PlanOperation{Action: "remove", Index: 2}, nil},
+		{PlanOperation{Action: "clear"}, nil},
+	}
+	agent := &Agent{}
+	var replayed []PlanStep
+	for _, tt := range ops {
+		live, err := agent.previewPlanOperation(tt.op)
+		if err != nil {
+			t.Fatalf("%s: preview: %v", tt.op.Action, err)
+		}
+		agent.commitPlanUpdate(live)
+		next, touched, ok := applyPlanOperation(replayed, tt.op)
+		if !ok {
+			t.Fatalf("%s: replay rejected an operation live accepted", tt.op.Action)
+		}
+		replayed = next
+		if !slices.Equal(live.Changed, tt.wantChanged) || !slices.Equal(touched, tt.wantChanged) {
+			t.Fatalf("%s: changed live=%v replay=%v, want %v", tt.op.Action, live.Changed, touched, tt.wantChanged)
+		}
+		if !slices.Equal(live.Plan, replayed) {
+			t.Fatalf("%s: plan live=%#v replay=%#v", tt.op.Action, live.Plan, replayed)
+		}
 	}
 }

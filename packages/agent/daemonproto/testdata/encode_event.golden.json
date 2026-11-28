@@ -374,6 +374,42 @@
       "value": {
         "CallID": "c",
         "Update": {
+          "explanation": null,
+          "plan": [
+            {
+              "status": "in_progress",
+              "step": "do"
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
+    "type": "event",
+    "session": "s",
+    "seq": 42,
+    "kind": "agent",
+    "data": {
+      "changed": [
+        0
+      ],
+      "explanation": null,
+      "id": "c",
+      "plan": [
+        {
+          "step": "do",
+          "status": "in_progress"
+        },
+        {
+          "step": "next",
+          "status": "pending"
+        }
+      ],
+      "type": "plan_update",
+      "value": {
+        "CallID": "c",
+        "Update": {
           "changed": [
             0
           ],
@@ -382,6 +418,10 @@
             {
               "status": "in_progress",
               "step": "do"
+            },
+            {
+              "status": "pending",
+              "step": "next"
             }
           ]
         }

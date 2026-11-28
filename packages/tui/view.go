@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -322,9 +323,7 @@ func clonePlanUpdateMap(src map[string]core.PlanUpdate) map[string]core.PlanUpda
 			copy(steps, value.Plan)
 			value.Plan = steps
 		}
-		if value.Changed != nil {
-			value.Changed = append([]int(nil), value.Changed...)
-		}
+		value.Changed = slices.Clone(value.Changed)
 		dst[key] = value
 	}
 	return dst
@@ -989,7 +988,11 @@ func (v *View) renderPlanUpdate(update core.PlanUpdate, width int) []string {
 				completed++
 			}
 		}
-		header += Dim(fmt.Sprintf(" · %d/%d done", completed, len(update.Plan)))
+		counter := fmt.Sprintf(" · %d/%d done", completed, len(update.Plan))
+		// "• Updated Plan" is 14 cells; drop the counter rather than clip it.
+		if 14+runewidth.StringWidth(counter) <= width {
+			header += Dim(counter)
+		}
 	}
 	lines := []string{header}
 	bodyWidth := width - 4
@@ -1025,9 +1028,10 @@ func (v *View) renderPlanUpdate(update core.PlanUpdate, width int) []string {
 				style = func(text string) string { return v.Theme.FGColor(v.Theme.Accent, Bold(text)) }
 			}
 			// A partial listing numbers its steps so the reader can place
-			// them in the full checklist.
-			if changed != nil {
-				marker += strconv.Itoa(idx+1) + ". "
+			// them in the full checklist, unless the number would leave too
+			// little room for the step text on a very narrow terminal.
+			if number := strconv.Itoa(idx+1) + ". "; changed != nil && bodyWidth-2-len(number) >= planMinStepWidth {
+				marker += number
 			}
 			indent := strings.Repeat(" ", runewidth.StringWidth(marker))
 			stepWidth := bodyWidth - len(indent)
@@ -1054,11 +1058,17 @@ func (v *View) renderPlanUpdate(update core.PlanUpdate, width int) []string {
 	return lines
 }
 
+// planMinStepWidth is the narrowest step-text column that still gets a step
+// number in a partial plan listing.
+const planMinStepWidth = 8
+
 // planChangedIndices returns the valid, in-range step indices an add or update
 // touched, or nil when the whole checklist should be shown: a full-list action,
-// or a snapshot whose indices do not fit its plan.
+// a call that touched every step, or a snapshot whose indices do not fit its
+// plan.
 func planChangedIndices(update core.PlanUpdate) []int {
-	if len(update.Changed) == 0 {
+	// Touching every step (for example the first add) is the full list.
+	if len(update.Changed) == 0 || len(update.Changed) >= len(update.Plan) {
 		return nil
 	}
 	for _, idx := range update.Changed {

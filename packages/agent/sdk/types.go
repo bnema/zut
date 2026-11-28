@@ -2,6 +2,7 @@ package sdk
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
@@ -59,6 +60,9 @@ type Event struct {
 	// plan_update
 	Explanation *string     `json:"explanation,omitempty"`
 	Plan        *[]PlanStep `json:"plan,omitempty"`
+	// Changed lists the 0-based plan indices an add or update touched; it is
+	// omitted for set, remove, and clear.
+	Changed []int `json:"changed,omitempty"`
 
 	// usage
 	Usage      *Usage `json:"usage,omitempty"`
@@ -249,6 +253,7 @@ func toEvent(ev core.AgentEvent) Event {
 			plan[idx] = PlanStep{Step: step.Step, Status: string(step.Status)}
 		}
 		out.Plan = &plan
+		out.Changed = slices.Clone(e.Update.Changed)
 	case core.EvToolResult:
 		out.ID = e.ID
 		out.IsError = e.Result.IsError

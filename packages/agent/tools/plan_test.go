@@ -3,9 +3,11 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/bnema/zut/packages/core"
+	"github.com/bnema/zut/packages/provider"
 )
 
 // TestPlanToolDecodesEachAction covers the six actions the schema advertises.
@@ -143,7 +145,6 @@ func TestPlanToolRejectsStructuralDecodeFailures(t *testing.T) {
 		{name: "trailing token", raw: `{"action":"clear"} trailing`},
 		{name: "malformed json", raw: `{"action":`},
 		{name: "wrong index type", raw: `{"action":"remove","index":"one"}`},
-		{name: "single-step update form", raw: `{"action":"update","index":2,"status":"completed"}`},
 		{name: "unknown update field", raw: `{"action":"update","updates":[{"index":1,"unexpected":true}]}`},
 	}
 	for _, tt := range tests {
@@ -159,6 +160,28 @@ func TestPlanToolRejectsStructuralDecodeFailures(t *testing.T) {
 				t.Fatalf("failed decode exposed details: %#v", result.Details)
 			}
 		})
+	}
+}
+
+// TestPlanToolRejectsRetiredSingleUpdateWithHint guards the migration path: a
+// model copying an old single-step update from its context gets an error that
+// names the current updates shape instead of a bare decode failure.
+func TestPlanToolRejectsRetiredSingleUpdateWithHint(t *testing.T) {
+	for _, raw := range []string{
+		`{"action":"update","index":2,"status":"completed"}`,
+		`{"action":"update","index":1,"step":"renamed"}`,
+	} {
+		result, err := (&PlanTool{}).Execute(context.Background(), json.RawMessage(raw), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !result.IsError || result.Details != nil {
+			t.Fatalf("%s: result = %#v, want tool error without details", raw, result)
+		}
+		text := result.Content[0].(provider.TextBlock).Text
+		if !strings.Contains(text, "updates:") {
+			t.Fatalf("%s: error %q does not name the updates shape", raw, text)
+		}
 	}
 }
 
