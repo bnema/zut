@@ -442,6 +442,13 @@ func (c *Controller) ReloadExtensions(ctx context.Context) error {
 	if c.deps.Extensions == nil {
 		return errors.New("extensions unavailable")
 	}
+	var busy bool
+	if err := c.call(ctx, func() { busy = c.isBusy() }); err != nil {
+		return err
+	}
+	if busy {
+		return ErrBusy
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

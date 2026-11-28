@@ -127,6 +127,18 @@ func TestExtensionManagerOperations(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "[extensions] reloaded: 0 stopped, 0 loaded (0 ready), 1 error(s): reload failed", snap.Notes[len(snap.Notes)-1].Text)
 }
+func TestReloadExtensionsRefusesRunningTurn(t *testing.T) {
+	ext := sessionmocks.NewMockExtensionHost(t)
+	ext.EXPECT().Commands().Return(nil).Once()
+	h := newPinHarness(t, session.Deps{Extensions: ext})
+	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "hold the turn"}))
+	stream := h.next(t)
+	// No Reload expectation: the host must not be called while busy.
+	require.ErrorIs(t, h.c.ReloadExtensions(h.ctx), session.ErrBusy)
+	stream.finish()
+	h.waitIdle(t)
+}
+
 func TestExtensionRemovals(t *testing.T) {
 	c, ctx := extController(t, session.Deps{})
 	h := c.ExtensionHooks()

@@ -327,7 +327,9 @@ func TestRunShellStreamsAndAppendsBoundedContext(t *testing.T) {
 		}
 		return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: strings.Repeat("x", session.MaxShellContextBytes) + "TAIL"}}}, nil
 	}).Once()
-	h := session.NewLane9Harness(t, session.Deps{SessionStore: store, ShellRunner: runner}, ag)
+	ext := sessionmocks.NewMockExtensionHost(t)
+	ext.EXPECT().Commands().Return(nil).Once()
+	h := session.NewLane9Harness(t, session.Deps{SessionStore: store, ShellRunner: runner, Extensions: ext}, ag)
 	events, err := h.C.Subscribe(h.Ctx, 0)
 	require.NoError(t, err)
 	type result struct {
@@ -345,6 +347,8 @@ func TestRunShellStreamsAndAppendsBoundedContext(t *testing.T) {
 	}
 	_, err = h.C.RunShell(h.Ctx, "second")
 	require.ErrorIs(t, err, session.ErrBusy)
+	// No Reload expectation: busy admission must not call the host.
+	require.ErrorIs(t, h.C.ReloadExtensions(h.Ctx), session.ErrBusy)
 	close(release)
 	select {
 	case got := <-done:
@@ -359,6 +363,66 @@ func TestRunShellStreamsAndAppendsBoundedContext(t *testing.T) {
 	case <-h.Ctx.Done():
 		t.Fatal(h.Ctx.Err())
 	}
+}
+
+func TestClosePersistsCancelledShellWithoutStartingQueuedInput(t *testing.T) {
+	store := opsStore(t)
+	ag := opsAgent(t, "m")
+	flushed := make(chan []provider.Message, 1)
+	store.EXPECT().FlushSession().Run(func() { flushed <- ag.Messages() }).Once()
+	runner := sessionmocks.NewMockShellRunner(t)
+	started := make(chan struct{})
+	runner.EXPECT().RunShell(mock.Anything, "cmd", mock.Anything).RunAndReturn(func(ctx context.Context, _ string, progress func(string)) (core.ToolResult, error) {
+		progress("partial output")
+		close(started)
+		<-ctx.Done()
+		return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: "partial output"}}}, nil
+	}).Once()
+	builder := sessionmocks.NewMockAgentBuilder(t)
+	builder.EXPECT().BuildAgent().Return(ag, "p", "m", nil).Once()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c := session.NewController(ctx, session.Deps{SessionStore: store, ShellRunner: runner, AgentBuilder: builder})
+	defer func() { cancel(); <-c.Done() }()
+	events, err := c.Subscribe(ctx, 0)
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { _, err := c.RunShell(ctx, "cmd"); done <- err }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	require.NoError(t, c.Submit(ctx, session.Input{Text: "queued", Mode: session.SubmitModeQueue}))
+	require.NoError(t, c.Close(ctx, "test"))
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, session.ErrClosed)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	var live strings.Builder
+	var contextMessages int
+	for ev := range events {
+		if output, ok := ev.Data.(session.ShellOutputEvent); ok {
+			require.Zero(t, contextMessages)
+			live.WriteString(output.Chunk)
+		}
+		if msg, ok := ev.Agent.(core.EvUserMessage); ok && msg.Message.Meta[session.ShellEscapeMetaKey] == "true" {
+			contextMessages++
+		}
+	}
+	require.Equal(t, "partial output", live.String())
+	require.Equal(t, 1, contextMessages)
+	select {
+	case msgs := <-flushed:
+		require.Len(t, msgs, 2)
+		require.Equal(t, "true", msgs[1].Meta[session.ShellEscapeMetaKey])
+		require.Equal(t, []provider.Content{provider.TextBlock{Text: "partial output\n\n[cancelled]"}}, msgs[1].Content)
+	default:
+		t.Fatal("shell context was not flushed before close")
+	}
+	require.Len(t, ag.Messages(), 2, "queued input must not start")
 }
 
 func TestApplySettingsWebSearchPersistFailureKeepsSettingAndTools(t *testing.T) {
@@ -388,8 +452,12 @@ func shellEvents(t *testing.T, chunks []string) (session.ShellResult, []string) 
 	h := session.NewLane9Harness(t, session.Deps{SessionStore: store, ShellRunner: runner}, opsAgent(t, "m"))
 	events, err := h.C.Subscribe(h.Ctx, 0)
 	require.NoError(t, err)
-	out, err := h.C.RunShell(h.Ctx, "cmd")
-	require.NoError(t, err)
+	type result struct {
+		out session.ShellResult
+		err error
+	}
+	done := make(chan result, 1)
+	go func() { out, err := h.C.RunShell(h.Ctx, "cmd"); done <- result{out, err} }()
 	var got []string
 	for {
 		select {
@@ -400,7 +468,13 @@ func shellEvents(t *testing.T, chunks []string) (session.ShellResult, []string) 
 				got = append(got, ev.Data.(session.ShellOutputEvent).Chunk)
 			case session.EvAgent:
 				// The appended shell context follows all live output.
-				return out, got
+				select {
+				case res := <-done:
+					require.NoError(t, res.err)
+					return res.out, got
+				case <-h.Ctx.Done():
+					t.Fatal(h.Ctx.Err())
+				}
 			}
 		case <-h.Ctx.Done():
 			t.Fatal(h.Ctx.Err())
@@ -425,7 +499,7 @@ func TestRunShellKeepsRunesWhole(t *testing.T) {
 // Many tiny chunks arrive as the same text in order, all published before
 // RunShell returns, without overflowing the subscriber buffer.
 // (shell_stream_test.go covers the coalescing rule deterministically.)
-func TestRunShellCoalescesLiveOutput(t *testing.T) {
+func TestRunShellDeliversLiveOutputInOrder(t *testing.T) {
 	var chunks []string
 	var want strings.Builder
 	for n := range 500 {
@@ -434,7 +508,6 @@ func TestRunShellCoalescesLiveOutput(t *testing.T) {
 		want.WriteString(line)
 	}
 	_, got := shellEvents(t, chunks)
-	require.LessOrEqual(t, len(got), len(chunks))
 	require.Equal(t, want.String(), strings.Join(got, ""))
 }
 

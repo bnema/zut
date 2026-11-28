@@ -233,6 +233,9 @@ is the existing `extproto.PanelKeyFromHost` (no additional key type).
 Agent `turn_end` and `error` typed values may include optional `Canceled: true`;
 new clients restore `context.Canceled` identity while retaining the error text.
 Older peers can omit or ignore this field.
+`reload_extensions` is refused while the session is busy. Tool refreshes
+requested by a reload are applied when the session is idle.
+
 `run_shell` runs `!command` with the session's working directory, environment,
 and live bash policy (jail and permission rules). It is refused while busy and
 has a 600-second timeout. The daemon streams `shell_output` chunks and appends
@@ -242,7 +245,9 @@ Live `shell_output` chunks are valid UTF-8: a multibyte character split across
 writes is held until it completes (an unfinishable one ends as U+FFFD), and the
 64 KiB live budget is cut on a character boundary. Output arriving faster than
 the session publishes is coalesced, so one event can carry several lines; all
-of it is published before the shell context message and the `run_shell` reply.
+buffered live output is published before the shell context message and
+any successful `run_shell` reply. Invalid bytes are replaced with U+FFFD before
+counting toward the budget.
 
 The daemon runs `!command` itself and never accepts client-executed shell
 output into the transcript; there is no `append_shell_context` request.
@@ -252,6 +257,10 @@ cancellation it sends a `{"type":"cancel_request","request_id":"…"}`
 notification on the same connection. The daemon cancels only that in-flight
 request; disconnect also cancels it. The client stops waiting for the reply,
 but the daemon can still publish and persist the cancelled shell's output.
+Closing the session also cancels the shell. If the runner stops within the close
+wait, the daemon publishes its buffered output and saves its context before
+closing, without starting queued prompts. An outstanding shell call may return
+`ErrClosed` rather than the result.
 `SettingsPatch` omits orchestration: `Args.Orchestrate` is launch-only through
 `CreateSpec.Args`. Nil setting pointers mean unchanged. `GoalCommand.op` is
 `set|pause|resume|clear|complete`; any other op fails with `goal: unknown

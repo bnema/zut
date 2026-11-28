@@ -3,6 +3,7 @@ package session
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 )
@@ -32,4 +33,13 @@ func TestShellStreamHoldsPartialRune(t *testing.T) {
 	require.True(t, s.add("x"+euro[:1]), "the complete prefix is flushable")
 	s.finish()
 	require.Equal(t, "x\uFFFD", s.drain(), "finish flushes an unfinishable rune as U+FFFD")
+}
+
+func TestShellStreamReplacesInvalidUTF8BeforeApplyingBudget(t *testing.T) {
+	s := &shellStream{remaining: 5}
+	require.True(t, s.add("a\xffbX"))
+	got := s.drain()
+	require.True(t, utf8.ValidString(got))
+	require.Equal(t, "a\uFFFDb", got)
+	require.False(t, s.add("more"))
 }

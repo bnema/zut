@@ -299,13 +299,8 @@ func (a *sessionAssembly) build(ctx context.Context, spec session.CreateSpec) er
 	// alone decides whether a tool call consults it (cli.go:1781–1831).
 	a.gate = core.NewConfirmGate(nil)
 
-	a.extMgr.SetOnReload(func() {
-		if current := a.liveAgent(); current != nil {
-			if _, err := refreshAgentToolsAndPrompt(a.args, a.sandbox, a.extAdapter, current, a.prepareRegistry); err != nil {
-				a.bind.hooks().Notify("extensions", "error", err.Error())
-			}
-		}
-	})
+	// Reload runs off-actor; a turn or shell can start after its idle check.
+	a.extMgr.SetOnReload(a.bind.requestToolRefresh)
 
 	timer.phase("registry prepare + hooks")
 	if err := a.openSession(ctx, life, spec); err != nil {

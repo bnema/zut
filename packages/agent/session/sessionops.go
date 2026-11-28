@@ -101,12 +101,23 @@ func (c *Controller) closeOnActor() {
 }
 
 // waitBackground waits, under one shared bound, for the latest turn and
-// compaction goroutines to return after cancellation so assembly cleanup
+// compaction and shell goroutines to return after cancellation so assembly cleanup
 // never races a running agent.
 func (c *Controller) waitBackground(limit time.Duration) {
 	t := time.NewTimer(limit)
 	defer t.Stop()
-	for name, done := range map[string]chan struct{}{"turn": c.turnDone, "shell": c.shellDone, "compaction": c.compactDone} {
+	// A shell reserves the session exclusively. Finalize its transcript here
+	// if close prevented the normal actor call from running.
+	if c.shellDone != nil {
+		select {
+		case finalize := <-c.shellDone:
+			finalize()
+		case <-t.C:
+			c.logger().Warn("shell did not stop before close", "timeout", limit)
+			return
+		}
+	}
+	for name, done := range map[string]chan struct{}{"turn": c.turnDone, "compaction": c.compactDone} {
 		if done == nil {
 			continue
 		}

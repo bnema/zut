@@ -22,7 +22,7 @@ func (c *Controller) RunShell(ctx context.Context, command string) (ShellResult,
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	done := make(chan struct{})
+	done := make(chan func(), 1)
 	var ag *core.Agent
 	var rejected error
 	// Admission must finish even if cancellation races the actor reservation.
@@ -65,7 +65,6 @@ func (c *Controller) RunShell(ctx context.Context, command string) (ShellResult,
 		go func() { _ = c.post(runCtx, func() { c.publishShellOutput(stream.drain()) }) }()
 	})
 	stream.finish()
-	close(done) // Close waits only for execution, not for the actor finalizer.
 	var output strings.Builder
 	if runErr != nil {
 		output.WriteString("$ " + command + "\n\n" + runErr.Error() + "\n\n[error]")
@@ -85,7 +84,7 @@ func (c *Controller) RunShell(ctx context.Context, command string) (ShellResult,
 		const marker = "[shell output truncated]\n"
 		out.Output = marker + strings.ToValidUTF8(out.Output[len(out.Output)-MaxShellContextBytes+len(marker):], "")
 	}
-	err := c.call(context.WithoutCancel(ctx), func() {
+	done <- func() {
 		// Live output always precedes the appended context message.
 		c.publishShellOutput(stream.drain())
 		c.shellCancel, c.shellDone = nil, nil
@@ -96,7 +95,14 @@ func (c *Controller) RunShell(ctx context.Context, command string) (ShellResult,
 		}
 		c.publishAgent(core.EvUserMessage{Message: msgs[len(msgs)-1]})
 		c.publishTurnInfo()
-		c.drainQueued()
+	}
+	err := c.call(context.WithoutCancel(ctx), func() {
+		(<-done)()
+		select {
+		case <-c.closeReq:
+		default:
+			c.drainQueued()
+		}
 	})
 	return out, err
 }
@@ -144,13 +150,14 @@ func (s *shellStream) finish() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.carry != "" && s.remaining > 0 {
-		s.appendLocked(strings.ToValidUTF8(s.carry, string(utf8.RuneError)))
+		s.appendLocked(s.carry)
 	}
 	s.carry = ""
 }
 
 // appendLocked appends text within the budget, cutting at a rune boundary.
 func (s *shellStream) appendLocked(text string) {
+	text = strings.ToValidUTF8(text, "\uFFFD")
 	if len(text) > s.remaining {
 		n := s.remaining
 		for n > 0 && !utf8.RuneStart(text[n]) {
@@ -176,7 +183,7 @@ func (s *shellStream) drain() string {
 
 // incompleteRuneStart returns the start of a trailing incomplete UTF-8
 // sequence in text, or len(text) when text ends on a complete rune (or on
-// bytes that can never become valid, which pass through unchanged).
+// bytes that can never become valid, which appendLocked sanitizes).
 func incompleteRuneStart(text string) int {
 	for i := len(text) - 1; i >= 0 && i >= len(text)-utf8.UTFMax+1; i-- {
 		if utf8.RuneStart(text[i]) {
