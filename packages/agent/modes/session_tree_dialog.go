@@ -10,6 +10,7 @@ import (
 
 	"github.com/mattn/go-runewidth"
 
+	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -1086,7 +1087,12 @@ func isCompactionSummaryMessage(msg provider.Message) bool {
 	return false
 }
 
+// completeUserDraft returns the text the user typed: a prompt expanded with
+// pinned skills carries the raw request in its metadata.
 func completeUserDraft(msg provider.Message) string {
+	if raw, ok := msg.Meta[session.SkillPinsRawMetaKey]; ok {
+		return raw
+	}
 	var text []string
 	for _, c := range msg.Content {
 		if tb, ok := c.(provider.TextBlock); ok {

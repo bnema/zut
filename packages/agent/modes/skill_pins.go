@@ -24,6 +24,9 @@ type skillPinState struct {
 	drops uint64
 }
 
+// errSkillListWorkspaceChanged reports a listing made for the previous cwd.
+var errSkillListWorkspaceChanged = errors.New("workspace changed while listing skills; try again")
+
 const skillListUnsupported = "daemon too old to list skills; run \"zut daemon restart\""
 
 // cachedSkillsLocked returns the list fetched for the attached session and
@@ -49,10 +52,10 @@ func (i *Interactive) resetSkillPinsLocked() {
 
 // startSkillListLocked lists the session's skills off the render loop and
 // runs apply on the loop, without i.mu, unless the attached session changed
-// or the reply is for another workspace. A successful result refreshes the
-// cache first. The caller holds i.mu.
+// meanwhile; a reply for another workspace reaches apply as
+// errSkillListWorkspaceChanged. A successful result refreshes the cache
+// first. The caller holds i.mu.
 func (i *Interactive) startSkillListLocked(apply func(list []*skills.Skill, res session.SkillList, err error)) {
-	cwd := i.portInfo.CWD
 	gen, drops, port, parent := i.sessionGen, i.skillPins.drops, i.port, i.runCtx
 	if port == nil {
 		return
@@ -68,14 +71,14 @@ func (i *Interactive) startSkillListLocked(apply func(list []*skills.Skill, res 
 		select {
 		case i.loopCalls <- func() {
 			i.mu.Lock()
-			// Older daemons omit CWD; use the workspace at dispatch for those.
-			replyCWD := res.CWD
-			if replyCWD == "" {
-				replyCWD = cwd
-			}
-			if gen != i.sessionGen || (err == nil && replyCWD != i.portInfo.CWD) {
+			if gen != i.sessionGen {
 				i.mu.Unlock()
 				return
+			}
+			// A reply for the previous workspace is never cached or applied;
+			// the caller reports it like a failed listing.
+			if err == nil && res.CWD != i.portInfo.CWD {
+				res, err = session.SkillList{}, errSkillListWorkspaceChanged
 			}
 			var list []*skills.Skill
 			if err == nil {

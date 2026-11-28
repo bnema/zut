@@ -190,7 +190,9 @@ func TestInputHistoryShowsRawPinnedDraft(t *testing.T) {
 // list; an Info with the same cwd keeps it.
 func TestSkillListCacheDroppedOnCWDChange(t *testing.T) {
 	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().SkillList(mock.Anything).Return(reviewSkillList(), nil).Once()
+	listed := reviewSkillList()
+	listed.CWD = "/a"
+	port.EXPECT().SkillList(mock.Anything).Return(listed, nil).Once()
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", CWD: "/a"}}, InteractiveConfig{})
 	i.openSkillsDialog()
 	runLoopCall(t, i)
@@ -226,6 +228,8 @@ func TestSkillListDropsStaleWorkspaceReply(t *testing.T) {
 			require.False(t, ok)
 			require.False(t, i.skillsDialog.Active())
 			port.AssertNotCalled(t, "Submit", mock.Anything, mock.Anything)
+			// The dropped reply is reported, so a cleared /skill: prompt is not lost silently.
+			require.Equal(t, "skills: "+errSkillListWorkspaceChanged.Error(), i.statusErr)
 		})
 	}
 }
