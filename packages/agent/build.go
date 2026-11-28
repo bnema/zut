@@ -954,7 +954,9 @@ func resolveModelEntry(args Args, cfg config.Config, provName, model string, cus
 			fmt.Fprintf(os.Stderr,
 				"zut: model %q is not in the active catalogue; using %q instead. Pick a different model with --model or /model.\n",
 				model, fm.ID)
-			if strings.TrimSpace(args.Model) == "" && strings.TrimSpace(cfg.Model) == model {
+			// An offline launch must not erase a saved, account-discovered
+			// Copilot model: fall back for this session only.
+			if strings.TrimSpace(args.Model) == "" && strings.TrimSpace(cfg.Model) == model && !copilotSavedModelMayReturn(provName) {
 				repairConfigDelta = true
 			}
 			resolvedModel = fm

@@ -24,6 +24,13 @@ var (
 	// copilotRestoreAttempted limits the synchronous startup discovery to one
 	// attempt per process; later resolutions rely on the background refresh.
 	copilotRestoreAttempted atomic.Bool
+	// copilotDiscovered reports that a Copilot discovery succeeded in this
+	// process, so a still-missing saved model is genuinely unavailable.
+	copilotDiscovered atomic.Bool
+	// copilotForegroundSnapshot marks a snapshot loaded with the credential
+	// resolution found (commands executed, client env). The background refresh
+	// cannot see such credentials and must not clear it.
+	copilotForegroundSnapshot atomic.Bool
 )
 
 // ModelCachePath returns the on-disk location of the merged model cache.
@@ -381,7 +388,9 @@ func refreshCopilotModelAvailability() {
 	defer cancel()
 	cred, _, err := resolveCredentialForBackground(ctx, provider.ProviderGitHubCopilot)
 	if err != nil || cred == "" {
-		provider.SetAccountModels(provider.ProviderGitHubCopilot, nil, nil)
+		if !copilotForegroundSnapshot.Load() {
+			provider.SetAccountModels(provider.ProviderGitHubCopilot, nil, nil)
+		}
 		return
 	}
 	refreshCopilotModels(ctx, cred)
@@ -403,17 +412,27 @@ func restoreCopilotSavedModel(args Args, model, cred string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	refreshCopilotModels(ctx, cred)
+	if refreshCopilotModels(ctx, cred) {
+		copilotForegroundSnapshot.Store(true)
+	}
+}
+
+// copilotSavedModelMayReturn reports whether a missing saved Copilot model
+// could still be account-discovered, so startup must not rewrite config.json.
+func copilotSavedModelMayReturn(providerName string) bool {
+	return providerName == provider.ProviderGitHubCopilot && !copilotDiscovered.Load()
 }
 
 // refreshCopilotModels replaces the Copilot account snapshot. A failed
 // discovery keeps the previous snapshot.
-func refreshCopilotModels(ctx context.Context, cred string) {
+func refreshCopilotModels(ctx context.Context, cred string) bool {
 	found, err := discoverCopilotFn(ctx, cred)
 	if err != nil {
-		return
+		return false
 	}
 	provider.SetAccountModels(provider.ProviderGitHubCopilot, found.Available, found.Models)
+	copilotDiscovered.Store(true)
+	return true
 }
 
 func refreshModelsAsyncForProvider(ctx context.Context, explicitProvider, explicitAPIKey, explicitBaseURL, onlyProvider string) {

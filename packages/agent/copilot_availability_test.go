@@ -11,6 +11,7 @@ import (
 
 func TestRefreshCopilotAvailabilityWithoutCredentials(t *testing.T) {
 	preserveProviderCatalog(t)
+	resetCopilotFlags()
 	t.Setenv("ZUT_HOME", t.TempDir())
 	t.Setenv("COPILOT_GITHUB_TOKEN", "")
 	t.Setenv("GITHUB_COPILOT_TOKEN", "")
@@ -38,10 +39,10 @@ const copilotNewModelID = "copilot-new-model"
 func stubCopilotDiscovery(t *testing.T, fail bool) *int {
 	t.Helper()
 	previous := discoverCopilotFn
-	copilotRestoreAttempted.Store(false)
+	resetCopilotFlags()
 	t.Cleanup(func() {
 		discoverCopilotFn = previous
-		copilotRestoreAttempted.Store(false)
+		resetCopilotFlags()
 	})
 	calls := new(int)
 	discoverCopilotFn = func(_ context.Context, pat string) (provider.CopilotDiscovery, error) {
@@ -58,6 +59,12 @@ func stubCopilotDiscovery(t *testing.T, fail bool) *int {
 		}, nil
 	}
 	return calls
+}
+
+func resetCopilotFlags() {
+	copilotRestoreAttempted.Store(false)
+	copilotDiscovered.Store(false)
+	copilotForegroundSnapshot.Store(false)
 }
 
 func setupCopilotHome(t *testing.T) {
@@ -111,6 +118,28 @@ func TestResolveCopilotStartupDiscoveryRunsOnce(t *testing.T) {
 	// A failed discovery keeps the previous account snapshot.
 	if _, err := provider.FindModel(provider.ProviderGitHubCopilot, "previous"); err != nil {
 		t.Fatal("failed refresh dropped previously discovered models")
+	}
+	// An offline launch falls back for the session but keeps the saved choice.
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Model != copilotNewModelID {
+		t.Fatalf("offline launch rewrote saved model to %q", cfg.Model)
+	}
+}
+
+func TestBackgroundRefreshKeepsForegroundCopilotSnapshot(t *testing.T) {
+	setupCopilotHome(t)
+	stubCopilotDiscovery(t, false)
+	if _, err := Resolve(Args{}, false); err != nil {
+		t.Fatal(err)
+	}
+	// The background refresh cannot see command-backed or client-env tokens.
+	t.Setenv("COPILOT_GITHUB_TOKEN", "")
+	refreshCopilotModelAvailability()
+	if _, err := provider.FindModel(provider.ProviderGitHubCopilot, copilotNewModelID); err != nil {
+		t.Fatal("background refresh cleared the foreground snapshot")
 	}
 }
 
