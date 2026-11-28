@@ -293,12 +293,22 @@ func TestViewRendersFullPlanForOutOfRangeChanged(t *testing.T) {
 		Theme:    Dark,
 		Messages: planTestMessages(callID, "plan", `{"action":"update"}`),
 		PlanUpdates: map[string]core.PlanUpdate{
-			callID: {Plan: []core.PlanStep{{Step: "only", Status: core.PlanPending}}, Changed: []int{5}},
+			callID: {Plan: []core.PlanStep{
+				{Step: "one", Status: core.PlanPending},
+				{Step: "two", Status: core.PlanPending},
+				{Step: "three", Status: core.PlanPending},
+			}},
 		},
 	}
-	plain := stripANSI(strings.Join(view.Build(60), "\n"))
-	if !strings.Contains(plain, "□ only") || strings.Contains(plain, "done") {
-		t.Fatalf("out-of-range changed did not fall back to the full list:\n%s", plain)
+	for _, changed := range [][]int{{5}, {-1}} {
+		update := view.PlanUpdates[callID]
+		update.Changed = changed
+		view.PlanUpdates[callID] = update
+		view.PlanRevision++
+		plain := stripANSI(strings.Join(view.Build(60), "\n"))
+		if !strings.Contains(plain, "□ one") || !strings.Contains(plain, "□ three") || strings.Contains(plain, "done") {
+			t.Fatalf("changed %v did not fall back to the full list:\n%s", changed, plain)
+		}
 	}
 }
 
@@ -339,6 +349,26 @@ func TestViewCompactPlanFitsNarrowWidths(t *testing.T) {
 	for _, line := range lines[3:] {
 		if !strings.HasPrefix(line, strings.Repeat(" ", 9)) || line[9] == ' ' {
 			t.Fatalf("continuation %q is not aligned under the step text:\n%s", line, plain)
+		}
+	}
+}
+
+// TestViewCompactPlanNumbersUniformly keeps a listing that crosses a digit
+// boundary consistent: at every narrow width its rows are all numbered or all
+// unnumbered.
+func TestViewCompactPlanNumbersUniformly(t *testing.T) {
+	plan := make([]core.PlanStep, 12)
+	for idx := range plan {
+		plan[idx] = core.PlanStep{Step: fmt.Sprintf("s%d", idx+1), Status: core.PlanPending}
+	}
+	update := core.PlanUpdate{Plan: plan, Changed: []int{8, 9}}
+	view := &View{Theme: Dark}
+	for width := 14; width <= 22; width++ {
+		lines := view.renderPlanUpdate(update, width)
+		nine := strings.Contains(stripANSI(lines[1]), "9. ")
+		ten := strings.Contains(stripANSI(lines[2]), "10. ")
+		if nine != ten {
+			t.Fatalf("width %d mixes numbered and unnumbered rows: %q / %q", width, stripANSI(lines[1]), stripANSI(lines[2]))
 		}
 	}
 }

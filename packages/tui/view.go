@@ -1010,6 +1010,17 @@ func (v *View) renderPlanUpdate(update core.PlanUpdate, width int) []string {
 	if len(update.Plan) == 0 {
 		body = append(body, Dim(Italic("(no steps provided)")))
 	} else {
+		// Number a partial listing so the reader can place its steps in the
+		// full checklist, unless the widest number would leave too little room
+		// for step text. Decide once so every row is numbered or none is.
+		numbered := false
+		if changed != nil {
+			widest := 0
+			for _, idx := range changed {
+				widest = max(widest, len(strconv.Itoa(idx+1)))
+			}
+			numbered = bodyWidth-2-(widest+2) >= planMinStepWidth
+		}
 		indices := changed
 		if indices == nil {
 			indices = make([]int, len(update.Plan))
@@ -1027,11 +1038,8 @@ func (v *View) renderPlanUpdate(update core.PlanUpdate, width int) []string {
 			case core.PlanInProgress:
 				style = func(text string) string { return v.Theme.FGColor(v.Theme.Accent, Bold(text)) }
 			}
-			// A partial listing numbers its steps so the reader can place
-			// them in the full checklist, unless the number would leave too
-			// little room for the step text on a very narrow terminal.
-			if number := strconv.Itoa(idx+1) + ". "; changed != nil && bodyWidth-2-len(number) >= planMinStepWidth {
-				marker += number
+			if numbered {
+				marker += strconv.Itoa(idx+1) + ". "
 			}
 			indent := strings.Repeat(" ", runewidth.StringWidth(marker))
 			stepWidth := bodyWidth - len(indent)
