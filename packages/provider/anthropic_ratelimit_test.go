@@ -64,11 +64,16 @@ func TestParseAnthropicUnifiedLimits(t *testing.T) {
 // features can be tested offline.
 func officialAnthropicOAuth(t *testing.T, srv *httptest.Server) Client {
 	t.Helper()
+	return officialAnthropicOAuthAt(t, srv, "")
+}
+
+func officialAnthropicOAuthAt(t *testing.T, srv *httptest.Server, baseURL string) Client {
+	t.Helper()
 	target, err := url.Parse(srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := NewAnthropicOAuth("synthetic-token", "").(*anthropicClient)
+	client := NewAnthropicOAuth("synthetic-token", baseURL).(*anthropicClient)
 	client.http = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "api.anthropic.com" {
 			t.Errorf("request host = %q, want the official API", r.URL.Host)
@@ -96,6 +101,7 @@ func TestAnthropicStreamReportsSubscriptionLimitsForClaudeSubscriptionOnly(t *te
 		want   bool
 	}{
 		{name: "oauth official", client: officialAnthropicOAuth(t, srv), want: true},
+		{name: "oauth official versioned base", client: officialAnthropicOAuthAt(t, srv, "https://api.anthropic.com/v1/"), want: true},
 		{name: "oauth custom gateway", client: NewAnthropicOAuth("synthetic-token", srv.URL), want: false},
 		{name: "api key", client: NewAnthropic("synthetic-key", srv.URL), want: false},
 	} {

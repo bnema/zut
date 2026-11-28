@@ -137,8 +137,10 @@ type ToolCallHandler func(toolName string, args json.RawMessage) ToolCallDecisio
 type TurnStartDecision struct {
 	Block  bool
 	Reason string
-	// Context is hidden, per-turn context sent only in the next provider
-	// request. It is not recorded as a user or assistant message.
+	// Context is hidden context for the model. It is not shown as a user or
+	// assistant message, but the host persists it as a host-context transcript
+	// row when it changes, so later requests and get_messages still include
+	// it. Do not put secrets or one-request values in it.
 	Context string
 }
 
