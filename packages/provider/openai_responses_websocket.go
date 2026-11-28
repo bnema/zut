@@ -475,6 +475,11 @@ func filterResponsesWebSocketEvents(raw <-chan sseEvent, responseID string, done
 					return
 				case out <- event:
 				}
+				if terminal {
+					// Leave later frames, such as an account-level
+					// codex.rate_limits, on the connection for the next turn.
+					return
+				}
 			}
 		}
 	}()

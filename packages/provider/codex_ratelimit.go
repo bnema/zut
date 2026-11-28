@@ -13,9 +13,10 @@ const codexRateLimitsEvent = "codex.rate_limits"
 
 // reportsSubscriptionLimits reports whether this client talks to the ChatGPT
 // Codex subscription backend. The Responses client is shared with API-key and
-// Copilot providers, whose responses carry no ChatGPT allowance.
+// Copilot providers, whose responses carry no ChatGPT allowance, so only the
+// Codex constructor sets the capability; a provider name is not enough.
 func (c *codexClient) reportsSubscriptionLimits() bool {
-	return c.providerName == ProviderOpenAICodex
+	return c.capabilities.SubscriptionLimits
 }
 
 // headerLimits returns the allowance in subscription response headers.
@@ -43,11 +44,19 @@ func parseCodexHeaderLimits(provider string, h http.Header) *SubscriptionLimits 
 	window := func(slot string) LimitWindow {
 		prefix := "x-codex-" + slot + "-"
 		used, err := strconv.ParseFloat(strings.TrimSpace(h.Get(prefix+"used-percent")), 64)
-		minutes, _ := strconv.ParseInt(strings.TrimSpace(h.Get(prefix+"window-minutes")), 10, 64)
-		reset, _ := strconv.ParseInt(strings.TrimSpace(h.Get(prefix+"reset-at")), 10, 64)
-		return limitWindow(used, err == nil, minutes, reset)
+		return limitWindow(used, err == nil, headerInt(h, prefix+"window-minutes"), headerInt(h, prefix+"reset-at"))
 	}
 	return nonEmptyLimits(&SubscriptionLimits{Provider: provider, Primary: window("primary"), Secondary: window("secondary")})
+}
+
+// headerInt parses an integer header, or 0 when it is missing or invalid.
+// ParseInt saturates on overflow, so its value is used only without error.
+func headerInt(h http.Header, name string) int64 {
+	v, err := strconv.ParseInt(strings.TrimSpace(h.Get(name)), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return v
 }
 
 // parseCodexEventLimits reads a codex.rate_limits stream frame. It returns

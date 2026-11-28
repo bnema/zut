@@ -59,6 +59,8 @@ type responsesCapabilities struct {
 	SessionHeader                 bool
 	ThreadHeader                  bool
 	ClientRequestHeader           bool
+	// SubscriptionLimits reads the ChatGPT allowance from responses.
+	SubscriptionLimits bool
 }
 
 // NewOpenAICodex creates a Responses client for ChatGPT's Codex endpoint
@@ -91,6 +93,7 @@ func newOpenAICodexClient(token, accountID, baseURL string) *codexClient {
 			SessionHeader:        true,
 			ThreadHeader:         true,
 			ClientRequestHeader:  true,
+			SubscriptionLimits:   true,
 		},
 		http: newDefaultHTTPClient(),
 	}
