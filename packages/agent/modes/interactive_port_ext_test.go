@@ -99,8 +99,10 @@ func TestOldDaemonWithoutCatalogTriesRPC(t *testing.T) {
 	i.runSlash(context.Background(), "/nope x")
 	waitStatusErr(t, i, "unknown command /nope — type /help to see the list")
 
-	port.EXPECT().InvokeExtensionCommand(mock.Anything, "legacy", "").Return(nil).Once()
+	called := make(chan struct{})
+	port.EXPECT().InvokeExtensionCommand(mock.Anything, "legacy", "").RunAndReturn(func(context.Context, string, string) error { close(called); return nil }).Once()
 	i.runSlash(context.Background(), "/legacy")
+	waitSignal(t, called, "InvokeExtensionCommand(legacy)")
 	port.EXPECT().InvokeExtensionCommand(mock.Anything, "legacy", "retry").Return(errors.New("timeout")).Once()
 	i.runSlash(context.Background(), "/legacy retry")
 	waitStatusErr(t, i, "extension /legacy: timeout")
