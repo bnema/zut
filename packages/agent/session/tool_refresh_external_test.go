@@ -1,6 +1,7 @@
 package session_test
 
 import (
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -72,6 +73,29 @@ func TestRequestToolRefreshDuringRebuildRunsAgain(t *testing.T) {
 	recv(t, rebuilt, "first rebuild end")
 	recv(t, rebuilt, "second rebuild")
 	require.False(t, h.Pending(t))
+}
+
+// A failed refresh (for example after /reload-ext) reaches clients as an
+// error note, not only the daemon log.
+func TestRequestToolRefreshFailurePublishesNote(t *testing.T) {
+	refresh := sessionmocks.NewMockToolRefresher(t)
+	refresh.EXPECT().RefreshTools().Return(errors.New("boom")).Once()
+	h := session.NewToolRefreshHarness(t, session.Deps{ToolRefresher: refresh})
+	events, err := h.C.Subscribe(h.Ctx, 0)
+	require.NoError(t, err)
+	h.C.RequestToolRefresh()
+	for {
+		select {
+		case ev := <-events:
+			if n, ok := ev.Data.(session.NoteEvent); ok {
+				require.Equal(t, "error", n.Note.Level)
+				require.Equal(t, "refresh tools: boom", n.Note.Text)
+				return
+			}
+		case <-h.Ctx.Done():
+			t.Fatal("no refresh error note:", h.Ctx.Err())
+		}
+	}
 }
 
 func TestRequestToolRefreshDefersWhileBusy(t *testing.T) {

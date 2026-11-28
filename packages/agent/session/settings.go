@@ -250,6 +250,8 @@ func (c *Controller) flushToolRefresh() {
 	}
 	if err := c.deps.ToolRefresher.RefreshTools(); err != nil {
 		c.logger().Warn("deferred tool refresh failed", "err", err)
+		// After /reload-ext the tools and prompt may be stale; say so.
+		c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: "refresh tools: " + err.Error()}})
 	}
 	c.updateInfo()
 	c.publish(EvInfo, InfoEvent{Info: c.Info()})
