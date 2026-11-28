@@ -59,7 +59,7 @@ func TestRunSlashExtensionCommandErrorToStatus(t *testing.T) {
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: extCatalogInfo(session.ExtensionCommand{Name: "deploy"})}, InteractiveConfig{})
 	port.EXPECT().InvokeExtensionCommand(mock.Anything, "deploy", "").Return(errors.New("boom")).Once()
 	i.runSlash(context.Background(), "/deploy")
-	waitFor(t, "status error", func() bool { return statusErrOf(i) == "extension /deploy: boom" })
+	waitStatusErr(t, i, "extension /deploy: boom")
 }
 
 // A name missing from the catalog still reaches the session (an extension
@@ -71,10 +71,11 @@ func TestUnknownCommandWithCatalogAsksSession(t *testing.T) {
 	unknown := errors.New("zut daemon: unknown extension command: nope")
 	port.EXPECT().InvokeExtensionCommand(mock.Anything, "nope", "").Return(unknown).Once()
 	i.runSlash(context.Background(), "/nope")
-	waitStatusErr(t, i, "unknown command: /nope")
+	waitStatusErr(t, i, "unknown command /nope — type /help to see the list")
 
 	port.EXPECT().InvokeExtensionCommand(mock.Anything, "nope", "arg").Return(unknown).Once()
 	i.mu.Lock()
+	i.statusErr = ""
 	i.ed.SetValue("/nope arg")
 	i.mu.Unlock()
 	i.handleSubmit(context.Background())
@@ -94,13 +95,13 @@ func TestOldDaemonWithoutCatalogTriesRPC(t *testing.T) {
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1"}}, InteractiveConfig{})
 	port.EXPECT().InvokeExtensionCommand(mock.Anything, "nope", "x").Return(errors.New("zut daemon: unknown extension command: nope")).Once()
 	i.runSlash(context.Background(), "/nope x")
-	waitFor(t, "unknown status", func() bool { return statusErrOf(i) == "unknown command: /nope" })
+	waitStatusErr(t, i, "unknown command /nope — type /help to see the list")
 
 	port.EXPECT().InvokeExtensionCommand(mock.Anything, "legacy", "").Return(nil).Once()
 	i.runSlash(context.Background(), "/legacy")
 	port.EXPECT().InvokeExtensionCommand(mock.Anything, "legacy", "").Return(errors.New("timeout")).Once()
 	i.runSlash(context.Background(), "/legacy")
-	waitFor(t, "rpc error", func() bool { return statusErrOf(i) == "extension /legacy: timeout" })
+	waitStatusErr(t, i, "extension /legacy: timeout")
 }
 
 // Completion lists the session catalog and follows InfoEvent replacements.
@@ -207,4 +208,104 @@ func TestExtensionPanelKeysKeepOrder(t *testing.T) {
 	waitSignal(t, secondStarted, "second ExtensionPanelInput")
 	<-tail
 	require.False(t, overtook, "second panel key started before the first returned")
+}
+
+func TestExtensionInsertSubmitPreservesDraft(t *testing.T) {
+	ctx := context.Background()
+	port := sessionmocks.NewMockPort(t)
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: extCatalogInfo()}, InteractiveConfig{})
+	i.ed.SetValue("draft")
+	insert := func(submit bool) {
+		require.False(t, i.handleSessionEvent(ctx, session.Event{Kind: session.EvExtInsert, Data: session.ExtInsertEvent{Text: "/cd /x", Submit: submit}}))
+	}
+	insert(false)
+	require.Equal(t, "draft/cd /x", i.ed.Value())
+	i.ed.SetValue("draft")
+	called := make(chan struct{})
+	port.EXPECT().ChangeCWD(mock.Anything, "/x").RunAndReturn(func(context.Context, string) error {
+		close(called)
+		return nil
+	}).Once()
+	insert(true)
+	waitSignal(t, called, "ChangeCWD")
+	require.Equal(t, "draft", i.ed.Value())
+}
+
+func TestExtensionSlashPreservesRawArgs(t *testing.T) {
+	ctx := context.Background()
+	for _, source := range []string{"typed", "extension"} {
+		t.Run(source, func(t *testing.T) {
+			port := sessionmocks.NewMockPort(t)
+			i := newQueuePortInteractive(t, port, session.Snapshot{Info: extCatalogInfo()}, InteractiveConfig{})
+			const args = "  first  second\nthird\n"
+			const text = "/deploy\n" + args
+			called := make(chan struct{})
+			port.EXPECT().InvokeExtensionCommand(mock.Anything, "deploy", args).RunAndReturn(func(context.Context, string, string) error {
+				close(called)
+				return nil
+			}).Once()
+			if source == "typed" {
+				i.ed.SetValue(text)
+				require.False(t, i.handleSubmit(ctx))
+				require.Empty(t, i.ed.Value())
+			} else {
+				require.False(t, i.handleSessionEvent(ctx, session.Event{Kind: session.EvExtInsert, Data: session.ExtInsertEvent{Text: text, Submit: true}}))
+			}
+			waitSignal(t, called, "InvokeExtensionCommand")
+		})
+	}
+}
+
+func TestCancellingSlashWaitsForSessionIdle(t *testing.T) {
+	ctx := context.Background()
+	for _, source := range []string{"typed", "autocomplete", "switched"} {
+		t.Run(source, func(t *testing.T) {
+			port := sessionmocks.NewMockPort(t)
+			client := newMockSessionClient(t)
+			i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}}, InteractiveConfig{Client: client})
+			aborted := make(chan struct{})
+			port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
+				close(aborted)
+				return nil
+			}).Once()
+
+			if source == "autocomplete" {
+				i.ed.SetValue("/cle")
+				i.refreshSuggesterLocked(i.ed.Value())
+				handled, done := i.handleSlashSuggestKey(ctx, tui.Key{Kind: tui.KeyEnter})
+				require.True(t, handled)
+				require.False(t, done)
+			} else {
+				i.ed.SetValue("/clear")
+				require.False(t, i.handleSubmit(ctx))
+			}
+			require.Empty(t, i.ed.Value())
+			waitSignal(t, aborted, "Abort")
+			require.Equal(t, cancellingSlashStatus, i.statusOK)
+			// No Clear expectation exists while the session is busy.
+			i.handleSessionEvent(ctx, session.Event{Kind: session.EvInfo, Data: session.InfoEvent{Info: session.Info{ID: "s1", Run: session.RunStateCompacting}}})
+			require.Len(t, i.pendingSlashes, 1)
+
+			if source == "switched" {
+				next := sessionmocks.NewMockPort(t)
+				snap := session.Snapshot{Seq: 2, Info: session.Info{ID: "s2", Run: session.RunStateIdle}}
+				next.EXPECT().Snapshot(mock.Anything).Return(snap, nil).Once()
+				expectPortSubscribe(next, make(chan session.Event), nil)
+				require.NoError(t, i.SwitchSession(ctx, "s2", next))
+				i.handleSessionEvent(ctx, session.Event{Kind: session.EvInfo, Data: session.InfoEvent{Info: snap.Info}})
+				require.Empty(t, i.pendingSlashes)
+				client.AssertNotCalled(t, "Clear", mock.Anything, mock.Anything)
+				return
+			}
+
+			cleared := make(chan struct{})
+			client.EXPECT().Clear(mock.Anything, session.ID("s1")).RunAndReturn(func(context.Context, session.ID) (session.Info, error) {
+				close(cleared)
+				return session.Info{ID: "s2"}, nil
+			}).Once()
+			require.False(t, i.handleSessionEvent(ctx, session.Event{Kind: session.EvInfo, Data: session.InfoEvent{Info: extCatalogInfo()}}))
+			waitSignal(t, cleared, "Clear")
+			require.Empty(t, i.pendingSlashes)
+		})
+	}
 }

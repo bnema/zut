@@ -187,18 +187,88 @@ func longestCommonPrefix(ss []string) string {
 	}
 	return prefix
 }
+
+const cancellingSlashStatus = "cancelling current turn…"
+
+type pendingSlash struct {
+	gen uint64
+	run func() bool
+}
+
+// runSlash is the Run loop's entry point for all slash commands.
 func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
-	parts := strings.Fields(cmd)
-	if len(parts) == 0 {
+	head, args := splitSlash(cmd)
+	if !strings.HasPrefix(head, "/") {
 		return false
 	}
+	if !parsedSlashCancelsTurn(head, args) {
+		return i.executeSlash(ctx, cmd, head, args)
+	}
 
-	if isSkillCommand(cmd) {
+	i.mu.Lock()
+	if !i.busy {
+		i.mu.Unlock()
+		return i.executeSlash(ctx, cmd, head, args)
+	}
+	port, gen, cancelShell := i.port, i.sessionGen, i.cancelTurn
+	i.pendingSlashes = append(i.pendingSlashes, pendingSlash{gen: gen, run: func() bool {
+		return i.executeSlash(ctx, cmd, head, args)
+	}})
+	i.statusOK, i.statusErr = cancellingSlashStatus, ""
+	i.mu.Unlock()
+
+	if cancelShell != nil {
+		cancelShell()
+	}
+	i.confirmDialog.CancelAll("turn cancelled")
+	if port != nil {
+		go func() {
+			callCtx, cancel := context.WithTimeout(ctx, i.sessionCallTimeout())
+			defer cancel()
+			if err := port.Abort(callCtx); err != nil {
+				i.reportSessionError(gen, fmt.Errorf("abort: %w", err))
+			}
+		}()
+	}
+	i.invalidate()
+	return false
+}
+
+// drainPendingSlashes runs only on the Run loop, after idle is applied.
+// Generic pendingIdleWork is not suitable: its callbacks can run off-loop.
+func (i *Interactive) drainPendingSlashes() bool {
+	for {
+		i.mu.Lock()
+		for len(i.pendingSlashes) > 0 && i.pendingSlashes[0].gen != i.sessionGen {
+			i.pendingSlashes[0] = pendingSlash{}
+			i.pendingSlashes = i.pendingSlashes[1:]
+		}
+		if i.busy || len(i.pendingSlashes) == 0 {
+			i.mu.Unlock()
+			return false
+		}
+		next := i.pendingSlashes[0]
+		i.pendingSlashes[0] = pendingSlash{}
+		i.pendingSlashes = i.pendingSlashes[1:]
+		if i.statusOK == cancellingSlashStatus {
+			i.statusOK = ""
+		}
+		i.mu.Unlock()
+		if next.run() {
+			return true
+		}
+		i.invalidate()
+	}
+}
+
+func (i *Interactive) executeSlash(ctx context.Context, cmd, head, args string) (done bool) {
+	if isSkillCommand(head) {
 		i.expandSkillSlash(ctx, cmd)
 		return false
 	}
 
-	switch strings.ToLower(parts[0]) {
+	parts := append([]string{head}, strings.Fields(args)...)
+	switch strings.ToLower(head) {
 	case "/goal":
 		i.portGoalCommand(cmd, parts)
 	case "/exit":
@@ -348,7 +418,7 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 		// been expanded to absolute paths by expandFileChips above).
 		// Dispatched through the normal queue-or-start path so it
 		// behaves identically to typing the prompt by hand.
-		studyPrompt := buildStudyPrompt(strings.TrimSpace(strings.TrimPrefix(cmd, parts[0])), i.cfg.CWD)
+		studyPrompt := buildStudyPrompt(strings.TrimSpace(args), i.cfg.CWD)
 		i.portSubmitGenerated(ctx, studyPrompt)
 	case "/cd":
 		// Hidden command: switch the running session's cwd. Not in
@@ -361,7 +431,7 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 		// The host's ChangeCWD hook handles validation, session
 		// close + reopen, agent rebuild, sandbox re-rooting, and
 		// re-jail-if-jailed semantics.
-		path := strings.TrimSpace(strings.TrimPrefix(cmd, parts[0]))
+		path := strings.TrimSpace(args)
 		if path == "" {
 			i.mu.Lock()
 			i.statusErr = "/cd: missing path"
@@ -411,10 +481,8 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 	case "/subagents":
 		i.runSubagents(ctx, parts[1:])
 	default:
-		// Built-in cases above always win; anything else is offered to the
-		// session's extensions. Same routing as the editor submit path so
-		// the autocomplete "enter on highlighted suggestion" flow works.
-		i.routeExtensionCommand(parts[0], strings.Join(parts[1:], " "), "unknown command: "+parts[0])
+		// The daemon catalog feeds completion, not dispatch.
+		i.routeExtensionCommand(ctx, head, args)
 	}
 	return false
 }
@@ -782,31 +850,6 @@ func (i *Interactive) submitManualOAuthCode(code string) {
 		i.showLoginResult(false, err.Error())
 		i.invalidate()
 	}()
-}
-func (i *Interactive) cancelAndWaitForIdle() {
-	i.mu.Lock()
-	busy := i.busy
-	cancel := i.cancelTurn
-	i.mu.Unlock()
-	if !busy {
-		return
-	}
-	if cancel != nil {
-		cancel()
-	}
-	// Pending prompts are answered through the session port, not the turn
-	// context, so cancellation must also resolve every open prompt.
-	i.confirmDialog.CancelAll("turn cancelled")
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		i.mu.Lock()
-		done := !i.busy
-		i.mu.Unlock()
-		if done {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }
 func (i *Interactive) openBtwDialog(args []string) {
 	i.openPortBtwDialog(args)

@@ -477,6 +477,7 @@ type Interactive struct {
 	ctrlCExit         bool
 	activity          agentActivity
 	pendingIdleWork   []func()
+	pendingSlashes    []pendingSlash
 	dirty             chan struct{}
 	renderScheduler   atomic.Pointer[latestFrameScheduler]
 	renderRevision    atomic.Uint64
@@ -1312,6 +1313,11 @@ func (i *Interactive) Run(ctx context.Context) error {
 			//
 			i.redrawAnimationTick(requestRedraw)
 		}
+		// Session results and shell completion can make parked commands ready,
+		// in addition to ordinary Info events.
+		if i.drainPendingSlashes() {
+			return nil
+		}
 	}
 }
 
@@ -1396,20 +1402,8 @@ const ctrlCExitWindow = 2 * time.Second
 // chat. Levels: "info" (muted), "warn" (warning), "error" (error),
 // "success" (tool/ok green).
 
-// HostHooks implementation for the extension manager. The manager
-// holds an interface, not a concrete *Interactive, so these methods
-// are the only thing the manager sees.
-
 // SetSubagentSessionScope redraws after a host session transition. Resident
 // children retain their explicit parent session in their durable journal.
-
-// SubmitSlash runs text as a slash command in the TUI as if the user
-// had typed it. text must start with '/' — callers that hand it
-// plain prose silently get a no-op so a misbehaving extension can't
-// run a stray prompt through this path. Read-only commands run in
-// place; commands that would mutate the transcript or replace the
-// agent cancel the active turn first via the same path the editor
-// uses for typed slash commands.
 
 // SubmitOrQueue runs a text-and-image prompt immediately if the agent is idle,
 // or appends it to the pending queue if a turn is already in flight. Used by

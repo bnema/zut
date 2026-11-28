@@ -802,6 +802,13 @@ func (i *Interactive) handleSessionEvent(ctx context.Context, ev session.Event) 
 		i.mu.Unlock()
 		return true
 	}
+	// A submitting extension frame is input, not a presentation edit.
+	// Dispatch outside the view lock and leave the current draft untouched.
+	if d, ok := ev.Data.(session.ExtInsertEvent); ok && d.Submit {
+		done := i.runSlash(ctx, d.Text)
+		i.invalidate()
+		return done
+	}
 	i.mu.Lock()
 	i.applySessionViewEventLocked(ev)
 	i.mu.Unlock()
@@ -811,7 +818,7 @@ func (i *Interactive) handleSessionEvent(ctx context.Context, ev session.Event) 
 		i.restoreConfirmFocus()
 	}
 	i.invalidate()
-	return false
+	return i.drainPendingSlashes()
 }
 
 func (i *Interactive) applySessionViewEventLocked(ev session.Event) {
@@ -873,9 +880,8 @@ func (i *Interactive) applySessionViewEventLocked(ev session.Event) {
 			i.extNotes = append(i.extNotes, prefix+i.cfg.Theme.FGColor(i.cfg.Theme.Muted, line))
 		}
 	case session.ExtInsertEvent:
-		// Submit=true slash execution is routed by L16 (input owner);
-		// presentation inserts the text either way.
-		if i.ed != nil {
+		// Submitting frames are dispatched by handleSessionEvent.
+		if !d.Submit && i.ed != nil {
 			i.ed.Insert(d.Text)
 		}
 	case session.PlanEvent:

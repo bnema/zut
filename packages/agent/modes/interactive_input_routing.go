@@ -951,11 +951,11 @@ func (i *Interactive) handleSubmit(ctx context.Context) (done bool) {
 	// SubmitValue() expands any [pasted text #N +L lines]
 	// placeholders back into their bodies; the raw Value()
 	// is only what the user sees on screen.
-	text := strings.TrimRight(i.ed.SubmitValue(), "\n")
+	text := i.ed.SubmitValue()
 	// Expand [file:name] and [dir:name/] chips to full paths.
 	text = expandFileChips(text, i.cfg.CWD)
 	text, images := preparePromptWithClipboardImages(text, i.clipboardImages)
-	if text == "" && len(images) == 0 {
+	if strings.TrimRight(text, "\n") == "" && len(images) == 0 {
 		return false
 	}
 	clearSubmittedInput := func() {
@@ -980,32 +980,11 @@ func (i *Interactive) handleSubmit(ctx context.Context) (done bool) {
 
 	if len(images) == 0 && looksLikeSlashCommand(text) {
 		clearSubmittedInput()
-		head := text
-		rest := ""
-		if idx := strings.IndexAny(text, " \t"); idx >= 0 {
-			head = text[:idx]
-			rest = strings.TrimSpace(text[idx:])
-		}
-		if !isKnownSlashCommand(text) {
-			i.routeExtensionCommand(head, rest, "unknown command "+head+" — type /help to see the list")
-			return false
-		}
-		// Slash commands run regardless of busy state. Commands that
-		// would mutate the transcript or replace the agent (/clear,
-		// /compact, /logout, /login, /model, /fork, /session fork)
-		// cancel the active turn
-		// first and wait for the goroutine to wind down so they don't
-		// race with a streaming response. Safe commands (/help,
-		// /jump, /find, /jail, /unjail, /exit) run immediately
-		// without disturbing the active turn.
-		if slashCommandCancelsTurn(text) {
-			i.cancelAndWaitForIdle()
-		}
 		return i.runSlash(ctx, text)
 	}
 
 	clearSubmittedInput()
-	i.portSubmit(ctx, text, images)
+	i.portSubmit(ctx, strings.TrimRight(text, "\n"), images)
 	return false
 }
 

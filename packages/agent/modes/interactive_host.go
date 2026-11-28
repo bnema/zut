@@ -17,33 +17,40 @@ import (
 // to 30s for the extension, plus a margin for the round trip.
 const extensionCommandTimeout = 35 * time.Second
 
-// routeExtensionCommand handles a slash command that is not built in. The
-// session decides: the Info catalog only feeds completion, since it can lag
-// an extension that registers after the last Info. A session refusal for an
-// unknown name becomes the caller's unknown status line.
-func (i *Interactive) routeExtensionCommand(head, args, unknown string) {
+// routeExtensionCommand dispatches against the session that received the
+// slash, even if the user switches sessions before the worker starts.
+func (i *Interactive) routeExtensionCommand(parent context.Context, head, args string) {
 	name := strings.TrimPrefix(head, "/")
-	parent := i.runCtx
-	if parent == nil {
-		parent = context.Background()
+	i.mu.Lock()
+	port, gen := i.port, i.sessionGen
+	i.mu.Unlock()
+	if port == nil {
+		i.ReportError(fmt.Errorf("extension /%s: no session attached", name))
+		return
 	}
 	go func() {
-		port := i.SessionPort()
-		if port == nil {
-			i.ReportError(fmt.Errorf("extension /%s: no session attached", name))
-			return
-		}
 		ctx, cancel := context.WithTimeout(parent, extensionCommandTimeout)
 		defer cancel()
 		err := port.InvokeExtensionCommand(ctx, name, args)
 		switch {
 		case err == nil:
 		case unknownExtensionCommandErr(err):
-			i.ReportError(errors.New(unknown))
+			i.reportSessionError(gen, fmt.Errorf("unknown command %s — type /help to see the list", head))
 		default:
-			i.ReportError(fmt.Errorf("extension /%s: %w", name, err))
+			i.reportSessionError(gen, fmt.Errorf("extension /%s: %w", name, err))
 		}
 	}()
+}
+
+func (i *Interactive) reportSessionError(gen uint64, err error) {
+	i.mu.Lock()
+	if i.sessionGen != gen {
+		i.mu.Unlock()
+		return
+	}
+	i.statusOK, i.statusErr = "", err.Error()
+	i.mu.Unlock()
+	i.invalidate()
 }
 
 // unknownExtensionCommandErr reports the session's refusals for a name no
@@ -135,21 +142,6 @@ func (i *Interactive) appendExtensionNote(extName, msg, level string) {
 	i.confirmDialog.Blur()
 }
 func (i *Interactive) SetSubagentSessionScope(_ string) {
-	i.invalidate()
-}
-func (i *Interactive) SubmitSlash(text string) {
-	i.mu.Lock()
-	i.doubleEscape.Reset()
-	i.mu.Unlock()
-	text = strings.TrimSpace(text)
-	if !strings.HasPrefix(text, "/") {
-		return
-	}
-	i.requestNextPromptDismissal()
-	if slashCommandCancelsTurn(text) {
-		i.cancelAndWaitForIdle()
-	}
-	i.runSlash(i.runCtx, text)
 	i.invalidate()
 }
 func (i *Interactive) SubmitOrQueue(text string, images []provider.ImageBlock) {

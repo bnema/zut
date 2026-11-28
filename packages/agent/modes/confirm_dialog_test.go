@@ -327,17 +327,21 @@ func TestConfirmDialogExtensionPanelTakesAndReturnsFocus(t *testing.T) {
 	}
 }
 
-func TestCancelAndWaitDrainsPendingConfirmation(t *testing.T) {
+func TestCancellingSlashDrainsPendingConfirmation(t *testing.T) {
 	i := newConfirmationInputInteractive(t)
 	resp := enqueueConfirmation(i)
 	i.busy = true
-	i.cancelTurn = func() {
-		i.mu.Lock()
-		i.busy = false
-		i.mu.Unlock()
-	}
+	cancelled := make(chan struct{})
+	i.cancelTurn = func() { close(cancelled) }
+	aborted := make(chan struct{})
+	i.port.(*sessionmocks.MockPort).EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
+		close(aborted)
+		return nil
+	}).Once()
 
-	i.cancelAndWaitForIdle()
+	i.runSlash(context.Background(), "/clear")
+	waitSignal(t, cancelled, "local shell cancellation")
+	waitSignal(t, aborted, "Abort")
 
 	if i.confirmDialog.Active() {
 		t.Fatal("confirmation remained active after turn cancellation")
