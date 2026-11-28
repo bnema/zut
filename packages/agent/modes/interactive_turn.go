@@ -24,7 +24,10 @@ func ShellEscapeCommand(text string) (string, bool) {
 	return cmd, true
 }
 
-type shellEscapeRun struct{ gen uint64 }
+type shellEscapeRun struct {
+	gen               uint64
+	replied, hydrated bool
+}
 
 func (i *Interactive) startShellEscape(parent context.Context, cmd string) {
 	i.mu.Lock()
@@ -88,7 +91,8 @@ func (i *Interactive) applyShellResult(run *shellEscapeRun, res session.ShellRes
 	// A successful RPC says nothing about how far the subscription has
 	// caught up. The context message, not the reply, replaces the overlay.
 	i.cancelTurn = nil
-	if err != nil {
+	run.replied = err == nil
+	if i.shellRunning && (err != nil || run.hydrated) {
 		i.finishShellOverlayLocked()
 	}
 	i.statusOK, i.statusErr = "", ""

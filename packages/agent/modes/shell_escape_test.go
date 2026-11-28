@@ -3,6 +3,7 @@ package modes
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
@@ -153,4 +154,48 @@ func TestShellEscapeEscCancelsRunShell(t *testing.T) {
 	require.False(t, i.shellRunning)
 	i.mu.Unlock()
 	port.AssertNotCalled(t, "SlideBackQueued", mock.Anything)
+}
+
+func TestShellEscapeFinishesAfterResnapshot(t *testing.T) {
+	for _, order := range []string{"reply first", "snapshot first"} {
+		t.Run(order, func(t *testing.T) {
+			i, port := newPortShellInteractive(t)
+			release := make(chan struct{})
+			port.EXPECT().RunShell(mock.Anything, "echo hi").RunAndReturn(func(ctx context.Context, _ string) (session.ShellResult, error) {
+				select {
+				case <-release:
+					return session.ShellResult{}, nil
+				case <-ctx.Done():
+					return session.ShellResult{}, ctx.Err()
+				}
+			}).Once()
+			snap := session.Snapshot{Seq: 3, Info: session.Info{ID: "shell", Run: session.RunStateIdle}, Messages: []provider.Message{{Role: provider.RoleUser, Meta: map[string]string{session.ShellEscapeMetaKey: "true"}}}}
+			port.EXPECT().Snapshot(mock.Anything).Return(snap, nil).Once()
+			i.startShellEscape(t.Context(), "echo hi")
+			reply := func() { close(release); runLoopCall(t, i) }
+			hydrate := func() {
+				i.handleSessionEvent(t.Context(), session.Event{Seq: 2, Kind: session.EvMessagesReplaced})
+				select {
+				case res := <-i.sessionResults:
+					require.False(t, i.applySessionResult(t.Context(), res))
+				case <-time.After(5 * time.Second):
+					t.Fatal("missing resnapshot")
+				}
+			}
+			if order == "reply first" {
+				reply()
+			} else {
+				hydrate()
+			}
+			require.True(t, i.shellRunning)
+			require.True(t, i.busy)
+			if order == "reply first" {
+				hydrate()
+			} else {
+				reply()
+			}
+			require.False(t, i.shellRunning)
+			require.False(t, i.busy)
+		})
+	}
 }
