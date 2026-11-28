@@ -736,7 +736,7 @@ func (c *codexClient) runStream(ctx context.Context, resp *http.Response, req Re
 
 	raw := make(chan sseEvent, 16)
 	go readSSE(resp.Body, raw)
-	c.runResponseEvents(ctx, req, out, raw, nil)
+	c.runResponseEventsWithFirst(ctx, req, out, raw, nil, c.headerLimits(resp.Header), nil)
 }
 
 // runResponseEvents translates the Responses streaming event protocol into
@@ -748,10 +748,14 @@ func (c *codexClient) runResponseEvents(ctx context.Context, req Request, out ch
 	if completed != nil {
 		observe = func(responseID string, _ Message) { completed(responseID) }
 	}
-	c.runResponseEventsWithFirst(ctx, req, out, raw, nil, observe)
+	c.runResponseEventsWithFirst(ctx, req, out, raw, nil, nil, observe)
 }
 
-func (c *codexClient) runResponseEventsWithFirst(ctx context.Context, req Request, out chan<- Event, raw <-chan sseEvent, first *sseEvent, completed func(string, Message)) {
+// runResponseEventsWithFirst is runResponseEvents with an optional first
+// event already read by the transport and the subscription allowance the
+// transport saw before it (response headers or early WebSocket frames). A
+// codex.rate_limits frame in the stream replaces that allowance.
+func (c *codexClient) runResponseEventsWithFirst(ctx context.Context, req Request, out chan<- Event, raw <-chan sseEvent, first *sseEvent, limits *SubscriptionLimits, completed func(string, Message)) {
 	model, _ := c.findModel(req.Model)
 	providerName := c.providerName
 	if providerName == "" {
@@ -815,7 +819,7 @@ func (c *codexClient) runResponseEventsWithFirst(ctx context.Context, req Reques
 
 	sendDone := func() {
 		usage.CostUSD = ComputeCost(model, usage)
-		out <- EventUsage{Usage: usage}
+		out <- EventUsage{Usage: usage, Limits: limits}
 		out <- EventDone{Stop: stop, Err: finalErr, Message: assemble()}
 	}
 
@@ -853,6 +857,10 @@ func (c *codexClient) runResponseEventsWithFirst(ctx context.Context, req Reques
 		}
 
 		switch head.Type {
+		case codexRateLimitsEvent:
+			if l := c.eventLimits(ev.Data); l != nil {
+				limits = l
+			}
 		case "response.output_item.added":
 			var p struct {
 				OutputIndex int `json:"output_index"`

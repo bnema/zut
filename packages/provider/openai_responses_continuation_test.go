@@ -18,7 +18,7 @@ func runResponsesCompletionFixture(t *testing.T, payloads ...string) (EventDone,
 	}
 	close(raw)
 	out := make(chan Event, 32)
-	go c.runResponseEventsWithFirst(context.Background(), Request{Model: "gpt-5.2"}, out, raw, nil, nil)
+	go c.runResponseEventsWithFirst(context.Background(), Request{Model: "gpt-5.2"}, out, raw, nil, nil, nil)
 	var usage Usage
 	for ev := range out {
 		switch e := ev.(type) {

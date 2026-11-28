@@ -25,7 +25,7 @@ func TestExternalUsageKeepsContextUsed(t *testing.T) {
 
 func TestUsageLimitsFollowTheLiveAgent(t *testing.T) {
 	c, ctx := newTestController(t)
-	limits := provider.SubscriptionLimits{Provider: "anthropic", SevenDay: provider.LimitWindow{Known: true, Utilization: 0.4}}
+	limits := provider.SubscriptionLimits{Provider: "anthropic", Secondary: provider.LimitWindow{Known: true, UsedPercent: 40, WindowMinutes: provider.WeekWindowMinutes}}
 	var first, kept, replaced *provider.SubscriptionLimits
 	var published bool
 	require.NoError(t, c.call(ctx, func() {

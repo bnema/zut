@@ -208,7 +208,7 @@ func TestResponsesPhaseWebSocketSharedStateMachine(t *testing.T) {
 	raw <- sseEvent{Data: completedPayload("response.completed", `"id":"resp-1","usage":{"input_tokens":1,"output_tokens":1}`)}
 	close(raw)
 	out := make(chan Event, 32)
-	go c.runResponseEventsWithFirst(context.Background(), Request{Model: "gpt-5.2"}, out, raw, &first, nil)
+	go c.runResponseEventsWithFirst(context.Background(), Request{Model: "gpt-5.2"}, out, raw, &first, nil, nil)
 	for ev := range out {
 		if done, ok := ev.(EventDone); ok {
 			got := phaseTexts(t, done)

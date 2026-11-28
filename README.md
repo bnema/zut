@@ -135,7 +135,7 @@ gpt-6-astra:medium  ↑261k ↓34k R12M C98% $8.52 plan:2/3 ctx31%/500k
 
 - `↑` / `↓`: session input/output tokens; `R`: cache-read tokens; `C`: measured cache-hit rate.
 - `plan`: current/total steps, only with an active plan. `ctx`: context used/model capacity.
-- `weekly`: remaining seven-day Claude subscription allowance, read from Anthropic's rate-limit headers on each successful turn response (Claude OAuth only; compaction and rejected requests do not update it). `weekly:?` means the reported window has reset.
+- `weekly`: remaining seven-day subscription allowance, read from the rate-limit data that Anthropic (Claude OAuth) and ChatGPT Codex send with each successful turn response. Compaction and rejected requests do not update it. `weekly:?` means the reported window has reset.
 - Values have stronger contrast than labels in dark/light terminals. Provider prefix and `(sub)` are omitted; `/session info` shows the provider.
 - Subscription dollars estimate API-equivalent cost, **not an additional charge**. Detailed session/subagent views retain precision and billing labels.
 

@@ -33,20 +33,20 @@ func TestParseAnthropicUnifiedLimits(t *testing.T) {
 				"anthropic-ratelimit-unified-7d-reset", "1700500000",
 			),
 			want: &SubscriptionLimits{
-				Provider: "anthropic",
-				FiveHour: LimitWindow{Known: true, Utilization: 0.12, ResetsAtUnix: 1700000000},
-				SevenDay: LimitWindow{Known: true, Utilization: 0.31, ResetsAtUnix: 1700500000},
+				Provider:  "anthropic",
+				Primary:   LimitWindow{Known: true, UsedPercent: 12, WindowMinutes: 300, ResetsAtUnix: 1700000000},
+				Secondary: LimitWindow{Known: true, UsedPercent: 31, WindowMinutes: 10080, ResetsAtUnix: 1700500000},
 			},
 		},
 		{
-			name: "invalid values are ignored and overuse is clamped",
+			name: "invalid values are ignored and overuse is kept",
 			h: headers(
 				"anthropic-ratelimit-unified-status", "allowed_warning",
 				"anthropic-ratelimit-unified-5h-utilization", "NaN",
 				"anthropic-ratelimit-unified-7d-utilization", "1.4",
 				"anthropic-ratelimit-unified-7d-reset", "soon",
 			),
-			want: &SubscriptionLimits{Provider: "anthropic", SevenDay: LimitWindow{Known: true, Utilization: 1}},
+			want: &SubscriptionLimits{Provider: "anthropic", Secondary: LimitWindow{Known: true, UsedPercent: 140, WindowMinutes: 10080}},
 		},
 	}
 	for _, test := range tests {
@@ -119,7 +119,7 @@ func TestAnthropicStreamReportsSubscriptionLimitsForClaudeSubscriptionOnly(t *te
 				}
 				return
 			}
-			if limits == nil || limits.Provider != "anthropic" || !limits.SevenDay.Known || limits.SevenDay.Utilization != 0.25 || limits.SevenDay.ResetsAtUnix != 1700500000 {
+			if limits == nil || limits.Provider != "anthropic" || limits.Secondary != (LimitWindow{Known: true, UsedPercent: 25, WindowMinutes: WeekWindowMinutes, ResetsAtUnix: 1700500000}) {
 				t.Fatalf("limits = %#v", limits)
 			}
 		})

@@ -185,7 +185,7 @@ func TestResponsesReasoningCompletionCallbackSeesBackfill(t *testing.T) {
 	out := make(chan Event, 16)
 	var callbackMsg Message
 	var callbackID string
-	go c.runResponseEventsWithFirst(context.Background(), Request{Model: "gpt-5.2"}, out, raw, nil, func(id string, msg Message) {
+	go c.runResponseEventsWithFirst(context.Background(), Request{Model: "gpt-5.2"}, out, raw, nil, nil, func(id string, msg Message) {
 		callbackID = id
 		callbackMsg = msg
 	})

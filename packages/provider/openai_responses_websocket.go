@@ -268,7 +268,15 @@ func (c *responsesWebSocketClient) Stream(ctx context.Context, req Request) (<-c
 		defer func() { session.turn <- struct{}{} }()
 		defer close(out)
 
-		first, responseID, ok := awaitResponsesWebSocketResponseStart(ctx, raw)
+		// The backend sends codex.rate_limits before response.created, so
+		// collect the allowance from the frames skipped while waiting.
+		var limits *SubscriptionLimits
+		noteLimits := func(data string) {
+			if l := c.http.eventLimits(data); l != nil {
+				limits = l
+			}
+		}
+		first, responseID, ok := awaitResponsesWebSocketResponseStart(ctx, raw, noteLimits)
 		if !ok && ctx.Err() != nil {
 			session.invalidateConnection(conn)
 			c.http.runResponseEvents(ctx, req, out, make(chan sseEvent), nil)
@@ -280,7 +288,7 @@ func (c *responsesWebSocketClient) Stream(ctx context.Context, req Request) (<-c
 			// HTTP/SSE. That keeps the stable cache key and logical IDs intact
 			// without ever reusing the invalid previous_response_id.
 			session.invalidate()
-			reconnected, reconnectRaw, reconnectFirst, reconnectResponseID, err := c.reconnectFull(ctx, session, req, cacheSessionID)
+			reconnected, reconnectRaw, reconnectFirst, reconnectResponseID, err := c.reconnectFull(ctx, session, req, cacheSessionID, noteLimits)
 			if err != nil {
 				c.forwardResponsesHTTP(ctx, req, out)
 				return
@@ -304,7 +312,7 @@ func (c *responsesWebSocketClient) Stream(ctx context.Context, req Request) (<-c
 
 		completed := false
 		turnRaw := filterResponsesWebSocketEvents(raw, responseID, finished)
-		c.http.runResponseEventsWithFirst(ctx, req, out, turnRaw, &first, func(responseID string, output Message) {
+		c.http.runResponseEventsWithFirst(ctx, req, out, turnRaw, &first, limits, func(responseID string, output Message) {
 			stateMu.Lock()
 			terminal = true
 			stateMu.Unlock()
@@ -353,7 +361,7 @@ func (c *responsesWebSocketClient) websocketPayload(req Request, cacheSessionID,
 // reconnectFull establishes one replacement WebSocket turn after a cached
 // continuation failed. A fresh connection cannot rely on the previous server
 // response, so it always sends the complete local transcript.
-func (c *responsesWebSocketClient) reconnectFull(ctx context.Context, session *responsesWebSocketSession, req Request, cacheSessionID string) (*websocket.Conn, <-chan sseEvent, sseEvent, string, error) {
+func (c *responsesWebSocketClient) reconnectFull(ctx context.Context, session *responsesWebSocketSession, req Request, cacheSessionID string, skipped func(string)) (*websocket.Conn, <-chan sseEvent, sseEvent, string, error) {
 	payload, err := c.websocketPayload(req, cacheSessionID, "")
 	if err != nil {
 		return nil, nil, sseEvent{}, "", err
@@ -370,7 +378,7 @@ func (c *responsesWebSocketClient) reconnectFull(ctx context.Context, session *r
 		session.invalidateConnection(conn)
 		return nil, nil, sseEvent{}, "", err
 	}
-	first, responseID, ok := awaitResponsesWebSocketResponseStart(ctx, raw)
+	first, responseID, ok := awaitResponsesWebSocketResponseStart(ctx, raw, skipped)
 	if !ok || responseWebSocketRecoveryEvent(first) {
 		session.invalidateConnection(conn)
 		if first.Err != nil {
@@ -394,7 +402,9 @@ func awaitResponsesWebSocketEvent(ctx context.Context, raw <-chan sseEvent) (sse
 // earlier response until the Responses protocol announces the response this
 // request created. The API runs responses sequentially on a socket, but this
 // guard keeps a late terminal frame from completing the next local turn.
-func awaitResponsesWebSocketResponseStart(ctx context.Context, raw <-chan sseEvent) (sseEvent, string, bool) {
+// skipped, when non-nil, receives the data of each frame discarded before
+// response.created.
+func awaitResponsesWebSocketResponseStart(ctx context.Context, raw <-chan sseEvent, skipped func(string)) (sseEvent, string, bool) {
 	for {
 		event, ok := awaitResponsesWebSocketEvent(ctx, raw)
 		if !ok || responseWebSocketRecoveryEvent(event) {
@@ -410,6 +420,9 @@ func awaitResponsesWebSocketResponseStart(ctx context.Context, raw <-chan sseEve
 			continue
 		}
 		if payload.Type != "response.created" {
+			if skipped != nil {
+				skipped(event.Data)
+			}
 			continue
 		}
 		if strings.TrimSpace(payload.Response.ID) == "" {

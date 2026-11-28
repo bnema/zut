@@ -627,7 +627,7 @@ func TestResponsesWebSocketBackpressureEOFIsError(t *testing.T) {
 	out := make(chan Event, 64)
 	client := &codexClient{}
 	first := sseEvent{Data: `{"type":"response.created","response":{"id":"response-1"}}`}
-	client.runResponseEventsWithFirst(context.Background(), Request{Model: "test"}, out, events, &first, nil)
+	client.runResponseEventsWithFirst(context.Background(), Request{Model: "test"}, out, events, &first, nil, nil)
 	close(out)
 	var done EventDone
 	for event := range out {
@@ -675,7 +675,7 @@ func TestResponsesWebSocketCompletionAfterInvalidation(t *testing.T) {
 	}
 	out := make(chan Event, 64)
 	client := &codexClient{}
-	client.runResponseEventsWithFirst(ctx, Request{Model: "test"}, out, raw, nil, func(id string, output Message) {
+	client.runResponseEventsWithFirst(ctx, Request{Model: "test"}, out, raw, nil, nil, func(id string, output Message) {
 		session.recordCompleted(conn, Request{}, "baseline", output, id)
 	})
 	close(out)
