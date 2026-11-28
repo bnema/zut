@@ -142,7 +142,9 @@ metadata, and added models show no pricing. A saved Copilot model that is not
 in the static catalog triggers one discovery at startup, with the resolved
 credential, before zut falls back to the default. An explicit `--model` does
 not trigger it. If that discovery fails, the fallback applies to the session
-only and the saved model is kept.
+only and the saved model is kept, so the fallback warning repeats until a
+discovery succeeds or you pick another model. Once that snapshot loads, the
+background refresh does not replace it for the rest of the process.
 
 The default Copilot model is `claude-sonnet-5`. User model overrides retain
 Copilot protocol defaults unless an explicit API or `reasoningLevelMap` overrides

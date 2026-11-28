@@ -27,10 +27,13 @@ var (
 	// copilotDiscovered reports that a Copilot discovery succeeded in this
 	// process, so a still-missing saved model is genuinely unavailable.
 	copilotDiscovered atomic.Bool
-	// copilotForegroundSnapshot marks a snapshot loaded with the credential
-	// resolution found (commands executed, client env). The background refresh
-	// cannot see such credentials and must not clear it.
-	copilotForegroundSnapshot atomic.Bool
+	// copilotAccountMu orders snapshot writes between the startup restore and
+	// the background refresh. copilotForegroundSnapshot, guarded by it, marks a
+	// snapshot loaded with the credential resolution found (commands executed,
+	// client env); the background refresh may see another or no credential and
+	// must neither clear nor replace it.
+	copilotAccountMu          sync.Mutex
+	copilotForegroundSnapshot bool
 )
 
 // ModelCachePath returns the on-disk location of the merged model cache.
@@ -388,18 +391,21 @@ func refreshCopilotModelAvailability() {
 	defer cancel()
 	cred, _, err := resolveCredentialForBackground(ctx, provider.ProviderGitHubCopilot)
 	if err != nil || cred == "" {
-		if !copilotForegroundSnapshot.Load() {
-			provider.SetAccountModels(provider.ProviderGitHubCopilot, nil, nil)
-		}
+		applyCopilotSnapshot(false, nil, nil)
 		return
 	}
-	refreshCopilotModels(ctx, cred)
+	found, err := discoverCopilotFn(ctx, cred)
+	if err != nil {
+		return
+	}
+	applyCopilotSnapshot(false, found.Available, found.Models)
 }
 
 // restoreCopilotSavedModel makes a saved, account-discovered Copilot model
 // resolvable before the background refresh finishes. It uses the credential
 // that resolution already found, runs only for the persisted selection (not an
-// explicit --model), and at most once per process.
+// explicit --model), and at most once per process. A failed discovery keeps
+// the previous snapshot.
 func restoreCopilotSavedModel(args Args, model, cred string) {
 	if strings.TrimSpace(args.Model) != "" || strings.TrimSpace(model) == "" || cred == "" {
 		return
@@ -412,8 +418,27 @@ func restoreCopilotSavedModel(args Args, model, cred string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if refreshCopilotModels(ctx, cred) {
-		copilotForegroundSnapshot.Store(true)
+	found, err := discoverCopilotFn(ctx, cred)
+	if err != nil {
+		return
+	}
+	applyCopilotSnapshot(true, found.Available, found.Models)
+}
+
+// applyCopilotSnapshot publishes a Copilot account snapshot. A nil ids slice
+// clears it. Background writes are dropped once a foreground snapshot exists.
+func applyCopilotSnapshot(foreground bool, ids []string, models []provider.Model) {
+	copilotAccountMu.Lock()
+	defer copilotAccountMu.Unlock()
+	if !foreground && copilotForegroundSnapshot {
+		return
+	}
+	provider.SetAccountModels(provider.ProviderGitHubCopilot, ids, models)
+	if ids != nil {
+		copilotDiscovered.Store(true)
+	}
+	if foreground {
+		copilotForegroundSnapshot = true
 	}
 }
 
@@ -421,18 +446,6 @@ func restoreCopilotSavedModel(args Args, model, cred string) {
 // could still be account-discovered, so startup must not rewrite config.json.
 func copilotSavedModelMayReturn(providerName string) bool {
 	return providerName == provider.ProviderGitHubCopilot && !copilotDiscovered.Load()
-}
-
-// refreshCopilotModels replaces the Copilot account snapshot. A failed
-// discovery keeps the previous snapshot.
-func refreshCopilotModels(ctx context.Context, cred string) bool {
-	found, err := discoverCopilotFn(ctx, cred)
-	if err != nil {
-		return false
-	}
-	provider.SetAccountModels(provider.ProviderGitHubCopilot, found.Available, found.Models)
-	copilotDiscovered.Store(true)
-	return true
 }
 
 func refreshModelsAsyncForProvider(ctx context.Context, explicitProvider, explicitAPIKey, explicitBaseURL, onlyProvider string) {

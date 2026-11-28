@@ -64,7 +64,9 @@ func stubCopilotDiscovery(t *testing.T, fail bool) *int {
 func resetCopilotFlags() {
 	copilotRestoreAttempted.Store(false)
 	copilotDiscovered.Store(false)
-	copilotForegroundSnapshot.Store(false)
+	copilotAccountMu.Lock()
+	copilotForegroundSnapshot = false
+	copilotAccountMu.Unlock()
 }
 
 func setupCopilotHome(t *testing.T) {
@@ -135,7 +137,14 @@ func TestBackgroundRefreshKeepsForegroundCopilotSnapshot(t *testing.T) {
 	if _, err := Resolve(Args{}, false); err != nil {
 		t.Fatal(err)
 	}
-	// The background refresh cannot see command-backed or client-env tokens.
+	// The background refresh may see another account's token or none.
+	discoverCopilotFn = func(context.Context, string) (provider.CopilotDiscovery, error) {
+		return provider.CopilotDiscovery{Available: []string{"claude-sonnet-5"}}, nil
+	}
+	refreshCopilotModelAvailability()
+	if _, err := provider.FindModel(provider.ProviderGitHubCopilot, copilotNewModelID); err != nil {
+		t.Fatal("background refresh replaced the foreground snapshot")
+	}
 	t.Setenv("COPILOT_GITHUB_TOKEN", "")
 	refreshCopilotModelAvailability()
 	if _, err := provider.FindModel(provider.ProviderGitHubCopilot, copilotNewModelID); err != nil {
