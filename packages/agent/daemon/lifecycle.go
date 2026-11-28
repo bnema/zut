@@ -568,7 +568,10 @@ func (d *Daemon) changeCWD(ctx context.Context, c *client, id session.ID, path s
 	}
 	if lockErr != nil {
 		d.log.Warn("lock session file after changing directory", "session", id, "err", lockErr)
-		return errors.Join(err, fmt.Errorf("directory changed, but lock session file: %w", lockErr))
+		if err != nil {
+			return fmt.Errorf("%w; directory changed, but lock session file: %w", err, lockErr)
+		}
+		return fmt.Errorf("directory changed, but lock session file: %w", lockErr)
 	}
 	return err
 }

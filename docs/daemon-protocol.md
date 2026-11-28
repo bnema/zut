@@ -213,7 +213,7 @@ Clients should tolerate activity kinds they do not recognize.
 | resident_history | `{"child_id":"child","older_cursor":"","limit":200}` | `{"items":[ResidentHistoryItem],"older_cursor":"next"}` |
 | resident_action | `{"command":{"op":"stop","child_id":"child","prompt":""}}` | omitted |
 | sessions_query | `{}` | Tree |
-| skill_list | `{}` | `{"cwd":"/workspace","skills":[SkillEntry],"pins":{}}` (SkillEntry: `name`, optional `aliases`, `description`, `body`, `path`, `source`, `disable_model_invocation`); the user-visible skills (built-ins excluded) and the session cwd's pin preferences, read-only and allowed during a turn and for non-controlling clients. `body` is the skill's markdown, used to view a skill and expand `/skill:<name>`. `cwd` identifies the workspace used for both skills and pins; clients discard a reply whose `cwd` is not the session's current one. Empty `global`, `project`, and `warnings` fields are omitted. A pin load failure leaves `pins` empty and adds a warning |
+| skill_list | `{}` | `{"cwd":"/workspace","skills":[SkillEntry],"pins":{}}` (SkillEntry: `name`, optional `aliases`, `description`, `body`, `path`, `source`, `disable_model_invocation`); the user-visible skills (built-ins excluded) and the session cwd's pin preferences, read-only and allowed during a turn and for non-controlling clients. `body` is the skill's markdown, used to view a skill and expand `/skill:<name>`. `cwd` identifies the workspace used for both skills and pins; clients discard a reply whose `cwd` is not the session's current one. Empty `global`, `project`, and `warnings` fields are omitted. A pin load failure leaves `pins` empty and adds a warning (older daemons reply `unsupported port method`) |
 
 A reply that exceeds the frame size limit returns `result too large` without
 closing the connection. This can happen when `skill_list` contains many full
@@ -223,7 +223,9 @@ When `change_cwd` opens a new transcript, the daemon moves its file lock and
 live fork-parent lookup to the new `Info.SessionPath`. The previous transcript
 is no longer registered as a live fork parent. If the new lock cannot be
 taken, the directory change still applies and the reply is an error containing
-`directory changed, but lock session file`.
+`directory changed, but lock session file`. The new transcript starts
+untitled and without a checklist: the session publishes an empty `title` and
+`plan` before `messages_replaced`.
 
 Busy `submit` calls with `mode: "auto"` steer human (`user` or `telegram`)
 input into the active turn at the next safe model/tool boundary. Hidden context,
@@ -361,7 +363,7 @@ collisions. `Event.Data` carries the following concrete payloads:
 | ext_insert / EvExtInsert | ExtInsertEvent | text, optional submit |
 | plan / EvPlan | PlanEvent | plan (map of core.PlanUpdate) |
 | goal / EvGoal | GoalEvent | goal, status, optional history (prior goals, oldest first, as `Snapshot.goal_history`; older daemons omit it, so keep the snapshot copy) |
-| title / EvTitle | TitleEvent | title |
+| title / EvTitle | TitleEvent | title; empty clears the title |
 | compaction / EvCompaction | CompactionEvent | phase (`start|done|failed`), summary |
 | messages_replaced / EvMessagesReplaced | MessagesReplacedEvent | none; refetch Snapshot |
 | inter_session / EvInterSession | InterSessionEvent | from, text |
