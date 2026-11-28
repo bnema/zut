@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -192,6 +193,7 @@ const cancellingSlashStatus = "cancelling current turn…"
 
 type pendingSlash struct {
 	gen uint64
+	cmd string
 	run func() bool
 }
 
@@ -211,9 +213,13 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 		return i.executeSlash(ctx, cmd, head, args)
 	}
 	port, gen, cancelShell := i.port, i.sessionGen, i.cancelTurn
-	i.pendingSlashes = append(i.pendingSlashes, pendingSlash{gen: gen, run: func() bool {
-		return i.executeSlash(ctx, cmd, head, args)
-	}})
+	// The same command typed again while parked would run twice on idle
+	// (two /clear calls for one session); keep the first.
+	if !slices.ContainsFunc(i.pendingSlashes, func(p pendingSlash) bool { return p.gen == gen && p.cmd == cmd }) {
+		i.pendingSlashes = append(i.pendingSlashes, pendingSlash{gen: gen, cmd: cmd, run: func() bool {
+			return i.executeSlash(ctx, cmd, head, args)
+		}})
+	}
 	i.statusOK, i.statusErr = cancellingSlashStatus, ""
 	i.mu.Unlock()
 

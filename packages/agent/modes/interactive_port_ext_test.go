@@ -303,6 +303,24 @@ func TestCancellingSlashDroppedWhenAbortFails(t *testing.T) {
 	require.Equal(t, "abort: boom; command dropped", statusErrOf(i))
 }
 
+// Typing the same command twice while it is parked runs it once on idle.
+func TestCancellingSlashParkedOnce(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}}, InteractiveConfig{Client: newMockSessionClient(t)})
+	aborted := make(chan struct{}, 2)
+	port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { aborted <- struct{}{}; return nil }).Twice()
+	i.runSlash(context.Background(), "/clear")
+	i.runSlash(context.Background(), "/clear")
+	require.Len(t, i.pendingSlashes, 1)
+	for range 2 {
+		select {
+		case <-aborted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Abort was not called")
+		}
+	}
+}
+
 // Esc discards a parked command without touching the running turn.
 func TestEscDiscardsParkedSlash(t *testing.T) {
 	port := sessionmocks.NewMockPort(t)
