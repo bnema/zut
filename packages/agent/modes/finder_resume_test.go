@@ -125,6 +125,6 @@ func TestFinderResumeWiring(t *testing.T) {
 	i.openFinderResume(resumePlan{TargetCWD: "/a/g", CurrentCWD: "/a/z", Live: true, LiveID: "live-1"})
 	i.handleKey(t.Context(), tui.Key{Kind: tui.KeyRune, Rune: 'y'})
 	require.False(t, i.finderResume.Active())
-	require.Equal(t, session.ID("live-1"), <-attached)
 	awaitResumeResult(t, i)
+	require.Equal(t, session.ID("live-1"), <-attached)
 }

@@ -14,17 +14,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// awaitResumeResult stands in for the Run loop while a session switch runs:
+// it applies loop calls the switch posts (such as the pre-attach suggestion
+// dismissal) and returns the switch result.
 func awaitResumeResult(t *testing.T, i *Interactive) sessionResult {
 	t.Helper()
-	select {
-	case res := <-i.sessionResults:
-		if res.cancel != nil {
-			t.Cleanup(res.cancel)
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case res := <-i.sessionResults:
+			if res.cancel != nil {
+				t.Cleanup(res.cancel)
+			}
+			return res
+		case fn := <-i.loopCalls:
+			fn()
+		case <-timeout:
+			t.Fatal("resume did not complete")
+			return sessionResult{}
 		}
-		return res
-	case <-time.After(5 * time.Second):
-		t.Fatal("resume did not complete")
-		return sessionResult{}
 	}
 }
 
