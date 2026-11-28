@@ -244,23 +244,29 @@ type anthRequest struct {
 // Claude Code CLI sends whenever it requests one.
 const anthropicExtendedCacheTTLBeta = "extended-cache-ttl-2025-04-11"
 
+// claudeSubscription reports whether requests go to Anthropic's own API with
+// a Claude subscription (OAuth) token. Subscription-only features, the 1h
+// cache TTL and the allowance headers, are limited to it: a custom gateway
+// using the anthropic provider id may neither support nor report them.
+func (c *anthropicClient) claudeSubscription() bool {
+	return c.oauthTok != "" && c.firstPartyAnthropic() && strings.TrimRight(c.baseURL, "/") == anthropicDefaultBaseURL
+}
+
 // anthCacheCreation splits cache writes by TTL.
 type anthCacheCreation struct {
 	Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`
 }
 
-// anthCacheWrite1hSurcharge prices the extra cost of 1h cache writes over
-// the catalog cache-write price, which is the 5m rate. Anthropic bills 1h
-// writes at twice the base input price.
-func anthCacheWrite1hSurcharge(m Model, tokens int) float64 {
-	if tokens <= 0 || m.PriceInput <= 0 {
+// anthCacheWrite1hAdjustment returns the cost difference between 1h and 5m
+// cache writes for tokens written with the 1h TTL. ComputeCost prices every
+// cache write at the catalog write price, which is the 5m rate; Anthropic
+// bills 1h writes at twice the input price of the same pricing tier.
+func anthCacheWrite1hAdjustment(m Model, u Usage, tokens int) float64 {
+	if tokens <= 0 {
 		return 0
 	}
-	extra := 2*m.PriceInput - m.PriceCacheWrite
-	if extra <= 0 {
-		return 0
-	}
-	return float64(tokens) * extra / 1_000_000
+	inputPrice, _, _, cacheWritePrice := effectivePrices(m, u.PromptTokens())
+	return float64(tokens) * (2*inputPrice - cacheWritePrice) / 1_000_000
 }
 
 // cacheControl returns the breakpoint marker for this request. All four
@@ -345,7 +351,7 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 	// The 1h TTL is only used for first-party subscription (OAuth) requests
 	// that opt in, mirroring the Claude Code CLI: 1h writes cost more than
 	// 5m writes, which pays off only for long-lived interactive sessions.
-	out.cacheTTLBeta = req.CacheTTL == PromptCacheTTL1h && c.oauthTok != "" && c.firstPartyAnthropic()
+	out.cacheTTLBeta = req.CacheTTL == PromptCacheTTL1h && c.claudeSubscription()
 	if c.oauthTok != "" {
 		out.System = []anthSystemBlock{{
 			Type:         "text",
@@ -729,7 +735,7 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 	model, _ := c.modelForRequest(req.Model)
 	// Subscription allowance headers only describe a Claude subscription.
 	var limits *SubscriptionLimits
-	if c.oauthTok != "" && c.firstPartyAnthropic() {
+	if c.claudeSubscription() {
 		limits = parseAnthropicUnifiedLimits(c.Name(), resp.Header)
 	}
 	out <- EventStart{Model: req.Model, Provider: c.Name()}
@@ -810,7 +816,7 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 		// Top-level usage sums every executor iteration: price it as is,
 		// then report the context size of the last executor iteration so
 		// context gauges and auto-compaction are not inflated.
-		usage.CostUSD = ComputeCost(model, usage) + anthAdvisorIterationsCost(iterations) + anthCacheWrite1hSurcharge(model, cacheWrite1h)
+		usage.CostUSD = ComputeCost(model, usage) + anthAdvisorIterationsCost(iterations) + anthCacheWrite1hAdjustment(model, usage, cacheWrite1h)
 		if last, ok := lastAnthExecutorIteration(iterations); ok {
 			usage.InputTokens = last.InputTokens
 			usage.CacheReadTokens = last.CacheReadInputTokens

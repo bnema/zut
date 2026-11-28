@@ -81,7 +81,7 @@ func newSessionDepsTimed(ctx context.Context, spec session.CreateSpec, version s
 	args.NoAdvisor = spec.NoAdvisor
 	timer.phase("parse args")
 
-	a := &sessionAssembly{args: args, version: version, bind: newSessionBindings(), timer: timer, mcpPool: pool}
+	a := &sessionAssembly{args: args, version: version, bind: newSessionBindings(), timer: timer, mcpPool: pool, cacheTTL: sessionCacheTTL(spec)}
 	ok := false
 	defer func() {
 		if !ok {
@@ -154,6 +154,9 @@ type sessionAssembly struct {
 	args     Args
 	version  string
 	bind     *sessionBindings
+	// cacheTTL is the prompt-cache lifetime requested by this session's
+	// agents; see sessionCacheTTL.
+	cacheTTL string
 
 	r          Resolved
 	sandbox    *tools.Sandbox
@@ -483,16 +486,25 @@ func (a *sessionAssembly) wireAgentExt(ctx context.Context, ag *core.Agent) *cor
 	return ag
 }
 
+// sessionCacheTTL picks the prompt-cache lifetime for a session's agents.
+// Interactive sessions are long-lived and idle between user prompts, so they
+// keep their cache for an hour. Headless sessions (print, JSON, RPC, /btw)
+// are short-lived and keep the cheaper provider default. Resident children
+// are built elsewhere and also keep the default.
+func sessionCacheTTL(spec session.CreateSpec) string {
+	if spec.Headless {
+		return ""
+	}
+	return provider.PromptCacheTTL1h
+}
+
 // wireAgentPersist mirrors runInteractive's per-message persistence hooks and
 // records the agent as the live one used by flush, plan and refresh paths.
 func (a *sessionAssembly) wireAgentPersist(ag *core.Agent) *core.Agent {
 	if ag == nil {
 		return nil
 	}
-	// The root session is long-lived and idles between user prompts, so it
-	// keeps its prompt cache for an hour. Resident children never pass
-	// through here and keep the provider default.
-	ag.CacheTTL = provider.PromptCacheTTL1h
+	ag.CacheTTL = a.cacheTTL
 	a.mu.Lock()
 	current := a.sess
 	a.live = ag

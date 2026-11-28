@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 )
 
@@ -58,7 +59,28 @@ func TestParseAnthropicUnifiedLimits(t *testing.T) {
 	}
 }
 
-func TestAnthropicStreamReportsSubscriptionLimitsForOAuthOnly(t *testing.T) {
+// officialAnthropicOAuth returns a subscription client addressed to the
+// official API whose transport is routed to srv, so subscription-only
+// features can be tested offline.
+func officialAnthropicOAuth(t *testing.T, srv *httptest.Server) Client {
+	t.Helper()
+	target, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := NewAnthropicOAuth("synthetic-token", "").(*anthropicClient)
+	client.http = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "api.anthropic.com" {
+			t.Errorf("request host = %q, want the official API", r.URL.Host)
+		}
+		r = r.Clone(r.Context())
+		r.URL.Scheme, r.URL.Host = target.Scheme, target.Host
+		return srv.Client().Transport.RoundTrip(r)
+	})}
+	return client
+}
+
+func TestAnthropicStreamReportsSubscriptionLimitsForClaudeSubscriptionOnly(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("anthropic-ratelimit-unified-status", "allowed")
@@ -73,7 +95,8 @@ func TestAnthropicStreamReportsSubscriptionLimitsForOAuthOnly(t *testing.T) {
 		client Client
 		want   bool
 	}{
-		{name: "oauth", client: NewAnthropicOAuth("synthetic-token", srv.URL), want: true},
+		{name: "oauth official", client: officialAnthropicOAuth(t, srv), want: true},
+		{name: "oauth custom gateway", client: NewAnthropicOAuth("synthetic-token", srv.URL), want: false},
 		{name: "api key", client: NewAnthropic("synthetic-key", srv.URL), want: false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -86,7 +109,7 @@ func TestAnthropicStreamReportsSubscriptionLimitsForOAuthOnly(t *testing.T) {
 			}
 			if !test.want {
 				if limits != nil {
-					t.Fatalf("limits = %#v, want none for API-key auth", limits)
+					t.Fatalf("limits = %#v, want none outside a Claude subscription", limits)
 				}
 				return
 			}

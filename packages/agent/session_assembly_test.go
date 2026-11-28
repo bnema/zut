@@ -125,6 +125,13 @@ func newTestSessionDeps(t *testing.T, spec session.CreateSpec) (session.Deps, fu
 	return deps, cleanup
 }
 
+func TestSessionCacheTTLOnlyForInteractiveSessions(t *testing.T) {
+	require.Equal(t, provider.PromptCacheTTL1h, sessionCacheTTL(session.CreateSpec{}))
+	require.Equal(t, provider.PromptCacheTTL1h, sessionCacheTTL(session.CreateSpec{Fork: &session.ForkSpec{}}))
+	require.Empty(t, sessionCacheTTL(session.CreateSpec{Headless: true}))
+	require.Empty(t, sessionCacheTTL(session.CreateSpec{Headless: true, Fork: &session.ForkSpec{}}))
+}
+
 func TestNewSessionDepsRejectsRelativeCWD(t *testing.T) {
 	sessionAssemblyEnv(t)
 	if _, _, err := NewSessionDeps(context.Background(), session.CreateSpec{CWD: "relative", Env: []string{}}, "test"); err == nil {

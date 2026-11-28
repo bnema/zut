@@ -928,11 +928,21 @@ func ModelsForProvider(provider string) []Model {
 
 // ComputeCost returns the USD cost for the given usage on model m.
 func ComputeCost(m Model, u Usage) float64 {
-	inputPrice := m.PriceInput
-	outputPrice := m.PriceOutput
-	cacheReadPrice := m.PriceCacheRead
-	cacheWritePrice := m.PriceCacheWrite
-	promptTokens := u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
+	inputPrice, outputPrice, cacheReadPrice, cacheWritePrice := effectivePrices(m, u.PromptTokens())
+	const per = 1_000_000.0
+	return float64(u.InputTokens)*inputPrice/per +
+		float64(u.OutputTokens)*outputPrice/per +
+		float64(u.CacheReadTokens)*cacheReadPrice/per +
+		float64(u.CacheWriteTokens)*cacheWritePrice/per
+}
+
+// effectivePrices returns the per-million prices that apply to a request
+// with promptTokens of input, honoring the model's pricing tiers.
+func effectivePrices(m Model, promptTokens int) (inputPrice, outputPrice, cacheReadPrice, cacheWritePrice float64) {
+	inputPrice = m.PriceInput
+	outputPrice = m.PriceOutput
+	cacheReadPrice = m.PriceCacheRead
+	cacheWritePrice = m.PriceCacheWrite
 	if len(m.PriceTiers) > 0 {
 		selected := -1
 		for i, tier := range m.PriceTiers {
@@ -954,10 +964,5 @@ func ComputeCost(m Model, u Usage) float64 {
 		cacheReadPrice = m.PriceCacheReadAbove
 		cacheWritePrice = m.PriceCacheWriteAbove
 	}
-
-	const per = 1_000_000.0
-	return float64(u.InputTokens)*inputPrice/per +
-		float64(u.OutputTokens)*outputPrice/per +
-		float64(u.CacheReadTokens)*cacheReadPrice/per +
-		float64(u.CacheWriteTokens)*cacheWritePrice/per
+	return inputPrice, outputPrice, cacheReadPrice, cacheWritePrice
 }
