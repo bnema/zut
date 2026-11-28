@@ -95,10 +95,8 @@ func newSessionDepsTimed(ctx context.Context, spec session.CreateSpec, version s
 	deps := a.deps()
 	deps.Headless = spec.Headless
 	deps.HeadlessOrchestrate = spec.Headless && args.Orchestrate
-	// Fresh conversations, headless or interactive, arm pinned skills for
-	// their first genuine user prompt; resumed and forked ones never do.
-	// --no-skill never arms (its SkillStore would load no pins anyway).
-	deps.PreloadSkillPins = a.fresh && !args.NoSkill
+	deps.PreloadSkillPins = !args.NoSkill
+	deps.FreshConversation = a.fresh
 	preOutput := a.preOutput
 	a.preOutput = "" // handed off; the assembly keeps no copy
 	return deps, a.cleanup, preOutput, nil
@@ -369,7 +367,9 @@ func (a *sessionAssembly) openSession(ctx, life context.Context, spec session.Cr
 		ag = a.wireAgentExt(life, a.r.newInteractiveAgent())
 	}
 	a.timer.phase("provider client + agent", "has_credential", ag != nil)
-	a.fresh = a.args.NoSess // like openOrCreateSessionState without a session file
+	// Without credentials, a normal launch still starts a fresh conversation.
+	// Do not arm pending restoration requests whose transcript was not opened.
+	a.fresh = a.args.NoSess || (ag == nil && a.args.Session == "" && !a.args.Continue && !a.args.Resume)
 	if !a.args.NoSess && ag != nil {
 		sess, fresh, err := openOrCreateSessionState(ctx, a.args, a.r, ag, a.version)
 		if err != nil {

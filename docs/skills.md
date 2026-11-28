@@ -129,9 +129,10 @@ read-only `[Pinned skills]` section above the input lists the pending skills
 with their scope: `(project)`, `(global)`, or `(project + global)`.
 
 `/clear` starts a fresh session with pins pending again; in the interactive TUI,
-`/cd` prepares the new directory's pins. Resuming, importing, or forking a
-session never injects pins, even when its transcript is empty. Changing models
-and compacting context do not reload pins.
+`/cd` starts a fresh conversation and prepares the new directory's pins,
+including when the previous conversation was resumed or forked. Resuming,
+importing, or forking does not itself arm pins, even for an empty transcript.
+Changing models and compacting context do not reload pins.
 
 Pins are folded in when the prompt's turn starts, and the current preferences
 are read at that moment. Changing pins before the first prompt updates the

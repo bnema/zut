@@ -146,7 +146,7 @@ var pendingGo = &session.SkillPinsInfo{Pending: []session.PinnedSkill{{Name: "go
 // Regression: generated prompts (/study) must not consume pins; the first
 // genuine user prompt gets them exactly once.
 func TestSkillPinsConsumedByFirstGenuinePrompt(t *testing.T) {
-	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, SkillStore: pinStore(t, 2)})
+	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, SkillStore: pinStore(t, 2)})
 	require.Equal(t, pendingGo, h.c.Info().SkillPins)
 
 	require.Equal(t, "study this", h.run(t, session.Input{Text: "study this", Origin: session.InputOriginUser, NoSkillPins: true}))
@@ -166,7 +166,7 @@ func TestSkillPinsConsumedByFirstGenuinePrompt(t *testing.T) {
 // While pins are armed, a busy human submit is queued raw (not steered), so
 // recall and clearing return or drop the raw draft and pins stay armed.
 func TestSkillPinsQueuedInputStaysRaw(t *testing.T) {
-	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, SkillStore: pinStore(t, 2)})
+	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, SkillStore: pinStore(t, 2)})
 	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "generated", Origin: session.InputOriginUser, NoSkillPins: true}))
 	first := h.next(t)
 
@@ -219,7 +219,7 @@ func TestSkillPinsIneligibleInputKeepsPinsArmed(t *testing.T) {
 		{"headless telegram", true, session.Input{Text: "report", Origin: session.InputOriginTelegram}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newPinHarness(t, session.Deps{PreloadSkillPins: true, Headless: tc.headless, SkillStore: pinStore(t, 1)})
+			h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, Headless: tc.headless, SkillStore: pinStore(t, 1)})
 			require.Equal(t, "report", h.run(t, tc.in))
 			require.Equal(t, pendingGo, h.c.Info().SkillPins)
 		})
@@ -227,7 +227,7 @@ func TestSkillPinsIneligibleInputKeepsPinsArmed(t *testing.T) {
 }
 
 func TestSkillPinsInteractiveTelegramConsumes(t *testing.T) {
-	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, SkillStore: pinStore(t, 2)})
+	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, SkillStore: pinStore(t, 2)})
 	got := h.run(t, session.Input{Text: "hi", Origin: session.InputOriginTelegram})
 	require.Equal(t, skills.PreloadPrompt([]*skills.Skill{pinnedGo}, "hi"), got)
 	require.Nil(t, h.c.Info().SkillPins)
@@ -236,7 +236,7 @@ func TestSkillPinsInteractiveTelegramConsumes(t *testing.T) {
 func TestSkillPinsLoadFailureLeavesTextRaw(t *testing.T) {
 	store := sessionmocks.NewMockSkillStore(t)
 	store.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{}, errors.New("bad pins")).Twice()
-	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, SkillStore: store})
+	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, SkillStore: store})
 	require.Equal(t, &session.SkillPinsInfo{Warnings: []string{"load pinned skills: bad pins"}}, h.c.Info().SkillPins)
 	snap, err := h.c.Snapshot(h.ctx)
 	require.NoError(t, err)
@@ -284,7 +284,7 @@ func TestSkillPinsChangeCWDRearms(t *testing.T) {
 		pins.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{Project: []string{"go"}}, nil).Twice()
 		pins.EXPECT().LoadSkillPins("/proj/sub").Return(skills.Pins{Global: []string{"go"}}, nil).Twice()
 		pins.EXPECT().SkillSnapshot().Return([]*skills.Skill{pinnedGo}).Times(4)
-		h := newPinHarness(t, session.Deps{PreloadSkillPins: true, SkillStore: pins, SessionStore: pinSessionStore(t, "/proj/sub")})
+		h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, SkillStore: pins, SessionStore: pinSessionStore(t, "/proj/sub")})
 		h.run(t, session.Input{Text: "first", Origin: session.InputOriginUser})
 		require.Nil(t, h.c.Info().SkillPins)
 
@@ -300,7 +300,7 @@ func TestSkillPinsChangeCWDRearms(t *testing.T) {
 		require.Equal(t, skills.PreloadPrompt([]*skills.Skill{pinnedGo}, "next"), h.run(t, session.Input{Text: "next", Origin: session.InputOriginUser}))
 	})
 	t.Run("headless", func(t *testing.T) {
-		h := newPinHarness(t, session.Deps{PreloadSkillPins: true, Headless: true, SkillStore: pinStore(t, 2), SessionStore: pinSessionStore(t, "/proj/sub")})
+		h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, Headless: true, SkillStore: pinStore(t, 2), SessionStore: pinSessionStore(t, "/proj/sub")})
 		h.run(t, session.Input{Text: "first", Origin: session.InputOriginUser})
 		require.NoError(t, h.c.ChangeCWD(h.ctx, "sub"))
 		require.Nil(t, h.c.Info().SkillPins)
@@ -334,7 +334,7 @@ func TestSkillPinsToggleWhileBusyRefreshesInfo(t *testing.T) {
 	pins.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{Project: []string{"go"}, Global: []string{"go"}}, nil).Twice()
 	pins.EXPECT().SkillSnapshot().Return([]*skills.Skill{pinnedGo}).Times(3)
 	pins.EXPECT().ToggleSkillPin("/proj", "bad", false).Return(errors.New("save failed")).Once()
-	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, SkillStore: pins})
+	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, SkillStore: pins})
 	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "generated", Origin: session.InputOriginUser, NoSkillPins: true}))
 	running := h.next(t)
 
@@ -363,7 +363,7 @@ func TestSkillPinsDeferredApprovalDoesNotConsume(t *testing.T) {
 	deferred := sessionmocks.NewMockDeferredStore(t)
 	deferred.EXPECT().List().Return([]session.DeferredAction{{ID: "retry", Tool: "bash", Summary: "ls"}}).Once()
 	deferred.EXPECT().Remove("retry").Return(nil).Once()
-	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, SkillStore: pinStore(t, 1), DeferredStore: deferred})
+	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, SkillStore: pinStore(t, 1), DeferredStore: deferred})
 	require.NoError(t, h.c.ResolveDeferred(h.ctx, "retry", "send_to_agent"))
 	s := h.next(t)
 	s.finish()
@@ -379,7 +379,7 @@ func TestSkillPinsNothingPendingKeepsSteering(t *testing.T) {
 	pins := sessionmocks.NewMockSkillStore(t)
 	pins.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{}, nil).Once()
 	pins.EXPECT().SkillSnapshot().Return([]*skills.Skill{pinnedGo}).Once()
-	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, SkillStore: pins})
+	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, SkillStore: pins})
 	require.Nil(t, h.c.Info().SkillPins)
 	// A generated prompt keeps the (empty) preload armed during the turn.
 	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "first", Origin: session.InputOriginUser, NoSkillPins: true}))
@@ -403,7 +403,7 @@ func TestSkillListWhileBusy(t *testing.T) {
 	store.EXPECT().SkillSnapshot().Return([]*skills.Skill{pinnedGo, builtin, nested}).Twice()
 	store.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{Global: []string{"lint"}}, nil).Once()
 	store.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{}, errors.New("bad pins")).Once()
-	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, SkillStore: store})
+	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, SkillStore: store})
 	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "generated", Origin: session.InputOriginUser, NoSkillPins: true}))
 	running := h.next(t)
 

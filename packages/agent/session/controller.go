@@ -174,7 +174,9 @@ func NewControllerWithOptions(ctx context.Context, deps Deps, opts Options) *Con
 	c.initConfirm()
 	c.initProfiles()
 	c.initAdvisor()
-	c.armSkillPins()
+	if deps.FreshConversation {
+		c.armSkillPins()
+	}
 	c.updateInfo()
 	go func() {
 		defer close(c.done)

@@ -529,6 +529,45 @@ func TestNewSessionDepsResume(t *testing.T) {
 	}
 }
 
+func TestSessionAssemblyResumedPinsArmAfterChangeCWD(t *testing.T) {
+	home := sessionAssemblyEnv(t)
+	server := sessionAssemblyProvider(t)
+	oldCWD, newCWD := t.TempDir(), t.TempDir()
+	for _, cwd := range []string{oldCWD, newCWD} {
+		dir := filepath.Join(cwd, ".zut", "skills", "workspace-pin")
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: workspace-pin\ndescription: Pin fixture\n---\nWorkspace guidance.\n"), 0o600))
+	}
+	require.NoError(t, toggleSkillPin(oldCWD, "workspace-pin", true))
+	sess, err := core.NewSession(home, oldCWD, "openai", "gpt-5", "test")
+	require.NoError(t, err)
+	require.NoError(t, sess.AppendMessage(provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "previous prompt"}}}))
+	require.NoError(t, sess.Close())
+	deps, _ := newTestSessionDeps(t, session.CreateSpec{CWD: oldCWD, Env: []string{}, Args: sessionAssemblyArgs(server), ResumePath: sess.Path})
+	ctx, cancel := context.WithCancel(context.Background())
+	c := session.NewController(ctx, deps)
+	defer func() { cancel(); <-c.Done() }()
+	require.Nil(t, c.Info().SkillPins)
+	require.NoError(t, c.ChangeCWD(ctx, newCWD))
+	require.Equal(t, &session.SkillPinsInfo{Pending: []session.PinnedSkill{{Name: "workspace-pin", Global: true}}}, c.Info().SkillPins)
+}
+
+func TestSessionAssemblyFreshKeylessLaunchArmsPins(t *testing.T) {
+	sessionAssemblyEnv(t)
+	t.Setenv("OPENAI_API_KEY", "")
+	server := sessionAssemblyProvider(t)
+	cwd := t.TempDir()
+	dir := filepath.Join(cwd, ".zut", "skills", "keyless-pin")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: keyless-pin\ndescription: Pin fixture\n---\nWorkspace guidance.\n"), 0o600))
+	require.NoError(t, toggleSkillPin(cwd, "keyless-pin", false))
+	deps, _ := newTestSessionDeps(t, session.CreateSpec{CWD: cwd, Env: []string{}, Args: sessionAssemblyKeylessArgs(server)})
+	ctx, cancel := context.WithCancel(context.Background())
+	c := session.NewController(ctx, deps)
+	defer func() { cancel(); <-c.Done() }()
+	require.Equal(t, &session.SkillPinsInfo{Pending: []session.PinnedSkill{{Name: "keyless-pin", Project: true}}}, c.Info().SkillPins)
+}
+
 func TestNewSessionDepsResumeStoredTitle(t *testing.T) {
 	home := sessionAssemblyEnv(t)
 	server := sessionAssemblyProvider(t)

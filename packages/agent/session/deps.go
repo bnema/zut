@@ -217,10 +217,10 @@ type Deps struct {
 	// HeadlessOrchestrate marks a headless --orchestrate session: resident
 	// completions use HeadlessCompletionInstruction without a still-running list.
 	HeadlessOrchestrate bool
-	// PreloadSkillPins arms pinned skills for the first genuine user prompt
-	// of this conversation (fresh sessions). Interactive sessions re-arm on a
-	// successful ChangeCWD.
-	PreloadSkillPins                                                                                bool
+	// PreloadSkillPins enables pin preloading for fresh conversations.
+	PreloadSkillPins bool
+	// FreshConversation arms pins at construction, not on resume or fork.
+	FreshConversation                                                                               bool
 	AutoCompactThreshold                                                                            *int
 	GoalMaxTokenBudget                                                                              *uint64
 	AutoSubagentsEnabled, WebSearchEnabled, LSPEnabled, SubagentLSPEnabled                          *bool
