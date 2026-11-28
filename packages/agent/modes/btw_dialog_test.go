@@ -22,6 +22,7 @@ type btwFork struct {
 	events    chan session.Event
 	submitted chan session.Input
 	released  chan struct{}
+	updated   chan struct{}
 }
 
 // openBtwFork opens d on a mocked fork and waits until it is attached. A
@@ -35,6 +36,7 @@ func openBtwFork(t *testing.T, d *btwDialog, seed string, invalidate func()) *bt
 		events:    make(chan session.Event, 16),
 		submitted: make(chan session.Input, 1),
 		released:  make(chan struct{}),
+		updated:   make(chan struct{}, 1),
 	}
 	spec := session.CreateSpec{CWD: "/w", Headless: true, NoAdvisor: true}
 	client.EXPECT().Create(mock.Anything, spec).Return(session.Info{ID: "b1"}, nil).Once()
@@ -52,15 +54,24 @@ func openBtwFork(t *testing.T, d *btwDialog, seed string, invalidate func()) *bt
 	}).Once()
 	t.Cleanup(func() {
 		d.Close()
+		close(f.events)
 		waitSignal(t, f.released, "Close(forked session)")
 	})
 
-	d.OpenPort(tui.Dark, client, spec, 5*time.Second, t.TempDir(), seed, true, invalidate)
-	require.Eventually(t, func() bool {
+	d.OpenPort(tui.Dark, client, spec, 5*time.Second, t.TempDir(), seed, true, func() {
+		if invalidate != nil {
+			invalidate()
+		}
+		select {
+		case f.updated <- struct{}{}:
+		default:
+		}
+	})
+	f.waitUpdate(t, "fork attachment", func() bool {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		return d.remote != nil && d.remote.port != nil
-	}, 5*time.Second, time.Millisecond)
+	})
 	if seed != "" {
 		select {
 		case in := <-f.submitted:
@@ -89,9 +100,24 @@ func (f *btwFork) echoToolTurn(result core.ToolResult) {
 	f.agent(core.EvDone{})
 }
 
-func waitBtwIdle(t *testing.T, d *btwDialog) {
+// waitUpdate checks the condition after each notification from the real
+// attach/event paths. Coalescing notifications is safe: state is already applied.
+func (f *btwFork) waitUpdate(t *testing.T, what string, ready func() bool) {
 	t.Helper()
-	require.Eventually(t, func() bool { return !d.Loading() }, 5*time.Second, time.Millisecond, "/btw remained loading after the fork turn completed")
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
+	for !ready() {
+		select {
+		case <-f.updated:
+		case <-timeout.C:
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+func (f *btwFork) waitIdle(t *testing.T, d *btwDialog) {
+	t.Helper()
+	f.waitUpdate(t, "fork turn completion", func() bool { return !d.Loading() })
 }
 
 func echoResult() core.ToolResult {
@@ -154,7 +180,7 @@ func TestBtwDialogRendersForkToolTurn(t *testing.T) {
 	d := newBtwDialog()
 	fork := openBtwFork(t, d, "use the echo tool", nil)
 	fork.echoToolTurn(echoResult())
-	waitBtwIdle(t, d)
+	fork.waitIdle(t, d)
 
 	d.mu.Lock()
 	if len(d.turns) != 1 {
@@ -256,7 +282,7 @@ func TestBtwForkConfirmationTakesPriorityAndAnswersThroughFork(t *testing.T) {
 		defer i.confirmDialog.mu.Unlock()
 		return len(i.confirmDialog.pending) > 0 && i.confirmDialog.pending[0].toolName == "echo"
 	}
-	require.Eventually(t, sideConfirmationFirst, 5*time.Second, time.Millisecond, "fork tool confirmation did not reach the front of the interactive confirmation queue")
+	fork.waitUpdate(t, "fork confirmation priority", sideConfirmationFirst)
 	if !i.confirmDialog.Focused() {
 		t.Fatal("fork confirmation did not focus the prioritized dialog")
 	}
@@ -293,5 +319,5 @@ func TestBtwForkConfirmationTakesPriorityAndAnswersThroughFork(t *testing.T) {
 		t.Fatal("main confirmation was not retained after resolving the side-chat call")
 	}
 	fork.agent(core.EvDone{})
-	waitBtwIdle(t, d)
+	fork.waitIdle(t, d)
 }

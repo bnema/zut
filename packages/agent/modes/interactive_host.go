@@ -2,15 +2,11 @@ package modes
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/bnema/zut/packages/agent/extproto"
-	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/core"
-	"github.com/bnema/zut/packages/provider"
 )
 
 // extensionCommandTimeout bounds invoke_extension_command: the daemon waits up
@@ -68,7 +64,7 @@ func (i *Interactive) sendPanelInput(ext, id string, key extproto.PanelKeyFromHo
 	port := i.SessionPort()
 	if port == nil {
 		if closing {
-			i.ClosePanel(ext, id)
+			i.closePanel(ext, id)
 		}
 		return
 	}
@@ -102,115 +98,22 @@ func (i *Interactive) sendPanelInput(ext, id string, key extproto.PanelKeyFromHo
 			return
 		}
 		closeLocally := func() {
-			i.ClosePanel(ext, id)
+			i.closePanel(ext, id)
 			i.restoreConfirmFocus()
 			i.ReportError(err)
 		}
 		select {
 		case i.loopCalls <- closeLocally:
 		default:
-			i.ClosePanel(ext, id)
+			i.closePanel(ext, id)
 			i.ReportError(err)
 		}
 	}()
 }
 
-func (i *Interactive) appendExtensionNote(extName, msg, level string) {
-	if msg == "" {
-		return
-	}
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	color := i.cfg.Theme.Muted
-	switch level {
-	case "warn":
-		color = i.cfg.Theme.Warning
-	case "error":
-		color = i.cfg.Theme.Error
-	case "success":
-		color = i.cfg.Theme.Tool
-	}
-	prefix := i.cfg.Theme.FGColor(i.cfg.Theme.Accent, "["+extName+"] ")
-	for _, line := range strings.Split(msg, "\n") {
-		i.statusOK = "" // clear any stale ok
-		i.statusErr = ""
-		i.extNotes = append(i.extNotes, prefix+i.cfg.Theme.FGColor(color, line))
-	}
-	// Extension slash commands complete asynchronously. If their result is
-	// displayed while confirmation is waiting, keep Esc assigned to the note
-	// until it is dismissed rather than letting it answer the tool call.
-	i.confirmDialog.Blur()
-}
-func (i *Interactive) SetSubagentSessionScope(_ string) {
-	i.invalidate()
-}
-func (i *Interactive) SubmitOrQueue(text string, images []provider.ImageBlock) {
-	i.submitOrQueue(text, images, true)
-}
-
-func (i *Interactive) submitOrQueue(text string, images []provider.ImageBlock, userInput bool) {
-	i.submitOrQueueMessage(core.QueuedMessage{Text: text, Images: images}, userInput)
-}
-func (i *Interactive) submitOrQueueMessage(message core.QueuedMessage, userInput bool) {
-	if cmd, ok := shellEscapeCommand(message.Text); ok {
-		i.startShellEscape(i.runCtx, cmd)
-		return
-	}
-	origin := session.InputOriginResident
-	if userInput {
-		origin = session.InputOriginUser
-	}
-	i.portSubmitInput(i.runCtx, session.Input{Text: message.Text, Images: message.Images, HostEvent: message.HostEvent, Mode: session.SubmitModeAuto, Origin: origin})
-}
-
-func (i *Interactive) ChangelogVersion() string {
-	if i.changelogDialog != nil {
-		return i.changelogDialog.version
-	}
-	return ""
-}
-func (i *Interactive) CancelTurn() {
-	i.mu.Lock()
-	cancel := i.cancelTurn
-	i.mu.Unlock()
-	if cancel != nil {
-		cancel()
-		i.confirmDialog.CancelAll("turn cancelled")
-	}
-}
-
-// Insert is the extension host hook. It may be called from any goroutine,
-// so the edit is applied on the Run loop. The HostHooks contract has no
-// error return; a full queue is reported in the status line instead.
-func (i *Interactive) Insert(text string) {
-	if err := i.queueEditorInsert(text); err != nil {
-		i.ReportError(fmt.Errorf("extension insert: %w", err))
-	}
-}
-
-// loopCallsCap bounds pending off-loop editor mutations.
+// loopCallsCap bounds pending off-loop UI work.
 const loopCallsCap = 32
 
-// errLoopCallsFull is returned when the Run loop has too many pending calls.
-var errLoopCallsFull = errors.New("input loop busy, insert dropped")
-
-// queueEditorInsert schedules text to be inserted at the cursor by the Run
-// loop, which owns i.ed. It never blocks.
-func (i *Interactive) queueEditorInsert(text string) error {
-	select {
-	case i.loopCalls <- func() {
-		i.ed.Insert(text)
-		i.invalidate()
-	}:
-		return nil
-	default:
-		return errLoopCallsFull
-	}
-}
-func (i *Interactive) Display(extName, text string) {
-	i.appendExtensionNote(extName, text, "info")
-	i.invalidate()
-}
 func (i *Interactive) ReportError(err error) {
 	if err == nil {
 		return
@@ -221,112 +124,7 @@ func (i *Interactive) ReportError(err error) {
 	i.mu.Unlock()
 	i.invalidate()
 }
-func (i *Interactive) SetStatus(extName, key, level, text string) {
-	if strings.TrimSpace(extName) == "" || strings.TrimSpace(key) == "" {
-		return
-	}
-	i.mu.Lock()
-	if i.extStatuses == nil {
-		i.extStatuses = map[string]map[string]extensionStatus{}
-	}
-	if strings.TrimSpace(text) == "" {
-		if items := i.extStatuses[extName]; items != nil {
-			delete(items, key)
-			if len(items) == 0 {
-				delete(i.extStatuses, extName)
-			}
-		}
-	} else {
-		if i.extStatuses[extName] == nil {
-			i.extStatuses[extName] = map[string]extensionStatus{}
-		}
-		i.extStatuses[extName][key] = extensionStatus{Level: level, Text: text}
-	}
-	i.mu.Unlock()
-	i.invalidate()
-}
-func (i *Interactive) SetWidget(extName, id, position, title string, lines []string) {
-	if strings.TrimSpace(extName) == "" || strings.TrimSpace(id) == "" {
-		return
-	}
-	position = extproto.NormalizeWidgetPosition(position)
-	i.mu.Lock()
-	if i.extWidgets == nil {
-		i.extWidgets = map[string]map[string]extensionWidget{}
-	}
-	if i.extWidgets[extName] == nil {
-		i.extWidgets[extName] = map[string]extensionWidget{}
-	}
-	i.extWidgets[extName][id] = extensionWidget{
-		Position: position,
-		Title:    title,
-		Lines:    append([]string(nil), lines...),
-	}
-	i.mu.Unlock()
-	i.invalidate()
-}
-func (i *Interactive) ClearWidget(extName, id string) {
-	i.mu.Lock()
-	if items := i.extWidgets[extName]; items != nil {
-		delete(items, id)
-		if len(items) == 0 {
-			delete(i.extWidgets, extName)
-		}
-	}
-	i.mu.Unlock()
-	i.invalidate()
-}
-func (i *Interactive) ClearExtensionChrome(extName string) {
-	if strings.TrimSpace(extName) == "" {
-		return
-	}
-	marker := "[" + extName + "] "
-	i.mu.Lock()
-	changed := false
-	if _, ok := i.extStatuses[extName]; ok {
-		delete(i.extStatuses, extName)
-		changed = true
-	}
-	if _, ok := i.extWidgets[extName]; ok {
-		delete(i.extWidgets, extName)
-		changed = true
-	}
-	if len(i.extNotes) > 0 {
-		kept := i.extNotes[:0:0]
-		for _, line := range i.extNotes {
-			if strings.Contains(line, marker) {
-				changed = true
-				continue
-			}
-			kept = append(kept, line)
-		}
-		i.extNotes = kept
-	}
-	if i.extPanel != nil && i.extPanel.Active() && i.extPanel.ext == extName {
-		i.extPanel.Close()
-		changed = true
-	}
-	i.mu.Unlock()
-	if changed {
-		i.invalidate()
-	}
-}
-func (i *Interactive) OpenPanel(extName string, spec extproto.PanelSpec) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	i.extPanel.Open(extName, spec.ID, spec.Title, spec.Lines, spec.Footer)
-	i.confirmDialog.Blur()
-	i.invalidate()
-}
-func (i *Interactive) UpdatePanel(extName, panelID, title string, lines []string, footer string) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	if i.extPanel.Active() && i.extPanel.ext == extName && i.extPanel.id == panelID {
-		i.extPanel.Update(title, lines, footer)
-		i.invalidate()
-	}
-}
-func (i *Interactive) ClosePanel(extName, panelID string) {
+func (i *Interactive) closePanel(extName, panelID string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if i.extPanel.Active() && i.extPanel.ext == extName && i.extPanel.id == panelID {

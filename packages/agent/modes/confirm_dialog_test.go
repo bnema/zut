@@ -15,7 +15,6 @@ import (
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
-	"github.com/stretchr/testify/require"
 )
 
 func btwPendingConfirm(id string, call core.ToolCallConfirmation) session.Event {
@@ -35,7 +34,7 @@ func TestBtwForkConfirmationAttachesDiffBeforeDecision(t *testing.T) {
 	fork.agent(core.EvToolUseStart{ID: "call-1", Name: "edit"})
 	fork.events <- btwPendingConfirm("c1", core.ToolCallConfirmation{ID: "call-1", Name: "edit", Summary: "sample.go", Content: "-old\n+new\n"})
 
-	require.Eventually(t, dialog.Active, 5*time.Second, time.Millisecond, "confirmation dialog did not open")
+	fork.waitUpdate(t, "confirmation dialog", dialog.Active)
 	i.mu.Lock()
 	mainPreview := i.toolCalls["call-1"].Preview
 	i.mu.Unlock()
@@ -65,7 +64,7 @@ func TestBtwForkConfirmationAttachesDiffBeforeDecision(t *testing.T) {
 		t.Fatal("confirmation was not answered through the fork")
 	}
 	fork.agent(core.EvDone{})
-	waitBtwIdle(t, btw)
+	fork.waitIdle(t, btw)
 }
 
 func TestBtwForkConfirmationRejectsClosedSideChatGeneration(t *testing.T) {
@@ -91,11 +90,11 @@ func TestBtwCloseCancelsSideChatConfirmation(t *testing.T) {
 	i.confirmDialog.Enqueue(&confirmRequest{toolName: "main", resp: mainResp})
 	fork := openBtwFork(t, d, "", nil)
 	fork.events <- btwPendingConfirm("c1", core.ToolCallConfirmation{ID: "call-1", Name: "edit"})
-	require.Eventually(t, func() bool {
+	fork.waitUpdate(t, "queued side-chat confirmation", func() bool {
 		i.confirmDialog.mu.Lock()
 		defer i.confirmDialog.mu.Unlock()
 		return len(i.confirmDialog.pending) == 2
-	}, 5*time.Second, time.Millisecond, "side-chat confirmation did not enter the queue")
+	})
 
 	// The strict fork port has no AnswerConfirmation expectation: closing
 	// retracts the prompt without answering it through the fork.
@@ -272,7 +271,7 @@ func TestConfirmDialogExtensionNoteEscDismissesNoteOnly(t *testing.T) {
 	i := newConfirmationInputInteractive(t)
 	resp := enqueueConfirmation(i)
 
-	i.Display("example", "command output")
+	i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvExtDisplay, Data: session.ExtDisplayEvent{Ext: "example", Text: "command output"}})
 	if len(i.extNotes) == 0 {
 		t.Fatal("extension note was not displayed")
 	}
@@ -299,7 +298,7 @@ func TestConfirmDialogExtensionPanelTakesAndReturnsFocus(t *testing.T) {
 	i := newConfirmationInputInteractive(t)
 	resp := enqueueConfirmation(i)
 
-	i.OpenPanel("todo", extproto.PanelSpec{ID: "todos", Title: "Todos", Lines: []string{"one"}})
+	openTestPanel(i)
 	if !i.extPanel.Active() {
 		t.Fatal("extension panel did not open")
 	}

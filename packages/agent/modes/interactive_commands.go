@@ -235,7 +235,6 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 }
 
 // drainPendingSlashes runs only on the Run loop, after idle is applied.
-// Generic pendingIdleWork is not suitable: its callbacks can run off-loop.
 func (i *Interactive) drainPendingSlashes() bool {
 	for {
 		i.mu.Lock()

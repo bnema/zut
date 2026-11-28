@@ -8,7 +8,6 @@ import (
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/core"
-	"github.com/bnema/zut/packages/provider"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -23,24 +22,6 @@ func TestCanResumeSessionSelectionRejectsBusyTurn(t *testing.T) {
 	i.mu.Unlock()
 	if i.canResumeSessionSelection() {
 		t.Fatal("busy turn allowed session selection")
-	}
-}
-
-func TestSubmitOrQueuePreservesImagesThroughPort(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
-	image := provider.ImageBlock{MimeType: "image/png", Data: []byte("png-1")}
-	called := make(chan session.Input, 1)
-	port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error { called <- in; return nil }).Once()
-	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{Run: session.RunStateRunning}}, InteractiveConfig{})
-	i.submitOrQueueMessage(core.QueuedMessage{Text: "inspect", Images: []provider.ImageBlock{image}, HostEvent: true}, false)
-	select {
-	case in := <-called:
-		require.Equal(t, "inspect", in.Text)
-		require.Equal(t, []provider.ImageBlock{image}, in.Images)
-		require.True(t, in.HostEvent)
-		require.Equal(t, session.InputOriginResident, in.Origin)
-	case <-time.After(time.Second):
-		t.Fatal("Submit was not called")
 	}
 }
 

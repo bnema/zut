@@ -308,31 +308,6 @@ func (i *Interactive) handleEvent(ev core.AgentEvent) {
 		_ = e.Err
 	}
 }
-func (i *Interactive) DeferUntilIdle(fn func()) {
-	if fn == nil {
-		return
-	}
-	i.mu.Lock()
-	if i.busy {
-		i.pendingIdleWork = append(i.pendingIdleWork, fn)
-		i.mu.Unlock()
-		return
-	}
-	i.mu.Unlock()
-	fn()
-}
-func (i *Interactive) takePendingIdleWorkLocked() []func() {
-	work := i.pendingIdleWork
-	i.pendingIdleWork = nil
-	return work
-}
-func runPendingIdleWork(work []func()) {
-	for _, fn := range work {
-		if fn != nil {
-			fn()
-		}
-	}
-}
 
 // ---- Port mode (daemon client) -------------------------------------------
 
@@ -624,10 +599,6 @@ func (i *Interactive) applyInfoLocked(info session.Info) {
 	if !busy {
 		i.drainChatArchiveLocked()
 		i.flushPortToolMsgLocked()
-		work := i.takePendingIdleWorkLocked()
-		if len(work) > 0 {
-			go runPendingIdleWork(work)
-		}
 	}
 }
 
@@ -871,6 +842,7 @@ func (i *Interactive) applySessionViewEventLocked(ev session.Event) {
 	case session.ExtPanelEvent:
 		switch d.Op {
 		case "open":
+			i.confirmDialog.Blur()
 			i.extPanel.Open(d.Panel.Ext, d.Panel.Spec.ID, d.Panel.Spec.Title, d.Panel.Spec.Lines, d.Panel.Spec.Footer)
 		case "update":
 			if i.extPanel.Active() && i.extPanel.ext == d.Panel.Ext && i.extPanel.id == d.Panel.Spec.ID {
@@ -885,6 +857,7 @@ func (i *Interactive) applySessionViewEventLocked(ev session.Event) {
 		alert := d.Alert
 		i.pendingAlert = &alert
 	case session.ExtDisplayEvent:
+		i.confirmDialog.Blur()
 		prefix := i.cfg.Theme.FGColor(i.cfg.Theme.Accent, "["+d.Ext+"] ")
 		for _, line := range strings.Split(d.Text, "\n") {
 			i.extNotes = append(i.extNotes, prefix+i.cfg.Theme.FGColor(i.cfg.Theme.Muted, line))

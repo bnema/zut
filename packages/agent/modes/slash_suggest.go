@@ -85,7 +85,7 @@ var slashCatalog = []slashCommand{
 	{Name: "/skills", Desc: "list discovered skills (SKILL.md files)"},
 	{Name: "/subagents", Desc: "supervise background subagents with lifecycle, logs, and optional worktrees"},
 	{Name: "/reload-ext", Desc: "hot-reload all extensions (re-read manifests and respawn)"},
-	{Name: "/telegram", Desc: "connect, disconnect, or show status of the telegram bridge"},
+	{Name: "/telegram", Desc: "connect or disconnect the telegram bridge"},
 	{Name: "/settings", Desc: "open settings"},
 	{Name: "/copy", Desc: "copy the last assistant quote/code block (or /copy all)"},
 	{Name: "/clear", Desc: "clear the chat transcript"},

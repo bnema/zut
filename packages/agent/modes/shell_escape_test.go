@@ -92,14 +92,18 @@ func TestShellEscapeDoesNotDrainUntilSessionIdle(t *testing.T) {
 		i.handleSessionEvent(t.Context(), session.Event{Kind: session.EvInfo, Data: session.InfoEvent{Info: session.Info{ID: "shell", Run: run}}})
 	}
 	info(session.RunStateRunning)
-	done := make(chan struct{})
-	i.DeferUntilIdle(func() { close(done) })
+	aborted := make(chan struct{})
+	port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(aborted); return nil }).Once()
+	compacted := make(chan struct{})
+	i.runSlash(t.Context(), "/compact")
+	waitSignal(t, aborted, "Abort")
 	shellContext(i)
 	require.False(t, i.shellRunning)
 	require.True(t, i.busy)
-	require.Len(t, i.pendingIdleWork, 1)
+	require.Len(t, i.pendingSlashes, 1)
+	port.EXPECT().Compact(mock.Anything).RunAndReturn(func(context.Context) error { close(compacted); return nil }).Once()
 	info(session.RunStateIdle)
-	waitSignal(t, done, "idle work")
+	waitSignal(t, compacted, "Compact after idle")
 }
 
 func TestShellEscapeCommand(t *testing.T) {

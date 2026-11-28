@@ -3,6 +3,7 @@ package modes
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,7 +49,8 @@ func TestInteractivePortExtensionCommandRouted(t *testing.T) {
 	called := make(chan struct{})
 	port.EXPECT().InvokeExtensionCommand(mock.Anything, "deploy", "prod now").RunAndReturn(func(context.Context, string, string) error { close(called); return nil }).Once()
 	r, term := startPortKeys(t, port)
-	waitFor(t, "catalog", func() bool { return len(r.i.SessionInfo().ExtensionCommands) == 1 })
+	loopBarrier(t, r.i)
+	require.Len(t, r.i.SessionInfo().ExtensionCommands, 1)
 	term.send("/deploy prod now\r")
 	waitSignal(t, called, "InvokeExtensionCommand")
 }
@@ -99,8 +101,8 @@ func TestOldDaemonWithoutCatalogTriesRPC(t *testing.T) {
 
 	port.EXPECT().InvokeExtensionCommand(mock.Anything, "legacy", "").Return(nil).Once()
 	i.runSlash(context.Background(), "/legacy")
-	port.EXPECT().InvokeExtensionCommand(mock.Anything, "legacy", "").Return(errors.New("timeout")).Once()
-	i.runSlash(context.Background(), "/legacy")
+	port.EXPECT().InvokeExtensionCommand(mock.Anything, "legacy", "retry").Return(errors.New("timeout")).Once()
+	i.runSlash(context.Background(), "/legacy retry")
 	waitStatusErr(t, i, "extension /legacy: timeout")
 }
 
@@ -118,7 +120,7 @@ func TestSlashCompletionUsesSessionCatalog(t *testing.T) {
 }
 
 func openTestPanel(i *Interactive) {
-	i.OpenPanel("todo", extproto.PanelSpec{ID: "todos", Title: "Todos", Lines: []string{"one"}})
+	i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvExtPanel, Data: session.ExtPanelEvent{Op: "open", Panel: session.ExtPanel{Ext: "todo", Spec: extproto.PanelSpec{ID: "todos", Title: "Todos", Lines: []string{"one"}}}}})
 }
 
 // Keys typed into a focused panel are forwarded through the session.
@@ -133,9 +135,20 @@ func TestExtensionPanelKeyForwarded(t *testing.T) {
 	}).Twice()
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyRune, Rune: 'j'})
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyEnter})
-	require.Equal(t, extproto.PanelKeyFromHost{Type: "panel_key", PanelID: "todos", Key: "rune", Text: "j"}, <-sent)
-	require.Equal(t, extproto.PanelKeyFromHost{Type: "panel_key", PanelID: "todos", Key: "enter"}, <-sent)
+	require.Equal(t, extproto.PanelKeyFromHost{Type: "panel_key", PanelID: "todos", Key: "rune", Text: "j"}, receivePanelKey(t, sent))
+	require.Equal(t, extproto.PanelKeyFromHost{Type: "panel_key", PanelID: "todos", Key: "enter"}, receivePanelKey(t, sent))
 	require.True(t, i.extPanel.Active(), "keys must not close the panel")
+}
+
+func receivePanelKey(t *testing.T, sent <-chan extproto.PanelKeyFromHost) extproto.PanelKeyFromHost {
+	t.Helper()
+	select {
+	case key := <-sent:
+		return key
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing panel key")
+		return extproto.PanelKeyFromHost{}
+	}
 }
 
 // Escape asks the session to close the panel; the panel stays until the
@@ -174,6 +187,8 @@ func TestExtensionPanelKeysKeepOrder(t *testing.T) {
 	openTestPanel(i)
 	firstStarted, releaseFirst, firstDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	secondStarted := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseFirst) })
+	t.Cleanup(release)
 	var overtook bool
 	port.EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", extproto.PanelKeyFromHost{Type: "panel_key", PanelID: "todos", Key: "rune", Text: "a"}).
 		RunAndReturn(func(context.Context, string, string, extproto.PanelKeyFromHost) error {
@@ -204,9 +219,9 @@ func TestExtensionPanelKeysKeepOrder(t *testing.T) {
 		t.Fatal("second panel key was sent before the first finished")
 	default:
 	}
-	close(releaseFirst)
+	release()
 	waitSignal(t, secondStarted, "second ExtensionPanelInput")
-	<-tail
+	waitSignal(t, tail, "panel input completion")
 	require.False(t, overtook, "second panel key started before the first returned")
 }
 

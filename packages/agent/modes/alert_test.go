@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -55,24 +56,15 @@ func (*alertTestTerminal) PeekByteTimeout(time.Duration) (byte, bool, error) {
 }
 func (*alertTestTerminal) SetNonblock(bool) error { return nil }
 
-func TestInteractiveAlertUsesSharedTerminalPolicy(t *testing.T) {
-	term := &alertTestTerminal{}
-	i := &Interactive{cfg: InteractiveConfig{Terminal: term}}
-
-	i.Alert("question-ext", extproto.AlertRequest{Kind: extproto.AlertKindBell, Reason: "question_ready"})
-	if got := term.String(); got != "\a" {
-		t.Fatalf("alert output = %q, want standalone BEL", got)
-	}
-}
-
-func TestInteractiveAlertRespectsDisabledPolicy(t *testing.T) {
-	term := &alertTestTerminal{}
-	disabled := false
-	i := &Interactive{cfg: InteractiveConfig{Terminal: term, TerminalAlertsEnabled: &disabled}}
-
-	i.Alert("question-ext", extproto.AlertRequest{Kind: extproto.AlertKindBell, Reason: "question_ready"})
-	if got := term.String(); got != "" {
-		t.Fatalf("disabled alert output = %q, want empty", got)
+func TestInteractiveExtensionAlertUsesTerminalPolicy(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		term := &alertTestTerminal{}
+		i := NewInteractive(InteractiveConfig{Terminal: term, TerminalAlertsEnabled: &enabled})
+		i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvExtAlert, Data: session.ExtAlertEvent{Alert: extproto.AlertRequest{Kind: extproto.AlertKindBell, Reason: "question_ready"}}})
+		i.redraw()
+		if got := strings.Contains(term.String(), "\a"); got != enabled {
+			t.Errorf("extension bell = %t, want %t", got, enabled)
+		}
 	}
 }
 
@@ -371,7 +363,7 @@ func TestBtwGoalUpdateDoesNotAlertMainSession(t *testing.T) {
 		i.goalStatus = core.GoalActive
 		fork := openBtwFork(t, i.btwDialog, "update goal", i.invalidate)
 		fork.echoToolTurn(core.ToolResult{Details: toolspkg.GoalUpdate{Status: status, Reason: "needs help"}})
-		waitBtwIdle(t, i.btwDialog)
+		fork.waitIdle(t, i.btwDialog)
 		i.btwDialog.mu.Lock()
 		tools := i.btwDialog.turns[0].Tools
 		if len(tools) != 1 || !tools[0].Done || tools[0].Error {

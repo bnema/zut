@@ -122,9 +122,6 @@ func (i *Interactive) finishShellOverlayLocked() {
 	if !i.busy {
 		i.activity.activity = activity{kind: activityIdle}
 		i.drainChatArchiveLocked()
-		if work := i.takePendingIdleWorkLocked(); len(work) > 0 {
-			go runPendingIdleWork(work)
-		}
 	}
 }
 
