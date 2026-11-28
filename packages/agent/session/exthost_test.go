@@ -279,3 +279,30 @@ func TestExtensionShutdownCancelsRunningDomainOp(t *testing.T) {
 	h.Notify("a", "info", "after")
 	session.ExtShutdown(c) // idempotent
 }
+
+func TestExtensionCommandRefreshPublishesOnlyChanges(t *testing.T) {
+	host := sessionmocks.NewMockExtensionHost(t)
+	host.EXPECT().Commands().Return(nil).Once()
+	c, ctx := extController(t, session.Deps{Extensions: host})
+	initial, err := c.Snapshot(ctx)
+	require.NoError(t, err)
+	events, err := c.Subscribe(ctx, initial.Seq)
+	require.NoError(t, err)
+	host.EXPECT().Commands().Return([]extensions.CommandInfo{{Name: "z"}, {Name: "a", Description: "late"}}).Once()
+	c.RequestExtensionCommandRefresh()
+	var event session.Event
+	select {
+	case event = <-events:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	want := []session.ExtensionCommand{{Name: "a", Description: "late"}, {Name: "z"}}
+	require.Equal(t, session.EvInfo, event.Kind)
+	require.Equal(t, want, event.Data.(session.InfoEvent).Info.ExtensionCommands)
+	require.Equal(t, want, c.Info().ExtensionCommands)
+	host.EXPECT().Commands().Return([]extensions.CommandInfo{{Name: "a", Description: "late"}, {Name: "z"}}).Once()
+	c.RequestExtensionCommandRefresh()
+	unchanged, err := c.Snapshot(ctx) // actor drains pending notifications before snapshot
+	require.NoError(t, err)
+	require.Equal(t, event.Seq, unchanged.Seq, "unchanged catalog must not publish")
+}

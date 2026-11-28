@@ -1,9 +1,11 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,8 +33,9 @@ type extState struct {
 	notes          []ownedExtNote
 	alertOwner     string
 	// commands is the actor-owned extension command catalog published in
-	// Info; refreshed at build and after ReloadExtensions.
-	commands []ExtensionCommand
+	// Info. commandsDirty is the coalesced notification under mu.
+	commands      []ExtensionCommand
+	commandsDirty bool
 }
 type ownedExtNote struct {
 	ext  string
@@ -169,6 +172,8 @@ func (c *Controller) extDrain() {
 		s.mu.Unlock()
 		return
 	}
+	commandsDirty := s.commandsDirty
+	s.commandsDirty = false
 	jobs := s.mailbox
 	s.mailbox = nil
 	owner := s.overload
@@ -177,6 +182,9 @@ func (c *Controller) extDrain() {
 		s.lastOverload = s.clock()
 	}
 	s.mu.Unlock()
+	if commandsDirty {
+		c.refreshExtensionCommands()
+	}
 	for _, job := range jobs {
 		s.mu.Lock()
 		stopped := s.stopped
@@ -472,15 +480,40 @@ func (c *Controller) ReloadExtensions(ctx context.Context) error {
 		}
 	}
 	c.ExtensionHooks().Notify("extensions", level, message)
-	commands := extensionCatalog(c.deps.Extensions)
-	if callErr := c.call(ctx, func() {
-		c.ext.commands = commands
-		c.updateInfo()
-		c.publish(EvInfo, InfoEvent{Info: c.Info()})
-	}); callErr != nil && err == nil {
+	if callErr := c.call(ctx, c.refreshExtensionCommands); callErr != nil && err == nil {
 		err = callErr
 	}
 	return err
+}
+
+// RequestExtensionCommandRefresh wakes the actor without waiting for it.
+func (c *Controller) RequestExtensionCommandRefresh() {
+	s := &c.ext
+	s.mu.Lock()
+	if s.stopped || s.commandsDirty {
+		s.mu.Unlock()
+		return
+	}
+	s.commandsDirty = true
+	s.mu.Unlock()
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (h extHooks) CommandsChanged() { h.c.RequestExtensionCommandRefresh() }
+
+// refreshExtensionCommands snapshots the manager on the actor so reload and
+// registration notifications cannot apply out-of-order catalogs.
+func (c *Controller) refreshExtensionCommands() {
+	commands := extensionCatalog(c.deps.Extensions)
+	if slices.Equal(c.ext.commands, commands) {
+		return
+	}
+	c.ext.commands = commands
+	c.updateInfo()
+	c.publish(EvInfo, InfoEvent{Info: c.Info()})
 }
 
 // extensionCatalog snapshots the registered extension commands; nil when
@@ -493,6 +526,12 @@ func extensionCatalog(host ExtensionHost) []ExtensionCommand {
 	for _, cmd := range host.Commands() {
 		out = append(out, ExtensionCommand{Name: cmd.Name, Description: cmd.Description})
 	}
+	slices.SortFunc(out, func(a, b ExtensionCommand) int {
+		if n := cmp.Compare(a.Name, b.Name); n != 0 {
+			return n
+		}
+		return cmp.Compare(a.Description, b.Description)
+	})
 	return out
 }
 

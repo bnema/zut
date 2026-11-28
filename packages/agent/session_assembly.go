@@ -140,6 +140,12 @@ func BindSessionHooks(deps session.Deps, hooks extensions.HostHooks, confirmer c
 	}
 	host.bind.setAsker(asker)
 	host.bind.setHooks(hooks)
+	// Register first, then reconcile once to cover changes between the
+	// controller's initial snapshot and binding.
+	if target, ok := hooks.(interface{ CommandsChanged() }); ok && host.Manager != nil {
+		host.SetOnCommandsChanged(target.CommandsChanged)
+		target.CommandsChanged()
+	}
 	return nil
 }
 
