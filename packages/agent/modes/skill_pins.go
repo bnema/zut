@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/skills"
@@ -14,27 +13,16 @@ import (
 // skillPinState is the client view of the session's skills and pinned-skill
 // preload. The session owns the preload (Info.SkillPins) and the catalogue
 // (SkillList); this keeps the last list fetched for the attached session, for
-// the /skills picker, the /skill: suggester and /skill:<name> expansion, plus
-// the raw drafts submitted while pins were pending so input history can show
-// them instead of their expansion. Guarded by i.mu.
-//
-// The list is fetched on /skills, on every new /skill: autocomplete, after a
-// pin toggle and when /skill:<name> misses it; a session cwd change (Info,
-// from any client), /reload-ext and session switches drop it. Drafts belong
-// to the attached session and are cleared on a switch. Between fetches it may be stale, for example after a
-// SKILL.md edit, until the next of those refreshes.
+// the /skills picker, the /skill: suggester and /skill:<name> expansion.
+// Guarded by i.mu. Workspace changes, reloads and session switches drop it.
 type skillPinState struct {
 	list   []*skills.Skill
 	gen    uint64 // sessionGen the list belongs to
 	listOK bool
 	// drops counts dropSkillListLocked calls, so a list fetched before a
 	// drop is not cached after it.
-	drops  uint64
-	drafts []string
+	drops uint64
 }
-
-// maxPinnedDrafts bounds the raw drafts remembered for input history.
-const maxPinnedDrafts = 8
 
 const skillListUnsupported = "daemon too old to list skills; run \"zut daemon restart\""
 
@@ -53,18 +41,18 @@ func (i *Interactive) dropSkillListLocked() {
 	i.skillPins.drops++
 }
 
-// resetSkillPinsLocked forgets the list and drafts of the previous session
+// resetSkillPinsLocked forgets the list of the previous session
 // on a session switch. The caller holds i.mu.
 func (i *Interactive) resetSkillPinsLocked() {
 	i.dropSkillListLocked()
-	i.skillPins.drafts = nil
 }
 
 // startSkillListLocked lists the session's skills off the render loop and
 // runs apply on the loop, without i.mu, unless the attached session changed
-// meanwhile. A successful result refreshes the cache first. The caller holds
-// i.mu.
+// or the reply is for another workspace. A successful result refreshes the
+// cache first. The caller holds i.mu.
 func (i *Interactive) startSkillListLocked(apply func(list []*skills.Skill, res session.SkillList, err error)) {
+	cwd := i.portInfo.CWD
 	gen, drops, port, parent := i.sessionGen, i.skillPins.drops, i.port, i.runCtx
 	if port == nil {
 		return
@@ -80,7 +68,12 @@ func (i *Interactive) startSkillListLocked(apply func(list []*skills.Skill, res 
 		select {
 		case i.loopCalls <- func() {
 			i.mu.Lock()
-			if gen != i.sessionGen {
+			// Older daemons omit CWD; use the workspace at dispatch for those.
+			replyCWD := res.CWD
+			if replyCWD == "" {
+				replyCWD = cwd
+			}
+			if gen != i.sessionGen || (err == nil && replyCWD != i.portInfo.CWD) {
 				i.mu.Unlock()
 				return
 			}
@@ -302,34 +295,4 @@ func (i *Interactive) addSkillPinWarningsLocked(warnings []string) {
 			i.reloadErrors = append(i.reloadErrors, w)
 		}
 	}
-}
-
-// recordPinnedDraftLocked remembers a raw user draft submitted while pins
-// are pending: the session folds them into one of these drafts. The caller
-// holds i.mu.
-func (i *Interactive) recordPinnedDraftLocked(in session.Input) {
-	p := i.portInfo.SkillPins
-	if p == nil || len(p.Pending) == 0 || in.HostEvent || in.NoSkillPins || in.Origin != session.InputOriginUser || in.Text == "" {
-		return
-	}
-	i.skillPins.drafts = append(i.skillPins.drafts, in.Text)
-	if n := len(i.skillPins.drafts); n > maxPinnedDrafts {
-		i.skillPins.drafts = slices.Clone(i.skillPins.drafts[n-maxPinnedDrafts:])
-	}
-}
-
-// rawPinnedDraft maps a transcript prompt expanded with pinned skills back to
-// the draft the user typed. Only a prompt starting with the preload header and
-// ending with the request marker and a recorded draft is mapped, so user text
-// resembling a preamble is never changed.
-func rawPinnedDraft(text string, drafts []string) string {
-	if !strings.HasPrefix(text, skills.PreloadPromptHeader) {
-		return text
-	}
-	for _, d := range drafts {
-		if strings.HasSuffix(text, skills.PreloadPromptRequestMarker+d) {
-			return d
-		}
-	}
-	return text
 }

@@ -177,19 +177,11 @@ func TestInputHistoryShowsRawPinnedDraft(t *testing.T) {
 	selected := []*skills.Skill{{Name: "review", Body: "Inspect carefully."}}
 	lookalike := skills.PreloadPromptHeader + "user-written text"
 	msgs := []provider.Message{
-		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: skills.PreloadPrompt(selected, "user draft")}}},
+		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: skills.PreloadPrompt(selected, "user draft")}}, Meta: map[string]string{session.SkillPinsRawMetaKey: "user draft"}},
 		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: lookalike}}},
 		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: skills.PreloadPrompt(selected, "unrecorded")}}},
 	}
 	i := newHistoryPortInteractive(t, msgs, InteractiveConfig{})
-	i.mu.Lock()
-	i.portInfo = pinnedInfo(session.PinnedSkill{Name: "review"})
-	i.recordPinnedDraftLocked(session.Input{Text: "user draft", Origin: session.InputOriginUser})
-	i.recordPinnedDraftLocked(session.Input{Text: "generated", Origin: session.InputOriginUser, NoSkillPins: true})
-	i.portInfo = session.Info{}
-	i.recordPinnedDraftLocked(session.Input{Text: "after pins", Origin: session.InputOriginUser})
-	require.Equal(t, []string{"user draft"}, i.skillPins.drafts)
-	i.mu.Unlock()
 	history := i.inputHistory()
 	require.Equal(t, []string{"user draft", lookalike, skills.PreloadPrompt(selected, "unrecorded")}, history)
 }
@@ -214,34 +206,26 @@ func TestSkillListCacheDroppedOnCWDChange(t *testing.T) {
 	require.False(t, ok, "a cwd change drops the list")
 }
 
-// A list fetched before a drop is shown to its caller but not cached.
-func TestSkillListFetchedBeforeDropIsNotCached(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().SkillList(mock.Anything).Return(reviewSkillList(), nil).Once()
-	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", CWD: "/a"}}, InteractiveConfig{})
-	i.openSkillsDialog()
-	i.mu.Lock()
-	i.applyInfoLocked(session.Info{ID: "s1", CWD: "/b"})
-	i.mu.Unlock()
-	runLoopCall(t, i)
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	_, ok := i.cachedSkillsLocked()
-	require.False(t, ok)
-}
-
-// Pinned drafts belong to the attached session and go with it.
-func TestPinnedDraftsClearedOnSessionSwitch(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
-	i := newQueuePortInteractive(t, port, session.Snapshot{Info: pinnedInfo(session.PinnedSkill{Name: "review"})}, InteractiveConfig{})
-	i.mu.Lock()
-	i.recordPinnedDraftLocked(session.Input{Text: "draft", Origin: session.InputOriginUser})
-	require.Equal(t, []string{"draft"}, i.skillPins.drafts)
-	i.mu.Unlock()
-	next := sessionmocks.NewMockPort(t)
-	i.applySessionResult(context.Background(), sessionResult{kind: sessionResultSwitch, gen: i.sessionGen, id: "next", port: next, events: make(chan session.Event), cancel: func() {},
-		snap: session.Snapshot{Info: session.Info{ID: "next"}}})
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	require.Empty(t, i.skillPins.drafts)
+func TestSkillListDropsStaleWorkspaceReply(t *testing.T) {
+	for _, action := range []string{"picker", "expand"} {
+		t.Run(action, func(t *testing.T) {
+			port := sessionmocks.NewMockPort(t)
+			stale := reviewSkillList()
+			stale.CWD = "/a"
+			port.EXPECT().SkillList(mock.Anything).Return(stale, nil).Once()
+			i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", CWD: "/b"}}, InteractiveConfig{})
+			if action == "picker" {
+				i.openSkillsDialog()
+			} else {
+				i.expandSkillSlash(context.Background(), "/skill:review draft")
+			}
+			runLoopCall(t, i)
+			i.mu.Lock()
+			defer i.mu.Unlock()
+			_, ok := i.cachedSkillsLocked()
+			require.False(t, ok)
+			require.False(t, i.skillsDialog.Active())
+			port.AssertNotCalled(t, "Submit", mock.Anything, mock.Anything)
+		})
+	}
 }

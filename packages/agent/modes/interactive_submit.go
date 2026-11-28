@@ -49,7 +49,6 @@ func (i *Interactive) portSubmitGenerated(ctx context.Context, text string) {
 func (i *Interactive) portSubmitInput(ctx context.Context, in session.Input) {
 	i.mu.Lock()
 	i.requestNextPromptDismissalLocked()
-	i.recordPinnedDraftLocked(in)
 	i.mu.Unlock()
 	i.invalidate()
 	port := i.SessionPort()
