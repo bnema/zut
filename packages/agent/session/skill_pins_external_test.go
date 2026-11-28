@@ -80,6 +80,9 @@ func newPinHarness(t *testing.T, deps session.Deps) *pinHarness {
 	}).Maybe()
 	builder := sessionmocks.NewMockAgentBuilder(t)
 	builder.EXPECT().BuildAgent().Return(core.NewAgent(client, "m", "", nil), "test", "m", nil).Once()
+	if deps.SessionStore != nil {
+		builder.EXPECT().BuildAgent().Return(core.NewAgent(client, "m", "", nil), "test", "m", nil).Once()
+	}
 	deps.AgentBuilder = builder
 	deps.CWD = "/proj"
 	deps.InitialTitle = "pinned"

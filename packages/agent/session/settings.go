@@ -278,9 +278,21 @@ func (c *Controller) ChangeCWD(ctx context.Context, path string) error {
 			return err
 		}
 		c.deps.CWD = path
+		// The store has staged a fresh agent. Do not carry the old transcript over.
+		if err := c.setAgent(nil); err != nil {
+			return err
+		}
+		c.turn.projection.Usage = provider.Usage{}
+		c.turn.projection.ContextUsed, c.turn.projection.ContextMax = 0, 0
+		c.turn.projection.Limits = provider.SubscriptionLimits{}
+		buildErr := c.ensureAgent()
+		c.publish(EvMessagesReplaced, MessagesReplacedEvent{})
 		// Like /clear, a new directory prepares its own pins again.
 		if !c.deps.Headless {
 			c.armSkillPins()
+		}
+		if buildErr != nil {
+			return fmt.Errorf("directory changed, but adopt rebuilt agent: %w", buildErr)
 		}
 		if c.deps.ToolRefresher != nil {
 			return refreshApplied(c.deps.ToolRefresher.RefreshTools())

@@ -26,11 +26,23 @@ import (
 )
 
 // sessionAssemblyProvider is an OpenAI-compatible streaming endpoint; the
-// assembly never needs a turn, so it only answers with a final message.
+// assembly tests only need a final message.
 func sessionAssemblyProvider(t *testing.T) *httptest.Server {
 	t.Helper()
+	return sessionAssemblyRecordingProvider(t, nil)
+}
+
+func sessionAssemblyRecordingProvider(t *testing.T, requests chan<- string) *httptest.Server {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
+		body, _ := io.ReadAll(r.Body)
+		if requests != nil {
+			select {
+			case requests <- string(body):
+			case <-r.Context().Done():
+				return
+			}
+		}
 		w.Header().Set("content-type", "text/event-stream")
 		chunk := map[string]any{
 			"choices": []any{map[string]any{"index": 0, "delta": map[string]string{"content": "done"}, "finish_reason": "stop"}},
@@ -152,6 +164,51 @@ func TestSessionAssemblyPublishesLaunchState(t *testing.T) {
 	require.True(t, *c.Info().Jailed)
 	require.NoError(t, c.SetJail(ctx, false))
 	require.False(t, deps.Sandbox.Locked())
+}
+
+func TestSessionAssemblyChangeCWDFreshTranscript(t *testing.T) {
+	sessionAssemblyEnv(t)
+	requests := make(chan string, 2)
+	server := sessionAssemblyRecordingProvider(t, requests)
+	deps, _ := newTestSessionDeps(t, session.CreateSpec{CWD: t.TempDir(), Env: []string{}, Args: sessionAssemblyArgs(server)})
+	deps.InitialTitle = "Workspace test" // Keep title generation off the provider.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	c := session.NewController(ctx, deps)
+	defer func() { cancel(); <-c.Done() }()
+
+	prompt := func(text string) string {
+		t.Helper()
+		snap, err := c.Snapshot(ctx)
+		require.NoError(t, err)
+		subCtx, unsubscribe := context.WithCancel(ctx)
+		defer unsubscribe()
+		events, err := c.Subscribe(subCtx, snap.Seq)
+		require.NoError(t, err)
+		require.NoError(t, c.Submit(ctx, session.Input{Text: text, Origin: session.InputOriginUser}))
+		require.Equal(t, "done", waitAssistantText(t, ctx, events))
+		// The streamed turn_end precedes the actor's idle transition.
+		for {
+			ev := nextEvent(t, events)
+			if info, ok := ev.Data.(session.InfoEvent); ok && info.Info.Activity.Kind == "idle" {
+				break
+			}
+		}
+		select {
+		case body := <-requests:
+			require.Contains(t, body, text)
+			return body
+		case <-ctx.Done():
+			t.Fatal("no provider request:", ctx.Err())
+			return ""
+		}
+	}
+
+	const first = "first workspace transcript marker"
+	prompt(first)
+	newCWD := t.TempDir()
+	require.NoError(t, c.ChangeCWD(ctx, newCWD))
+	require.Equal(t, newCWD, c.Info().CWD)
+	require.NotContains(t, prompt("second workspace transcript marker"), first)
 }
 
 // CreateSpec.Jail overrides jail_by_default in both directions before the

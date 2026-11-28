@@ -1159,7 +1159,8 @@ func (s sessionFileStore) ChangeCWD(path string) error {
 		a.extMgr.EmitSessionEvent("session_opened", sessionContext(newSess), newStates)
 	}
 	if oldCloseErr != nil {
-		return fmt.Errorf("close current session: %w", oldCloseErr)
+		// The workspace switch is committed; the controller must adopt a.next.
+		slog.Warn("close previous session after changing directory", "error", oldCloseErr)
 	}
 	return nil
 }

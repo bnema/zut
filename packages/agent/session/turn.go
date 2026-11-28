@@ -712,7 +712,7 @@ func (c *Controller) ensureAgent() error {
 	if c.deps.AgentBuilder == nil {
 		return errors.New("session agent builder unavailable")
 	}
-	ag, _, _, err := c.deps.AgentBuilder.BuildAgent()
+	ag, p, m, err := c.deps.AgentBuilder.BuildAgent()
 	if err != nil {
 		return err
 	}
@@ -720,6 +720,7 @@ func (c *Controller) ensureAgent() error {
 		return errors.New("session agent builder returned nil")
 	}
 	c.turn.agent = ag
+	c.deps.Provider, c.deps.Model = p, m
 	if c.deps.AuthMethod != nil && c.authMethod() != c.Info().AuthMethod {
 		c.publishTurnInfo()
 	}

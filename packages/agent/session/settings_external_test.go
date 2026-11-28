@@ -2,12 +2,13 @@ package session_test
 
 import (
 	"context"
-	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
-	"github.com/stretchr/testify/require"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/bnema/zut/packages/agent/session"
+	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/stretchr/testify/require"
 )
 
 func TestSettingsCWDAndTitlePersistence(t *testing.T) {
@@ -21,13 +22,31 @@ func TestSettingsCWDAndTitlePersistence(t *testing.T) {
 	store.EXPECT().CurrentGoal().Return(nil).Maybe()
 	store.EXPECT().CurrentPlan().Return(nil).Maybe()
 	store.EXPECT().CurrentGoalHistory().Return(nil).Maybe()
-	store.EXPECT().ChangeCWD(target).Return(nil).Once()
+	change := store.EXPECT().ChangeCWD(target).Return(nil).Once()
 	store.EXPECT().PersistTitle("Useful title").Return(nil).Once()
 	refresh := sessionmocks.NewMockToolRefresher(t)
 	refresh.EXPECT().RefreshTools().Return(nil).Once()
-	c := session.NewController(ctx, session.Deps{CWD: base, SessionStore: store, ToolRefresher: refresh})
+	builder := sessionmocks.NewMockAgentBuilder(t)
+	initial := builder.EXPECT().BuildAgent().Return(opsAgent(t, "old"), "old-provider", "old", nil).Once()
+	switched := builder.EXPECT().BuildAgent().Return(opsAgent(t, "new"), "new-provider", "new", nil).Once()
+	change.NotBefore(initial)
+	switched.NotBefore(change)
+	c := session.NewController(ctx, session.Deps{CWD: base, SessionStore: store, ToolRefresher: refresh, AgentBuilder: builder})
 	defer func() { cancel(); <-c.Done() }()
+	before, err := c.Snapshot(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "old", before.Info.Model)
+	events, err := c.Subscribe(ctx, before.Seq)
+	require.NoError(t, err)
 	require.NoError(t, c.ChangeCWD(ctx, "child"))
+	select {
+	case ev := <-events:
+		require.Equal(t, session.EvMessagesReplaced, ev.Kind)
+	case <-ctx.Done():
+		t.Fatal("no transcript replacement event:", ctx.Err())
+	}
+	require.Equal(t, "new-provider", c.Info().Provider)
+	require.Equal(t, "new", c.Info().Model)
 	require.Equal(t, target, c.Info().CWD)
 	require.NoError(t, c.SetTitle(ctx, "Useful title"))
 	require.Equal(t, "Useful title", c.Info().Title)
