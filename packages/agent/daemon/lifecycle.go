@@ -533,7 +533,9 @@ func (d *Daemon) stopTimeout() time.Duration {
 }
 
 // changeCWD serializes the workspace switch and lock handoff with fork,
-// resume, and close operations.
+// resume, and close operations. Like create, it holds opMu across the agent
+// rebuild, so other lifecycle operations wait for it; that keeps the path and
+// lock registry consistent.
 func (d *Daemon) changeCWD(ctx context.Context, c *client, id session.ID, path string) error {
 	d.opMu.Lock()
 	defer d.opMu.Unlock()
