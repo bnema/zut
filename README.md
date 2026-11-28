@@ -709,7 +709,7 @@ Without spawn permission, metadata is omitted; the proactive interactive primary
 - **lsp in main session:** on by default; `lsp_enabled` enables built-in `lsp` and code diagnostics.
 - **lsp in sub-agents:** on by default; `subagent_lsp_enabled` applies to newly started children.
 - **auto-compact threshold:** `off`, `70%`, `80%`, `85%` (default), `90%`, or `95%` of advertised model context; `auto_compact_threshold`. Controls before/after interactive-turn compaction. Accounting includes uncached input plus provider cache reads/writes, so cached turns still qualify. See `/compact` for recovery, handoff, and cancellation rules; `off` disables only percentage triggers.
-- **jail new sessions by default:** off by default; `jail_by_default` confines new interactive, print, JSON, RPC, and background agents to their cwd and updates the current interactive session immediately. `/jail` and `/unjail` override only that session, not the default.
+- **jail new sessions by default:** off by default; `jail_by_default` confines new interactive, print, JSON, RPC, and background agents to their cwd and updates the current interactive session immediately. `/jail` and `/unjail` apply to the current session and the sessions that follow it (`/clear`, fork, resume), not to the default.
 - **show loaded resources at startup:** off by default; immediate; `show_instructions_at_startup`. Compact sections above the transcript list the active Zutfile agent (`zut run`), loaded `AGENTS.md` paths, extensions, and user-installed skills, excluding built-ins.
 - **TUI settings:** sub-view ordered status, working spinner, input, subagent operations. **Input style:** `plain` (default prompt line), `lines` (separators above/below), or `block` (user-bubble style). **Status position:** model/usage/cwd above or below input. **Working spinner position:** busy spinner above or below input. Immediate; keys `tui_input_style`, `tui_status_position`, `tui_working_position`.
 - **reasoning level:** off, minimum, low, medium, high, xhigh, max; saved in `config.json`, effective next call. Selector shows only distinct supported levels; non-reasoning models offer only `off`. Opt-in `max` is native on GPT-5.6 and adaptive-thinking Claude; other backends clamp to highest accepted effort. `/reasoning` opens it; `Ctrl+R` cycles supported levels.
@@ -778,7 +778,7 @@ Roots an accident-prevention sandbox at the status-bar cwd:
 - `worktree`: repository root, Git metadata, and resolved destination must all stay inside.
 - `bash`: rejects obvious escapes (`sudo`, `rm -rf /`, leading `cd /`, `cd ..`, `cd ~`, `chmod -R`, `dd of=/`, and similar), plus outside-pointing shell arguments/redirections.
 
-Status shows `jailed, ~/your/cwd`. Persist across launches with `/settings` → **jail new sessions by default**; `/unjail` unlocks only the current session.
+Status shows `jailed, ~/your/cwd`. Persist across launches with `/settings` → **jail new sessions by default**; `/unjail` unlocks the current session and the sessions that follow it (`/clear`, fork, resume), but does not change that setting.
 
 This is not a hard security boundary. For real isolation, run zut in docker or a proper sandbox.
 

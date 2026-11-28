@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/bnema/zut/packages/agent/extproto"
 	"github.com/bnema/zut/packages/agent/session"
@@ -21,6 +22,21 @@ func statusErrOf(i *Interactive) string {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return i.statusErr
+}
+
+// waitStatusErr re-checks the status line on each redraw request. The
+// Interactive has no Run loop here, so the dirty channel only wakes the test;
+// ReportError sets statusErr before it invalidates.
+func waitStatusErr(t *testing.T, i *Interactive, want string) {
+	t.Helper()
+	timeout := time.After(5 * time.Second)
+	for statusErrOf(i) != want {
+		select {
+		case <-i.dirty:
+		case <-timeout:
+			t.Fatalf("status error = %q, want %q", statusErrOf(i), want)
+		}
+	}
 }
 
 // A catalogued extension command typed in the editor reaches the session.
@@ -55,16 +71,14 @@ func TestUnknownCommandWithCatalogAsksSession(t *testing.T) {
 	unknown := errors.New("zut daemon: unknown extension command: nope")
 	port.EXPECT().InvokeExtensionCommand(mock.Anything, "nope", "").Return(unknown).Once()
 	i.runSlash(context.Background(), "/nope")
-	waitFor(t, "runSlash unknown status", func() bool { return statusErrOf(i) == "unknown command: /nope" })
+	waitStatusErr(t, i, "unknown command: /nope")
 
 	port.EXPECT().InvokeExtensionCommand(mock.Anything, "nope", "arg").Return(unknown).Once()
 	i.mu.Lock()
 	i.ed.SetValue("/nope arg")
 	i.mu.Unlock()
 	i.handleSubmit(context.Background())
-	waitFor(t, "submit unknown status", func() bool {
-		return statusErrOf(i) == "unknown command /nope — type /help to see the list"
-	})
+	waitStatusErr(t, i, "unknown command /nope — type /help to see the list")
 
 	// A late-registered command runs even though the catalog lacks it.
 	called := make(chan struct{})

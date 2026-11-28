@@ -100,9 +100,29 @@ func (h *pinHarness) next(t *testing.T) pinStream {
 	}
 }
 
+// waitIdle returns once the session reports idle. The snapshot's sequence
+// anchors the subscription, so an idle EvInfo published after it is not missed.
 func (h *pinHarness) waitIdle(t *testing.T) {
 	t.Helper()
-	require.Eventually(t, func() bool { return h.c.Info().Run == session.RunStateIdle }, 5*time.Second, time.Millisecond)
+	snap, err := h.c.Snapshot(h.ctx)
+	require.NoError(t, err)
+	if snap.Info.Run == session.RunStateIdle {
+		return
+	}
+	ctx, cancel := context.WithCancel(h.ctx)
+	defer cancel()
+	events, err := h.c.Subscribe(ctx, snap.Seq)
+	require.NoError(t, err)
+	for {
+		select {
+		case ev := <-events:
+			if ev.Kind == session.EvInfo && ev.Data.(session.InfoEvent).Info.Run == session.RunStateIdle {
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal("session did not become idle")
+		}
+	}
 }
 
 // run submits in, finishes its turn and returns the text the provider saw.
