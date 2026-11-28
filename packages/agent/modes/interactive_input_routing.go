@@ -716,7 +716,7 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 			break
 		}
 		// Esc takes back a command parked behind the turn it cancels.
-		if i.discardPendingSlashes(i.sessionGen, nil) {
+		if i.discardPendingSlashes(i.sessionGen, i.pendingSlashSeq, nil) {
 			i.mu.Lock()
 			i.statusOK, i.statusErr = "command cancelled", ""
 			i.mu.Unlock()

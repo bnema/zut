@@ -193,6 +193,7 @@ const cancellingSlashStatus = "cancelling current turn…"
 
 type pendingSlash struct {
 	gen uint64
+	seq uint64
 	cmd string
 	run func() bool
 }
@@ -216,10 +217,12 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 	// The same command typed again while parked would run twice on idle
 	// (two /clear calls for one session); keep the first.
 	if !slices.ContainsFunc(i.pendingSlashes, func(p pendingSlash) bool { return p.gen == gen && p.cmd == cmd }) {
-		i.pendingSlashes = append(i.pendingSlashes, pendingSlash{gen: gen, cmd: cmd, run: func() bool {
+		i.pendingSlashSeq++
+		i.pendingSlashes = append(i.pendingSlashes, pendingSlash{gen: gen, seq: i.pendingSlashSeq, cmd: cmd, run: func() bool {
 			return i.executeSlash(ctx, cmd, head, args)
 		}})
 	}
+	upTo := i.pendingSlashSeq
 	i.statusOK, i.statusErr = cancellingSlashStatus, ""
 	i.mu.Unlock()
 
@@ -234,9 +237,12 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 			if err := port.Abort(callCtx); err != nil {
 				// The turn keeps running: drop what waited on it rather than
 				// firing it unprompted much later.
+				// Commands parked later sent their own Abort and stay.
 				select {
 				case i.loopCalls <- func() {
-					i.discardPendingSlashes(gen, fmt.Errorf("abort: %w", err))
+					if !i.discardPendingSlashes(gen, upTo, fmt.Errorf("abort: %w", err)) {
+						i.reportSessionError(gen, fmt.Errorf("abort: %w", err))
+					}
 				}:
 				case <-ctx.Done():
 				}
@@ -283,16 +289,24 @@ func (i *Interactive) turnActiveLocked() bool {
 	return i.busy && i.portInfo.Activity.Kind != session.ActivityKindWaitingResidents
 }
 
-// discardPendingSlashes drops the commands parked for session gen and
-// reports why. It returns whether any were dropped. Run loop only.
-func (i *Interactive) discardPendingSlashes(gen uint64, reason error) bool {
+// discardPendingSlashes drops the commands parked for session gen up to
+// sequence upTo and reports why. It returns whether any were dropped. Run
+// loop only.
+func (i *Interactive) discardPendingSlashes(gen, upTo uint64, reason error) bool {
 	i.mu.Lock()
-	if gen != i.sessionGen || len(i.pendingSlashes) == 0 {
+	if gen != i.sessionGen {
 		i.mu.Unlock()
 		return false
 	}
-	clear(i.pendingSlashes)
-	i.pendingSlashes = nil
+	before := len(i.pendingSlashes)
+	i.pendingSlashes = slices.DeleteFunc(i.pendingSlashes, func(p pendingSlash) bool { return p.seq <= upTo })
+	if len(i.pendingSlashes) == before {
+		i.mu.Unlock()
+		return false
+	}
+	if len(i.pendingSlashes) == 0 {
+		i.pendingSlashes = nil
+	}
 	if reason != nil {
 		i.statusOK, i.statusErr = "", reason.Error()+"; command dropped"
 	} else if i.statusOK == cancellingSlashStatus {
@@ -1153,7 +1167,8 @@ func (i *Interactive) portForkSession(upTo int) {
 // portOpenFork opens the fork-point picker over the daemon transcript.
 func (i *Interactive) portOpenFork() {
 	i.mu.Lock()
-	busy := i.busy || i.sessionLoading
+	// Background residents alone do not block a fork (see runSlash).
+	busy := i.turnActiveLocked() || i.sessionLoading
 	msgs := i.view.Messages
 	if busy {
 		i.statusErr, i.statusOK = "fork: wait until the current turn finishes", ""

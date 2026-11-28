@@ -303,6 +303,35 @@ func TestCancellingSlashDroppedWhenAbortFails(t *testing.T) {
 	require.Equal(t, "abort: boom; command dropped", statusErrOf(i))
 }
 
+// A failed Abort drops only the commands parked before it; one parked later
+// (with its own successful Abort) still runs. With nothing left to drop, the
+// error is still shown.
+func TestFailedAbortKeepsLaterParkedSlash(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}}, InteractiveConfig{Client: newMockSessionClient(t)})
+	first, release := make(chan struct{}), make(chan struct{})
+	port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(first); <-release; return errors.New("boom") }).Once()
+	i.runSlash(context.Background(), "/clear")
+	waitSignal(t, first, "first Abort")
+	second := make(chan struct{})
+	port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(second); return nil }).Once()
+	i.runSlash(context.Background(), "/compact")
+	waitSignal(t, second, "second Abort")
+	close(release)
+	runLoopCall(t, i)
+	require.Len(t, i.pendingSlashes, 1)
+	require.Equal(t, "/compact", i.pendingSlashes[0].cmd)
+
+	// Esc empties the queue; a later failure then only reports.
+	handled, _ := i.handleGlobalKey(context.Background(), tui.Key{Kind: tui.KeyEsc})
+	require.True(t, handled)
+	port.EXPECT().Abort(mock.Anything).Return(errors.New("late")).Once()
+	i.runSlash(context.Background(), "/model")
+	i.handleGlobalKey(context.Background(), tui.Key{Kind: tui.KeyEsc})
+	runLoopCall(t, i)
+	require.Equal(t, "abort: late", statusErrOf(i))
+}
+
 // Typing the same command twice while it is parked runs it once on idle.
 func TestCancellingSlashParkedOnce(t *testing.T) {
 	port := sessionmocks.NewMockPort(t)

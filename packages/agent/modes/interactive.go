@@ -477,6 +477,7 @@ type Interactive struct {
 	ctrlCExit         bool
 	activity          agentActivity
 	pendingSlashes    []pendingSlash
+	pendingSlashSeq   uint64 // last sequence given to a parked command
 	dirty             chan struct{}
 	renderScheduler   atomic.Pointer[latestFrameScheduler]
 	renderRevision    atomic.Uint64
