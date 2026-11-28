@@ -221,7 +221,9 @@ skill bodies.
 
 When `change_cwd` opens a new transcript, the daemon moves its file lock and
 live fork-parent lookup to the new `Info.SessionPath`. The previous transcript
-is no longer registered as a live fork parent.
+is no longer registered as a live fork parent. If the new lock cannot be
+taken, the directory change still applies and the reply is an error containing
+`directory changed, but lock session file`.
 
 Busy `submit` calls with `mode: "auto"` steer human (`user` or `telegram`)
 input into the active turn at the next safe model/tool boundary. Hidden context,

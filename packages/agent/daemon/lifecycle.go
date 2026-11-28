@@ -555,15 +555,18 @@ func (d *Daemon) changeCWD(ctx context.Context, c *client, id session.ID, path s
 	if parentPath == e.parentPath {
 		return err
 	}
+	// The session now writes newPath: register it as the live fork parent and
+	// release the old transcript even when the new lock cannot be taken, so
+	// the registry never points at a closed file.
 	lock, lockErr := lockSessionFile(newPath)
-	if lockErr != nil {
-		d.log.Warn("move session file lock after changing directory", "session", id, "err", lockErr)
-		return err
-	}
 	old := e.lock
 	e.lock, e.parentPath = lock, parentPath
 	if closeErr := old.Close(); closeErr != nil {
 		d.log.Warn("release previous session file lock", "session", id, "err", closeErr)
+	}
+	if lockErr != nil {
+		d.log.Warn("lock session file after changing directory", "session", id, "err", lockErr)
+		return errors.Join(err, fmt.Errorf("directory changed, but lock session file: %w", lockErr))
 	}
 	return err
 }
