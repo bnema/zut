@@ -136,10 +136,12 @@ selection still resolve catalog metadata for models hidden from the picker.
 Discovery also adds available models missing from the static catalog, built
 from the advertised name, token limits, endpoints, and reasoning efforts.
 The advertised endpoint selects the API: Messages, then Responses, then Chat
-Completions. Models without token limits are not added. Static entries keep
-their curated metadata, and added models show no pricing. A saved Copilot
-model that is not in the static catalog triggers one discovery at startup
-before zut falls back to the default.
+Completions. The context window uses the prompt limit when it is smaller.
+Models without token limits are not added. Static entries keep their curated
+metadata, and added models show no pricing. A saved Copilot model that is not
+in the static catalog triggers one discovery at startup, with the resolved
+credential, before zut falls back to the default. An explicit `--model` does
+not trigger it.
 
 The default Copilot model is `claude-sonnet-5`. User model overrides retain
 Copilot protocol defaults unless an explicit API or `reasoningLevelMap` overrides

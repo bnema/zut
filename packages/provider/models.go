@@ -852,8 +852,10 @@ func SetModelAvailability(provider string, ids []string) {
 // SetAccountModels atomically replaces a provider's account availability and
 // its discovered catalog additions. Discovered models only add IDs that no
 // other catalog source defines, and entries for other providers are ignored.
-// A nil ids slice clears both the restriction and the additions. Like
-// SetModelAvailability, this state is memory-only.
+// models should be a subset of ids: the availability filter hides the rest
+// from the picker, although FindModel still resolves them. A nil ids slice
+// clears both the restriction and the additions. Like SetModelAvailability,
+// this state is memory-only.
 func SetAccountModels(providerID string, ids []string, models []Model) {
 	activeMu.Lock()
 	defer activeMu.Unlock()

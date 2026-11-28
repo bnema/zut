@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bnema/zut/packages/agent/config"
@@ -20,6 +21,9 @@ var (
 	discoverOllamaFn     = provider.DiscoverOllama
 	discoverCopilotFn    = provider.DiscoverCopilotModels
 	modelCatalogMu       sync.Mutex
+	// copilotRestoreAttempted limits the synchronous startup discovery to one
+	// attempt per process; later resolutions rely on the background refresh.
+	copilotRestoreAttempted atomic.Bool
 )
 
 // ModelCachePath returns the on-disk location of the merged model cache.
@@ -375,15 +379,36 @@ func RefreshModelsAsync(explicitProvider, explicitAPIKey string, explicitBaseURL
 func refreshCopilotModelAvailability() {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	refreshCopilotModels(ctx)
-}
-
-func refreshCopilotModels(ctx context.Context) {
 	cred, _, err := resolveCredentialForBackground(ctx, provider.ProviderGitHubCopilot)
 	if err != nil || cred == "" {
 		provider.SetAccountModels(provider.ProviderGitHubCopilot, nil, nil)
 		return
 	}
+	refreshCopilotModels(ctx, cred)
+}
+
+// restoreCopilotSavedModel makes a saved, account-discovered Copilot model
+// resolvable before the background refresh finishes. It uses the credential
+// that resolution already found, runs only for the persisted selection (not an
+// explicit --model), and at most once per process.
+func restoreCopilotSavedModel(args Args, model, cred string) {
+	if strings.TrimSpace(args.Model) != "" || strings.TrimSpace(model) == "" || cred == "" {
+		return
+	}
+	if _, err := provider.FindModel(provider.ProviderGitHubCopilot, model); err == nil {
+		return
+	}
+	if !copilotRestoreAttempted.CompareAndSwap(false, true) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	refreshCopilotModels(ctx, cred)
+}
+
+// refreshCopilotModels replaces the Copilot account snapshot. A failed
+// discovery keeps the previous snapshot.
+func refreshCopilotModels(ctx context.Context, cred string) {
 	found, err := discoverCopilotFn(ctx, cred)
 	if err != nil {
 		return

@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestParseCopilotAvailableModels(t *testing.T) {
+func TestParseCopilotModelsAvailability(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
 		fallback   bool
@@ -21,7 +21,7 @@ func TestParseCopilotAvailableModels(t *testing.T) {
 		{"individual fallback", `{"data":[{"id":"enabled","policy":{"state":"enabled"}},{"id":"unconfigured","policy":{"state":"unconfigured"}},{"id":"disabled","policy":{"state":"disabled"}}]}`, true, []string{"enabled"}, false},
 		{"enterprise no fallback", `{"data":[{"id":"enabled","policy":{"state":"enabled"}}]}`, false, []string{}, false},
 		{"empty", `{"data":[]}`, true, []string{}, false},
-		{"malformed item", `{"data":[{"id":"yes","model_picker_enabled":true},{"id":7},{"id":"also","model_picker_enabled":true,"capabilities":{"limits":"bad"}}]}`, false, []string{"yes"}, false},
+		{"malformed item", `{"data":[{"id":"yes","model_picker_enabled":true},{"id":7},{"id":"also","model_picker_enabled":true,"capabilities":{"limits":"bad"}}]}`, false, []string{"yes", "also"}, false},
 		{"duplicate", `{"data":[{"id":"yes","model_picker_enabled":true},{"id":"yes","model_picker_enabled":true}]}`, false, []string{"yes"}, false},
 		{"missing", `{}`, false, nil, true},
 		{"null", `{"data":null}`, false, nil, true},
@@ -54,14 +54,17 @@ func TestCopilotDiscoveryHTTP(t *testing.T) {
 					fmt.Fprint(w, "sensitive-response-body")
 					return
 				}
-				fmt.Fprint(w, `{"data":[{"id":"claude-sonnet-5","model_picker_enabled":true}]}`)
+				fmt.Fprint(w, `{"data":[{"id":"claude-sonnet-5","model_picker_enabled":true},{"id":"http-new","model_picker_enabled":true,"capabilities":{"limits":{"max_prompt_tokens":1000,"max_output_tokens":100}}}]}`)
 			}))
 			defer srv.Close()
 			pat := seedCopilotTestToken(t, srv.URL)
 			got, err := DiscoverCopilotModels(context.Background(), pat)
 			if status == 200 {
-				if err != nil || !reflect.DeepEqual(got.Available, []string{"claude-sonnet-5"}) {
+				if err != nil || !reflect.DeepEqual(got.Available, []string{"claude-sonnet-5", "http-new"}) {
 					t.Fatalf("got %v, %v", got.Available, err)
+				}
+				if len(got.Models) != 1 || got.Models[0].ID != "http-new" || got.Models[0].ContextWindow != 1000 {
+					t.Fatalf("models = %+v", got.Models)
 				}
 			} else if err == nil || strings.Contains(err.Error(), "sensitive-response-body") {
 				t.Fatalf("unexpected error %v", err)
@@ -113,6 +116,14 @@ const copilotModelsFixture = `{"data":[
 	 "supports":{"tool_calls":true,"reasoning_effort":["low","medium","high","xhigh"]}}},
 	{"id":"new-chat","model_picker_enabled":true,"supported_endpoints":["/chat/completions"],
 	 "capabilities":{"limits":{"max_context_window_tokens":128000,"max_output_tokens":16000},"supports":{"tool_calls":true}}},
+	{"id":"claude-next","model_picker_enabled":true,"supported_endpoints":["/v1/messages"],
+	 "capabilities":{"limits":{"max_context_window_tokens":200000,"max_output_tokens":32000},
+	 "supports":{"tool_calls":true,"reasoning_effort":["low","high"]}}},
+	{"id":"claude-legacy-4.5","model_picker_enabled":true,"supported_endpoints":["/v1/messages"],
+	 "capabilities":{"limits":{"max_context_window_tokens":200000,"max_output_tokens":32000},
+	 "supports":{"tool_calls":true,"adaptive_thinking":true,"max_thinking_budget":32000}}},
+	{"id":"gpt-guess","model_picker_enabled":true,
+	 "capabilities":{"limits":{"max_context_window_tokens":200000,"max_output_tokens":32000},"supports":{"tool_calls":true}}},
 	{"id":"no-limits","model_picker_enabled":true,"capabilities":{"supports":{"tool_calls":true}}},
 	{"id":"claude-sonnet-5","name":"Renamed","model_picker_enabled":true,"supported_endpoints":["/chat/completions"],
 	 "capabilities":{"limits":{"max_context_window_tokens":1000,"max_output_tokens":100},"supports":{"tool_calls":true}}}
@@ -123,7 +134,7 @@ func TestParseCopilotModelsBuildsCatalogEntries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAvailable := []string{"new-claude", "new-gpt", "new-chat", "no-limits", "claude-sonnet-5"}
+	wantAvailable := []string{"new-claude", "new-gpt", "new-chat", "claude-next", "claude-legacy-4.5", "gpt-guess", "no-limits", "claude-sonnet-5"}
 	if !reflect.DeepEqual(found.Available, wantAvailable) {
 		t.Fatalf("available = %v", found.Available)
 	}
@@ -135,7 +146,8 @@ func TestParseCopilotModelsBuildsCatalogEntries(t *testing.T) {
 		t.Error("model without limits was built")
 	}
 	claude := byID["new-claude"]
-	if claude.API != APIAnthropicMessages || claude.DisplayName != "New Claude" || claude.ContextWindow != 500000 || claude.MaxOutput != 64000 || !claude.Reasoning || !claude.AdaptiveThinking || claude.Provider != ProviderGitHubCopilot || claude.BaseURL != copilotDefaultBaseURL {
+	// The smaller prompt limit bounds the window used for compaction.
+	if claude.API != APIAnthropicMessages || claude.DisplayName != "New Claude" || claude.ContextWindow != 400000 || claude.MaxOutput != 64000 || !claude.Reasoning || !claude.AdaptiveThinking || claude.Provider != ProviderGitHubCopilot || claude.BaseURL != copilotDefaultBaseURL {
 		t.Fatalf("claude = %+v", claude)
 	}
 	if got := AvailableReasoningLevels(claude); !reflect.DeepEqual(got, []string{"", "low", "medium", "high"}) {
@@ -151,6 +163,22 @@ func TestParseCopilotModelsBuildsCatalogEntries(t *testing.T) {
 	chat := byID["new-chat"]
 	if chat.API != APICompletions || chat.DisplayName != "new-chat" || chat.Reasoning {
 		t.Fatalf("chat = %+v", chat)
+	}
+	// Newer Claude IDs are adaptive even without the flag and keep the
+	// advertised efforts.
+	next := byID["claude-next"]
+	if !next.AdaptiveThinking {
+		t.Fatalf("claude-next = %+v", next)
+	}
+	if got := AvailableReasoningLevels(next); !reflect.DeepEqual(got, []string{"", "low", "high"}) {
+		t.Errorf("claude-next levels = %v", got)
+	}
+	if legacy := byID["claude-legacy-4.5"]; legacy.AdaptiveThinking || !legacy.Reasoning {
+		t.Errorf("legacy Claude = %+v", legacy)
+	}
+	// Without advertised endpoints the ID heuristic picks the API.
+	if guess := byID["gpt-guess"]; guess.API != APIResponses {
+		t.Errorf("gpt-guess API = %q", guess.API)
 	}
 }
 
@@ -171,13 +199,25 @@ func TestSetAccountModelsAddsOnlyMissingModels(t *testing.T) {
 	for _, m := range ModelsForProvider(ProviderGitHubCopilot) {
 		ids[m.ID] = true
 	}
-	want := map[string]bool{"new-claude": true, "new-gpt": true, "new-chat": true, "claude-sonnet-5": true}
+	want := map[string]bool{"new-claude": true, "new-gpt": true, "new-chat": true, "claude-next": true, "claude-legacy-4.5": true, "gpt-guess": true, "claude-sonnet-5": true}
 	if !reflect.DeepEqual(ids, want) {
 		t.Fatalf("visible = %v", ids)
 	}
 	kept, err := FindModel(ProviderGitHubCopilot, "claude-sonnet-5")
 	if err != nil || !reflect.DeepEqual(kept, static) {
 		t.Fatalf("static entry replaced: %+v", kept)
+	}
+
+	// User models stay the highest-precedence overlay over discovered IDs.
+	SetUserModels([]Model{{Provider: ProviderGitHubCopilot, ID: "new-gpt", DisplayName: "Mine", ContextWindow: 1234, MaxOutput: 100}})
+	if m, err := FindModel(ProviderGitHubCopilot, "new-gpt"); err != nil || m.DisplayName != "Mine" {
+		t.Fatalf("user override lost: %+v, %v", m, err)
+	}
+	SetUserModels(nil)
+	// Another provider's update leaves Copilot additions alone.
+	SetAccountModels("other-provider", nil, nil)
+	if _, err := FindModel(ProviderGitHubCopilot, "new-gpt"); err != nil {
+		t.Fatal("unrelated provider cleared Copilot additions")
 	}
 
 	SetAccountModels(ProviderGitHubCopilot, nil, nil)

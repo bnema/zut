@@ -616,6 +616,9 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 	if err != nil {
 		return Resolved{}, err
 	}
+	if provName == provider.ProviderGitHubCopilot && credErr == nil {
+		restoreCopilotSavedModel(args, model, cred)
+	}
 	resolvedModel, model, repairConfigDelta := resolveModelEntry(args, cfg, provName, model, customProviderConfig)
 	if repairConfigDelta {
 		cfg.Model = model
@@ -859,15 +862,6 @@ func resolveModelEntry(args Args, cfg config.Config, provName, model string, cus
 			// api-key commands must not run for this launch.
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			_ = refreshCustomProviderModel(ctx, provName, apiKeyCommandExecute)
-			cancel()
-		}
-	}
-	if provName == provider.ProviderGitHubCopilot && strings.TrimSpace(model) != "" {
-		if _, ferr := provider.FindModel(provName, model); ferr != nil {
-			// Restore an account-discovered Copilot model after restart. The
-			// background refresh has not finished yet at startup.
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			refreshCopilotModels(ctx)
 			cancel()
 		}
 	}

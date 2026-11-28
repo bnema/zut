@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/bnema/zut/packages/agent/config"
@@ -16,7 +17,13 @@ func TestRefreshCopilotAvailabilityWithoutCredentials(t *testing.T) {
 	discovered := provider.Model{Provider: provider.ProviderGitHubCopilot, ID: "previous-account-model", ContextWindow: 1000, MaxOutput: 100}
 	provider.SetAccountModels("github-copilot", []string{discovered.ID}, []provider.Model{discovered})
 	refreshCopilotModelAvailability()
-	if len(provider.ModelsForProvider("github-copilot")) <= 1 {
+	static := 0
+	for _, m := range provider.Catalog {
+		if m.Provider == provider.ProviderGitHubCopilot {
+			static++
+		}
+	}
+	if len(provider.ModelsForProvider("github-copilot")) != static {
 		t.Fatal("account restriction was retained after credentials disappeared")
 	}
 	if _, err := provider.FindModel("github-copilot", discovered.ID); err == nil {
@@ -24,28 +31,50 @@ func TestRefreshCopilotAvailabilityWithoutCredentials(t *testing.T) {
 	}
 }
 
-func TestResolveRestoresDiscoveredCopilotModel(t *testing.T) {
+const copilotNewModelID = "copilot-new-model"
+
+// stubCopilotDiscovery swaps the discovery seam and resets the once-per-process
+// startup guard so each test observes its own attempt.
+func stubCopilotDiscovery(t *testing.T, fail bool) *int {
+	t.Helper()
+	previous := discoverCopilotFn
+	copilotRestoreAttempted.Store(false)
+	t.Cleanup(func() {
+		discoverCopilotFn = previous
+		copilotRestoreAttempted.Store(false)
+	})
+	calls := new(int)
+	discoverCopilotFn = func(_ context.Context, pat string) (provider.CopilotDiscovery, error) {
+		*calls++
+		if pat != "synthetic-copilot-token" {
+			t.Errorf("unexpected credential")
+		}
+		if fail {
+			return provider.CopilotDiscovery{}, errors.New("offline")
+		}
+		return provider.CopilotDiscovery{
+			Available: []string{copilotNewModelID, "claude-sonnet-5"},
+			Models:    []provider.Model{{Provider: provider.ProviderGitHubCopilot, ID: copilotNewModelID, DisplayName: "New", API: provider.APIResponses, ContextWindow: 200000, MaxOutput: 32000}},
+		}, nil
+	}
+	return calls
+}
+
+func setupCopilotHome(t *testing.T) {
+	t.Helper()
 	preserveProviderCatalog(t)
 	t.Setenv("ZUT_HOME", t.TempDir())
 	t.Setenv("COPILOT_GITHUB_TOKEN", "synthetic-copilot-token")
 	t.Setenv("GITHUB_COPILOT_TOKEN", "")
-	const id = "copilot-new-model"
-	previous := discoverCopilotFn
-	t.Cleanup(func() { discoverCopilotFn = previous })
-	calls := 0
-	discoverCopilotFn = func(_ context.Context, pat string) (provider.CopilotDiscovery, error) {
-		calls++
-		if pat != "synthetic-copilot-token" {
-			t.Errorf("unexpected credential")
-		}
-		return provider.CopilotDiscovery{
-			Available: []string{id, "claude-sonnet-5"},
-			Models:    []provider.Model{{Provider: provider.ProviderGitHubCopilot, ID: id, DisplayName: "New", API: provider.APIResponses, ContextWindow: 200000, MaxOutput: 32000}},
-		}, nil
-	}
-	if err := config.Save(config.Config{Provider: provider.ProviderGitHubCopilot, Model: id}); err != nil {
+	if err := config.Save(config.Config{Provider: provider.ProviderGitHubCopilot, Model: copilotNewModelID}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestResolveRestoresDiscoveredCopilotModel(t *testing.T) {
+	setupCopilotHome(t)
+	calls := stubCopilotDiscovery(t, false)
+	const id = copilotNewModelID
 
 	// Startup repair runs before any discovery and must keep the selection.
 	ValidateAndRepairConfig()
@@ -61,8 +90,38 @@ func TestResolveRestoresDiscoveredCopilotModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.Model != id || calls != 1 {
-		t.Fatalf("resolved %s/%s after %d discoveries", resolved.Provider, resolved.Model, calls)
+	if resolved.Model != id || *calls != 1 {
+		t.Fatalf("resolved %s/%s after %d discoveries", resolved.Provider, resolved.Model, *calls)
+	}
+}
+
+func TestResolveCopilotStartupDiscoveryRunsOnce(t *testing.T) {
+	setupCopilotHome(t)
+	calls := stubCopilotDiscovery(t, true)
+	provider.SetAccountModels(provider.ProviderGitHubCopilot, []string{"previous"}, []provider.Model{{Provider: provider.ProviderGitHubCopilot, ID: "previous", ContextWindow: 1000, MaxOutput: 100}})
+
+	for range 2 {
+		if _, err := Resolve(Args{}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if *calls != 1 {
+		t.Fatalf("startup discovery ran %d times", *calls)
+	}
+	// A failed discovery keeps the previous account snapshot.
+	if _, err := provider.FindModel(provider.ProviderGitHubCopilot, "previous"); err != nil {
+		t.Fatal("failed refresh dropped previously discovered models")
+	}
+}
+
+func TestResolveExplicitCopilotModelSkipsStartupDiscovery(t *testing.T) {
+	setupCopilotHome(t)
+	calls := stubCopilotDiscovery(t, false)
+	if _, err := Resolve(Args{Provider: provider.ProviderGitHubCopilot, Model: "typo-model"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if *calls != 0 {
+		t.Fatalf("explicit --model triggered %d discoveries", *calls)
 	}
 }
 

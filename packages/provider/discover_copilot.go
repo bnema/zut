@@ -53,24 +53,35 @@ func DiscoverCopilotModels(ctx context.Context, pat string) (CopilotDiscovery, e
 	return parseCopilotModels(body, individual)
 }
 
-// copilotRemoteModel is one /models entry. Every field is optional so that a
-// missing or renamed field degrades to the ID-only availability rule.
-type copilotRemoteModel struct {
-	ID                 string   `json:"id"`
-	Name               string   `json:"name"`
-	Picker             bool     `json:"model_picker_enabled"`
-	SupportedEndpoints []string `json:"supported_endpoints"`
-	Policy             struct {
+// copilotAvailability holds the /models fields that decide whether a model is
+// selectable. It is decoded separately from the metadata so that an
+// unexpected metadata shape never hides an otherwise available model.
+type copilotAvailability struct {
+	ID     string `json:"id"`
+	Picker bool   `json:"model_picker_enabled"`
+	Policy struct {
 		State string `json:"state"`
 	} `json:"policy"`
 	Capabilities struct {
+		Supports struct {
+			ToolCalls *bool `json:"tool_calls"`
+		} `json:"supports"`
+	} `json:"capabilities"`
+}
+
+// copilotMetadata holds the optional /models fields used to build a catalog
+// entry for a model missing from the static catalog.
+type copilotMetadata struct {
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	SupportedEndpoints []string `json:"supported_endpoints"`
+	Capabilities       struct {
 		Limits struct {
 			MaxContextWindowTokens int `json:"max_context_window_tokens"`
 			MaxPromptTokens        int `json:"max_prompt_tokens"`
 			MaxOutputTokens        int `json:"max_output_tokens"`
 		} `json:"limits"`
 		Supports struct {
-			ToolCalls         *bool    `json:"tool_calls"`
 			ReasoningEffort   []string `json:"reasoning_effort"`
 			AdaptiveThinking  bool     `json:"adaptive_thinking"`
 			MaxThinkingBudget int      `json:"max_thinking_budget"`
@@ -85,11 +96,15 @@ func parseCopilotModels(body []byte, allowPolicyFallback bool) (CopilotDiscovery
 	if err := json.Unmarshal(body, &catalog); err != nil || catalog.Data == nil {
 		return CopilotDiscovery{}, fmt.Errorf("copilot model discovery: invalid models response")
 	}
-	picker := make([]copilotRemoteModel, 0)
-	enabled := make([]copilotRemoteModel, 0)
+	type candidate struct {
+		id  string
+		raw json.RawMessage
+	}
+	picker := make([]candidate, 0)
+	enabled := make([]candidate, 0)
 	seen := make(map[string]bool)
 	for _, raw := range catalog.Data {
-		var m copilotRemoteModel
+		var m copilotAvailability
 		// Decode per item: one malformed entry must not hide the others.
 		if err := json.Unmarshal(raw, &m); err != nil {
 			continue
@@ -99,10 +114,10 @@ func parseCopilotModels(body []byte, allowPolicyFallback bool) (CopilotDiscovery
 		}
 		seen[m.ID] = true
 		if m.Picker && m.Policy.State != "disabled" {
-			picker = append(picker, m)
+			picker = append(picker, candidate{m.ID, raw})
 		}
 		if m.Policy.State == "enabled" {
-			enabled = append(enabled, m)
+			enabled = append(enabled, candidate{m.ID, raw})
 		}
 	}
 	selected := picker
@@ -110,9 +125,13 @@ func parseCopilotModels(body []byte, allowPolicyFallback bool) (CopilotDiscovery
 		selected = enabled
 	}
 	out := CopilotDiscovery{Available: make([]string, 0, len(selected))}
-	for _, m := range selected {
-		out.Available = append(out.Available, m.ID)
-		if model, ok := copilotModelFromRemote(m); ok {
+	for _, c := range selected {
+		out.Available = append(out.Available, c.id)
+		var meta copilotMetadata
+		if err := json.Unmarshal(c.raw, &meta); err != nil {
+			continue
+		}
+		if model, ok := copilotModelFromRemote(meta); ok {
 			out.Models = append(out.Models, model)
 		}
 	}
@@ -122,10 +141,12 @@ func parseCopilotModels(body []byte, allowPolicyFallback bool) (CopilotDiscovery
 // copilotModelFromRemote builds a catalog entry from advertised metadata. It
 // reports false when the entry lacks the token limits needed for a usable
 // model; such IDs stay available but only static catalog entries show them.
-func copilotModelFromRemote(m copilotRemoteModel) (Model, bool) {
+func copilotModelFromRemote(m copilotMetadata) (Model, bool) {
 	limits := m.Capabilities.Limits
+	// The prompt limit is what requests must fit in, so it bounds the window
+	// used for compaction when Copilot reports both values.
 	contextWindow := limits.MaxContextWindowTokens
-	if contextWindow <= 0 {
+	if limits.MaxPromptTokens > 0 && (contextWindow <= 0 || limits.MaxPromptTokens < contextWindow) {
 		contextWindow = limits.MaxPromptTokens
 	}
 	if contextWindow <= 0 || limits.MaxOutputTokens <= 0 {
@@ -137,28 +158,32 @@ func copilotModelFromRemote(m copilotRemoteModel) (Model, bool) {
 		name = m.ID
 	}
 	model := Model{
-		Provider:      ProviderGitHubCopilot,
-		ID:            m.ID,
-		DisplayName:   name,
-		API:           copilotAdvertisedAPI(m.SupportedEndpoints),
-		ContextWindow: contextWindow,
-		MaxOutput:     limits.MaxOutputTokens,
-		Reasoning:     len(supports.ReasoningEffort) > 0 || supports.AdaptiveThinking || supports.MaxThinkingBudget > 0,
-		BaseURL:       copilotDefaultBaseURL,
-		Source:        "live",
+		Provider:         ProviderGitHubCopilot,
+		ID:               m.ID,
+		DisplayName:      name,
+		API:              copilotAdvertisedAPI(m.SupportedEndpoints),
+		ContextWindow:    contextWindow,
+		MaxOutput:        limits.MaxOutputTokens,
+		Reasoning:        len(supports.ReasoningEffort) > 0 || supports.AdaptiveThinking || supports.MaxThinkingBudget > 0,
+		AdaptiveThinking: supports.AdaptiveThinking,
+		BaseURL:          copilotDefaultBaseURL,
+		Source:           "live",
 	}
 	if model.API == "" {
 		model.API = copilotModelAPI(model.ID)
 	}
-	if model.API == APIAnthropicMessages {
-		model.AdaptiveThinking = supports.AdaptiveThinking
+	if model.API != APIAnthropicMessages || usesExplicitThinkingBudget(model.ID) {
+		// Adaptive thinking is a Messages feature, and legacy Claude IDs
+		// reject it even when advertised.
+		model.AdaptiveThinking = false
 	}
+	configureCopilotModel(&model)
 	// Chat Completions requests omit reasoning_effort, so configureCopilotModel
-	// removes every level there. Responses and adaptive Messages take efforts.
+	// already removed every level there. Responses and adaptive Messages take
+	// the advertised efforts.
 	if len(supports.ReasoningEffort) > 0 && (model.API == APIResponses || model.AdaptiveThinking) {
 		model.ReasoningLevelMap, model.ReasoningEffortMap = modelsDevReasoningMaps(true, []modelsDevReasoningOption{{Type: "effort", Values: supports.ReasoningEffort}})
 	}
-	configureCopilotModel(&model)
 	return model, true
 }
 
