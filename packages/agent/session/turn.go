@@ -859,6 +859,7 @@ func rescueEligible(err error) bool {
 	return false
 }
 
-// ShellEscapeMetaKey marks user context appended from a client "!command";
-// session titles and the tree skip it like the in-process shell escape did.
+// ShellEscapeMetaKey marks user context appended from a client "!command".
+// Clients use it to keep shell output out of input history and the session
+// tree, and to hide it while the shell overlay shows the same output.
 const ShellEscapeMetaKey = "shell_escape"

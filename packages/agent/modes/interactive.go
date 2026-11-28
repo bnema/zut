@@ -574,7 +574,7 @@ type Interactive struct {
 	extPanel                *extPanelDialog
 	llamaConfigured         bool
 
-	// skillPins caches the session's skill list and pinned drafts; guarded by mu.
+	// skillPins caches the session's skill list; guarded by mu.
 	skillPins skillPinState
 
 	// pendingFork is true when the user ran /session fork: the next
@@ -1354,7 +1354,7 @@ const maxExtensionStatusRows = 6
 const (
 	hiddenOpenAIImageMirrorPrefix = "Tool output included the following image content:"
 	autoCompactContinueMetaKey    = "auto_compact_continue"
-	shellEscapeMetaKey            = "shell_escape"
+	shellEscapeMetaKey            = session.ShellEscapeMetaKey
 )
 
 // stripANSIBytes removes ANSI CSI escape sequences (ESC '[' ... final
