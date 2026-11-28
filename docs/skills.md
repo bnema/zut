@@ -143,7 +143,9 @@ pending selection; after it, changes apply to the next fresh session or
 `/clear`. Unpinning does not remove instructions already in the transcript.
 Queued prompts stay raw until their turn, so recalling or discarding one leaves
 pins pending. While pins are pending, a prompt submitted during a running turn
-waits for the next turn instead of steering into the current one. Generated
+waits for the next turn instead of steering into the current one. A blank
+submit without images does not consume pins. Expanded messages also store the
+original request for history recall. Generated
 prompts never consume pins: `/study`, extension prompt actions, zutfile startup
 `pre` commands, and approvals of deferred actions leave them pending for the
 next prompt you type.

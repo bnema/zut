@@ -307,7 +307,11 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 		ag.ResetRepetitionGuard()
 		c.applyScheduledGuard(ag, in.Origin)
 		if c.skillPinsPending(in) {
-			in.Text = c.consumeSkillPins(in.Text)
+			raw := in.Text
+			in.Text = c.consumeSkillPins(raw)
+			if in.Text != raw {
+				in.skillPinsRaw = &raw
+			}
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -351,7 +355,11 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 			ag.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: true})
 			err = ag.Continue(ctx, sink)
 		} else {
-			err = ag.Prompt(ctx, in.Text, in.Images, sink)
+			var meta map[string]string
+			if in.skillPinsRaw != nil {
+				meta = map[string]string{SkillPinsRawMetaKey: *in.skillPinsRaw}
+			}
+			err = ag.PromptWithMeta(ctx, in.Text, in.Images, meta, sink)
 		}
 		callbacks.push(func() { c.residentSeam.residentsRunEnded(); c.finishTurn(ctx, err); close(callbacks.finished) })
 		close(finished)

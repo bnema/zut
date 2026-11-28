@@ -264,6 +264,8 @@ type Input struct {
 	// prompt actions) that must not consume pinned skills. The opt-out
 	// polarity keeps the default behavior for older clients.
 	NoSkillPins bool `json:"no_skill_pins,omitempty"`
+	// Retained on internal retries of an already-expanded prompt.
+	skillPinsRaw *string
 }
 
 // Sender is a terminal-free session contract payload.

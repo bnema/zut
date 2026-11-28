@@ -3,9 +3,13 @@ package session
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/bnema/zut/packages/agent/skills"
 )
+
+// SkillPinsRawMetaKey stores the original text of a prompt expanded with pinned skills.
+const SkillPinsRawMetaKey = "zut_skill_pins_raw"
 
 // skillPinsState is the actor-owned pinned-skill preload of one conversation.
 // While armed, the first eligible input to start a turn gets the pinned skill
@@ -37,6 +41,9 @@ func (c *Controller) refreshSkillPinsView() {
 	if err != nil {
 		// Consumption retries the load; the warning explains a missing preload.
 		c.pins.view = &SkillPinsInfo{Warnings: []string{"load pinned skills: " + err.Error()}}
+		return
+	}
+	if len(pins.Project) == 0 && len(pins.Global) == 0 {
 		return
 	}
 	available := c.deps.SkillStore.SkillSnapshot(c.deps.CWD)
@@ -87,7 +94,7 @@ func (c *Controller) SkillList(ctx context.Context) (SkillList, error) {
 // consume armed pins. Host events and generated prompts (NoSkillPins) never
 // do; headless Telegram input is not the conversation's own user.
 func (c *Controller) skillPinsEligible(in Input) bool {
-	if in.HostEvent || in.NoSkillPins {
+	if in.HostEvent || in.NoSkillPins || (strings.TrimSpace(in.Text) == "" && len(in.Images) == 0) {
 		return false
 	}
 	return in.Origin == InputOriginUser || (in.Origin == InputOriginTelegram && !c.deps.Headless)
@@ -100,10 +107,14 @@ func (c *Controller) skillPinsPending(in Input) bool {
 
 // skillPinsHoldSteer reports whether a busy steer of in must queue so pending
 // pins expand at its turn start. With nothing resolved to preload (no pins,
-// or only unavailable ones) steering is unaffected. Pins added after the last
-// refresh by another session are still applied at the next eligible turn.
+// or only unavailable ones) steering is unaffected. Re-read preferences here
+// because another session can change them after this conversation is armed.
 func (c *Controller) skillPinsHoldSteer(in Input) bool {
-	return c.skillPinsPending(in) && c.pins.view != nil && len(c.pins.view.Pending) > 0
+	if !c.skillPinsPending(in) {
+		return false
+	}
+	c.refreshSkillPinsView()
+	return c.pins.view != nil && len(c.pins.view.Pending) > 0
 }
 
 // consumeSkillPins disarms the preload and returns text with the currently
@@ -119,6 +130,9 @@ func (c *Controller) consumeSkillPins(text string) string {
 	if err != nil {
 		c.logger().Warn("pinned skills load failed", "error_category", errorCategory(err))
 		c.publish(EvNote, NoteEvent{Note: Note{Level: "warn", Text: "pinned skills not loaded: " + err.Error()}})
+		return text
+	}
+	if len(pins.Project) == 0 && len(pins.Global) == 0 {
 		return text
 	}
 	selected, warnings := pins.Resolve(c.deps.SkillStore.SkillSnapshot(c.deps.CWD))

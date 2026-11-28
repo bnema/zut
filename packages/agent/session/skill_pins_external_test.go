@@ -166,7 +166,7 @@ func TestSkillPinsConsumedByFirstGenuinePrompt(t *testing.T) {
 // While pins are armed, a busy human submit is queued raw (not steered), so
 // recall and clearing return or drop the raw draft and pins stay armed.
 func TestSkillPinsQueuedInputStaysRaw(t *testing.T) {
-	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, SkillStore: pinStore(t, 2)})
+	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, SkillStore: pinStore(t, 6)})
 	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "generated", Origin: session.InputOriginUser, NoSkillPins: true}))
 	first := h.next(t)
 
@@ -378,8 +378,7 @@ func TestSkillPinsDeferredApprovalDoesNotConsume(t *testing.T) {
 // steers: the hold only applies when pinned skills are pending.
 func TestSkillPinsNothingPendingKeepsSteering(t *testing.T) {
 	pins := sessionmocks.NewMockSkillStore(t)
-	pins.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{}, nil).Once()
-	pins.EXPECT().SkillSnapshot("/proj").Return([]*skills.Skill{pinnedGo}).Once()
+	pins.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{}, nil).Twice()
 	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, SkillStore: pins})
 	require.Nil(t, h.c.Info().SkillPins)
 	// A generated prompt keeps the (empty) preload armed during the turn.
@@ -393,6 +392,39 @@ func TestSkillPinsNothingPendingKeepsSteering(t *testing.T) {
 	first.finish()
 	h.next(t).finish()
 	h.waitIdle(t)
+}
+
+func TestSkillPinsAddedAfterArmingHoldBusySteer(t *testing.T) {
+	pins := sessionmocks.NewMockSkillStore(t)
+	pins.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{}, nil).Once()
+	pins.EXPECT().LoadSkillPins("/proj").Return(skills.Pins{Project: []string{"go"}}, nil).Twice()
+	pins.EXPECT().SkillSnapshot("/proj").Return([]*skills.Skill{pinnedGo}).Twice()
+	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, SkillStore: pins})
+	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "generated", NoSkillPins: true}))
+	first := h.next(t)
+	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "draft"}))
+	snap, err := h.c.Snapshot(h.ctx)
+	require.NoError(t, err)
+	require.Len(t, snap.Queue, 1)
+	require.NotEmpty(t, snap.Queue[0].ID)
+	first.finish()
+	second := h.next(t)
+	require.Equal(t, skills.PreloadPrompt([]*skills.Skill{pinnedGo}, "draft"), second.userText(t))
+	second.finish()
+	h.waitIdle(t)
+}
+
+func TestSkillPinsWhitespaceKeepsPinsArmed(t *testing.T) {
+	h := newPinHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, SkillStore: pinStore(t, 2)})
+	require.Equal(t, " \t", h.run(t, session.Input{Text: " \t"}))
+	require.Equal(t, pendingGo, h.c.Info().SkillPins)
+	const raw = "hello\n---\n\nUser request:\nworld"
+	require.Equal(t, skills.PreloadPrompt([]*skills.Skill{pinnedGo}, raw), h.run(t, session.Input{Text: raw}))
+	snap, err := h.c.Snapshot(h.ctx)
+	require.NoError(t, err)
+	require.Len(t, snap.Messages, 4)
+	require.NotContains(t, snap.Messages[0].Meta, session.SkillPinsRawMetaKey)
+	require.Equal(t, raw, snap.Messages[2].Meta[session.SkillPinsRawMetaKey])
 }
 
 // SkillList is read-only: it lists visible skills (no built-ins) with the

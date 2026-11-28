@@ -172,10 +172,34 @@ func TestDaemonSessionPreloadsSkillPinsOnce(t *testing.T) {
 
 			resumed := d.create(t, session.CreateSpec{Headless: headless, ResumePath: first.SessionPath})
 			require.Nil(t, resumed.SkillPins)
+			snap, err := d.c.Port(session.ID(resumed.ID), false).Snapshot(d.ctx)
+			require.NoError(t, err)
+			require.NotEmpty(t, snap.Messages)
+			require.Condition(t, func() bool {
+				for _, m := range snap.Messages {
+					if m.Meta[session.SkillPinsRawMetaKey] == "hello" {
+						return true
+					}
+				}
+				return false
+			}, "resumed transcript preserves raw prompt")
 			require.NotContains(t, d.prompt(t, resumed.ID), "PINNED_INSTRUCTIONS", "resumed prompt reloaded pins")
 			require.NoError(t, d.c.Close(d.ctx, session.ID(resumed.ID), "test"))
 
 			require.Equal(t, 1, persistedPinBodies(t, first.SessionPath), "persisted pinned bodies")
+			exported, err := core.ExportSession(first.SessionPath, t.TempDir())
+			require.NoError(t, err)
+			saved, err := core.ReadSessionSnapshot(exported)
+			require.NoError(t, err)
+			require.NotEmpty(t, saved.Messages)
+			require.Condition(t, func() bool {
+				for _, m := range saved.Messages {
+					if m.Meta[session.SkillPinsRawMetaKey] == "hello" {
+						return true
+					}
+				}
+				return false
+			}, "export preserves raw prompt")
 		})
 	}
 }

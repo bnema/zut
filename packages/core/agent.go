@@ -764,6 +764,11 @@ func (a *Agent) fireMessageAppended(m provider.Message) {
 // request. Events are delivered via sink in order. sink must not block the
 // caller for long; buffer as needed.
 func (a *Agent) Prompt(ctx context.Context, text string, images []provider.ImageBlock, sink func(AgentEvent)) error {
+	return a.PromptWithMeta(ctx, text, images, nil, sink)
+}
+
+// PromptWithMeta starts a turn and persists meta on its user message.
+func (a *Agent) PromptWithMeta(ctx context.Context, text string, images []provider.ImageBlock, meta map[string]string, sink func(AgentEvent)) error {
 	if text == "" && len(images) == 0 {
 		return errors.New("prompt is empty")
 	}
@@ -778,7 +783,7 @@ func (a *Agent) Prompt(ctx context.Context, text string, images []provider.Image
 	for _, img := range images {
 		content = append(content, img)
 	}
-	user := provider.Message{Role: provider.RoleUser, Content: content, Time: time.Now()}
+	user := provider.Message{Role: provider.RoleUser, Content: content, Time: time.Now(), Meta: meta}
 
 	a.mu.Lock()
 	a.messages = append(a.messages, user)
