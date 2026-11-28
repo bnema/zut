@@ -29,12 +29,19 @@ func systemWithDeveloperContext(req Request) (stable, dynamic string, messages [
 			}
 		}
 		if len(parts) == 0 {
+			if len(message.AddedToolNames) > 0 {
+				// Keep deferred-tool activation markers that resume trimming
+				// may have carried onto this row; the empty message itself is
+				// dropped by the provider converters.
+				messages = append(messages, Message{Role: RoleUser, Time: message.Time, AddedToolNames: message.AddedToolNames})
+			}
 			continue
 		}
 		messages = append(messages, Message{
-			Role:    RoleUser,
-			Content: []Content{TextBlock{Text: developerReminder(strings.Join(parts, "\n\n"))}},
-			Time:    message.Time,
+			Role:           RoleUser,
+			Content:        []Content{TextBlock{Text: developerReminder(strings.Join(parts, "\n\n"))}},
+			Time:           message.Time,
+			AddedToolNames: message.AddedToolNames,
 		})
 	}
 	return strings.TrimSpace(req.System), strings.TrimSpace(req.SystemContext), messages

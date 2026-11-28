@@ -52,6 +52,33 @@ func TestAnthropicDeveloperContextStaysOutOfSystemPrompt(t *testing.T) {
 	}
 }
 
+// Resume trimming can carry deferred-tool activation markers onto a retained
+// developer row; projecting it must keep the tool active.
+func TestAnthropicDeveloperContextKeepsActivatedTools(t *testing.T) {
+	deferred := Tool{Name: "lsp", Deferred: true, Schema: json.RawMessage(`{"type":"object"}`)}
+	for _, text := range []string{"host context", ""} {
+		req, err := (&anthropicClient{}).buildRequest(Request{
+			Model: "claude-sonnet-4-5",
+			Tools: []Tool{deferred},
+			Messages: []Message{
+				{Role: RoleDeveloper, Content: []Content{TextBlock{Text: text}}, AddedToolNames: []string{"lsp"}},
+				{Role: RoleUser, Content: []Content{TextBlock{Text: "user task"}}},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(req.Tools) != 1 {
+			t.Fatalf("text %q: tools = %#v, want the activated deferred tool", text, req.Tools)
+		}
+		for _, m := range req.Messages {
+			if len(m.Content) == 0 {
+				t.Fatalf("text %q: empty wire message %#v", text, req.Messages)
+			}
+		}
+	}
+}
+
 // A changed host context must append, never rewrite, the request prefix:
 // everything before the new reminder stays byte-identical so the prompt
 // cache written by the previous request still matches.
@@ -78,16 +105,15 @@ func TestAnthropicDeveloperContextChangePreservesRequestPrefix(t *testing.T) {
 	changed := append(append([]Message(nil), history...), Message{Role: RoleDeveloper, Content: []Content{TextBlock{Text: "worktrees: a, b"}}})
 	after := build(changed)
 
-	if !jsonEqual(t, before.System, after.System) {
-		t.Fatalf("system changed:\nbefore %#v\nafter  %#v", before.System, after.System)
+	if !jsonEqual(t, before.System, after.System) || !jsonEqual(t, before.Tools, after.Tools) {
+		t.Fatalf("system or tools changed:\nbefore %#v %#v\nafter  %#v %#v", before.System, before.Tools, after.System, after.Tools)
 	}
 	if len(after.Messages) != len(before.Messages)+1 {
 		t.Fatalf("messages = %d, want %d", len(after.Messages), len(before.Messages)+1)
 	}
-	// The last message of `before` carried the moving cache breakpoint; every
-	// earlier one must match exactly.
-	for i := 0; i < len(before.Messages)-1; i++ {
-		if !jsonEqual(t, before.Messages[i], after.Messages[i]) {
+	// Only the moving cache breakpoint may differ in the shared prefix.
+	for i := range before.Messages {
+		if !jsonEqual(t, withoutCacheControl(t, before.Messages[i]), withoutCacheControl(t, after.Messages[i])) {
 			t.Fatalf("message %d changed:\nbefore %#v\nafter  %#v", i, before.Messages[i], after.Messages[i])
 		}
 	}
@@ -95,6 +121,36 @@ func TestAnthropicDeveloperContextChangePreservesRequestPrefix(t *testing.T) {
 	if last.Role != "user" || last.Content[0].(anthTextBlock).Text != "<system-reminder>\nworktrees: a, b\n</system-reminder>" {
 		t.Fatalf("last message = %#v, want the new reminder", last)
 	}
+}
+
+// withoutCacheControl returns v as decoded JSON with every cache_control
+// marker removed.
+func withoutCacheControl(t *testing.T, v any) any {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	var strip func(any)
+	strip = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			delete(x, "cache_control")
+			for _, child := range x {
+				strip(child)
+			}
+		case []any:
+			for _, child := range x {
+				strip(child)
+			}
+		}
+	}
+	strip(decoded)
+	return decoded
 }
 
 func jsonEqual(t *testing.T, a, b any) bool {

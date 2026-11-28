@@ -37,6 +37,13 @@ func (a *Agent) appendDynamicContext(hostContext, turnContext string) {
 	}
 
 	a.mu.Lock()
+	// A paused provider-side tool call must be resumed by the very next
+	// request, with only tool results after it. Defer a changed snapshot to
+	// the next model boundary instead of breaking that continuation.
+	if awaitingServerToolResume(a.messages) {
+		a.mu.Unlock()
+		return
+	}
 	for i := len(a.messages) - 1; i >= 0; i-- {
 		if !isInternalContextMessage(a.messages[i]) {
 			continue
@@ -68,6 +75,31 @@ func (a *Agent) appendDynamicContext(hostContext, turnContext string) {
 		return
 	}
 	a.fireMessageAppended(message)
+}
+
+// awaitingServerToolResume reports whether the latest assistant message,
+// followed only by tool results, holds a server tool call without its result.
+func awaitingServerToolResume(messages []provider.Message) bool {
+	for i := len(messages) - 1; i >= 0; i-- {
+		switch messages[i].Role {
+		case provider.RoleTool:
+			continue
+		case provider.RoleAssistant:
+			pending := map[string]bool{}
+			for _, c := range messages[i].Content {
+				if b, ok := c.(provider.ServerToolBlock); ok {
+					pending[b.ID] = b.Kind == provider.ServerToolKindUse
+				}
+			}
+			for _, open := range pending {
+				if open {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return false
 }
 
 func hasInternalContextMessage(messages []provider.Message) bool {

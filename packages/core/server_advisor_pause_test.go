@@ -18,6 +18,13 @@ import (
 // pause_turn response holding a dangling server_tool_use makes core re-send
 // with that assistant message replayed verbatim and the advisor tool kept.
 func TestServerAdvisorPauseTurnResumes(t *testing.T) {
+	t.Run("stable context", func(t *testing.T) { testServerAdvisorPauseTurnResumes(t, false) })
+	// Host context that changes between the pause and the resume must not be
+	// injected between the paused call and its continuation.
+	t.Run("changing context", func(t *testing.T) { testServerAdvisorPauseTurnResumes(t, true) })
+}
+
+func testServerAdvisorPauseTurnResumes(t *testing.T, changingContext bool) {
 	const useRaw = `{"type":"server_tool_use","id":"srvtoolu_test1","name":"advisor","input":{}}`
 	var (
 		mu     sync.Mutex
@@ -53,6 +60,13 @@ func TestServerAdvisorPauseTurnResumes(t *testing.T) {
 	a := NewAgent(provider.NewAnthropic("synthetic-key", srv.URL), "claude-sonnet-5-5", "system", Registry{})
 	a.MaxRetries = 0
 	a.SetServerAdvisor(&provider.NativeAdvisor{Model: "claude-opus-5-5"})
+	if changingContext {
+		calls := 0
+		a.HostContext = func(context.Context) string {
+			calls++
+			return fmt.Sprintf("worktrees: %d", calls)
+		}
+	}
 	if err := a.Prompt(context.Background(), "hello", nil, nil); err != nil {
 		t.Fatal(err)
 	}
