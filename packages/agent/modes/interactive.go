@@ -639,13 +639,10 @@ type Interactive struct {
 	// the scrolling chat until /clear without entering the agent transcript.
 	reloadErrors []string
 
-	// shellRunning is true while a !command is executing. It shares
-	// i.busy/i.cancelTurn so esc cancels it and no turn or other shell
-	// escape can start while one is in flight.
+	// The overlay stays active until the subscription applies its context message.
 	shellRunning bool
-	// shellLive is the accumulating stdout/stderr of the in-flight
-	// shell escape, updated via BashTool progress for live rendering.
-	shellLive string
+	shellRun     *shellEscapeRun
+	shellLive    string
 
 	// sessionLoading is true while a selected session is being read
 	// on a background goroutine. Keeping this off the input goroutine

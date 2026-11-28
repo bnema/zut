@@ -23,6 +23,9 @@ func ShellEscapeCommand(text string) (string, bool) {
 	}
 	return cmd, true
 }
+
+type shellEscapeRun struct{ gen uint64 }
+
 func (i *Interactive) startShellEscape(parent context.Context, cmd string) {
 	i.mu.Lock()
 	if i.busy || i.shellRunning {
@@ -38,10 +41,13 @@ func (i *Interactive) startShellEscape(parent context.Context, cmd string) {
 	if parent == nil {
 		parent = context.Background()
 	}
+	port := i.port
+	run := &shellEscapeRun{gen: i.sessionGen}
 	ctx, cancel := context.WithCancel(parent)
 	i.requestNextPromptDismissalLocked()
 	i.busy = true
 	i.shellRunning = true
+	i.shellRun = run
 	i.shellLive = "$ " + cmd + "\n\n"
 	i.cancelTurn = cancel
 	i.statusErr = ""
@@ -62,34 +68,68 @@ func (i *Interactive) startShellEscape(parent context.Context, cmd string) {
 		defer cancel()
 		var res session.ShellResult
 		err := errors.New("no session attached")
-		if port := i.SessionPort(); port != nil {
+		if port != nil {
 			res, err = port.RunShell(ctx, cmd)
 		}
 
-		i.mu.Lock()
-		i.shellRunning = false
-		i.shellLive = ""
-		i.busy = i.portInfo.Run == session.RunStateRunning || i.portInfo.Run == session.RunStateCompacting
-		i.cancelTurn = nil
-		i.drainChatArchiveLocked()
-		pendingIdleWork := i.takePendingIdleWorkLocked()
-		switch {
-		case errors.Is(err, session.ErrUnknownRequest):
-			i.statusErr = "daemon too old for !commands; restart the daemon"
-		case res.Cancelled || ctx.Err() != nil:
-			i.statusErr = "shell command cancelled"
-		case err != nil:
-			i.statusErr = "shell command failed: " + err.Error()
-		case res.IsError:
-			i.statusErr = "shell command failed"
-		default:
-			i.statusOK = "shell command finished"
-			i.statusErr = ""
+		select {
+		case i.loopCalls <- func() { i.applyShellResult(run, res, err) }:
+		case <-parent.Done():
 		}
-		i.mu.Unlock()
-		runPendingIdleWork(pendingIdleWork)
-		i.invalidate()
 	}()
+}
+
+func (i *Interactive) applyShellResult(run *shellEscapeRun, res session.ShellResult, err error) {
+	i.mu.Lock()
+	if i.sessionGen != run.gen || i.shellRun != run {
+		i.mu.Unlock()
+		return
+	}
+	// A successful RPC says nothing about how far the subscription has
+	// caught up. The context message, not the reply, replaces the overlay.
+	i.cancelTurn = nil
+	if err != nil {
+		i.finishShellOverlayLocked()
+	}
+	i.statusOK, i.statusErr = "", ""
+	switch {
+	case errors.Is(err, session.ErrUnknownRequest):
+		i.statusErr = "daemon too old for !commands; restart the daemon"
+	case res.Cancelled || errors.Is(err, context.Canceled):
+		i.statusErr = "shell command cancelled"
+	case err != nil:
+		i.statusErr = "shell command failed: " + err.Error()
+	case res.IsError:
+		i.statusErr = "shell command failed"
+	default:
+		i.statusOK = "shell command finished"
+	}
+	i.mu.Unlock()
+	i.invalidate()
+}
+
+func (i *Interactive) shellOverlayCurrentLocked() bool {
+	return i.shellRunning && i.shellRun != nil && i.shellRun.gen == i.sessionGen
+}
+
+func (i *Interactive) finishShellOverlayLocked() {
+	i.clearShellOverlayLocked()
+	i.busy = i.portInfo.Run == session.RunStateRunning || i.portInfo.Run == session.RunStateCompacting
+	if !i.busy {
+		i.activity.activity = activity{kind: activityIdle}
+		i.drainChatArchiveLocked()
+		if work := i.takePendingIdleWorkLocked(); len(work) > 0 {
+			go runPendingIdleWork(work)
+		}
+	}
+}
+
+// Clear local ownership on a session switch, without draining work against
+// the old session's Info. Hydration will project the new session's state.
+func (i *Interactive) clearShellOverlayLocked() {
+	i.shellRunning = false
+	i.shellLive = ""
+	i.cancelTurn = nil
 }
 
 func mainAlertReason(ctx context.Context, err, turnErr error, stop provider.StopReason, hasNext, rescue, recovering, autoCompacting bool) alertReason {

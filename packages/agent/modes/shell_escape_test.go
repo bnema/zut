@@ -6,6 +6,8 @@ import (
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/core"
+	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -24,38 +26,79 @@ func newPortShellInteractive(t *testing.T) (*Interactive, *sessionmocks.MockPort
 	return i, port
 }
 
+func shellChunk(i *Interactive, chunk string) {
+	i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvShellOutput, Data: session.ShellOutputEvent{Chunk: chunk}})
+}
+
+func shellContext(i *Interactive) {
+	i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvAgent, Agent: core.EvUserMessage{Message: provider.Message{
+		Role: provider.RoleUser, Meta: map[string]string{session.ShellEscapeMetaKey: "true"},
+	}}})
+}
+
 func TestShellEscapeStreamsDaemonOutput(t *testing.T) {
-	testShellEscape(t, nil, "")
+	i, port := newPortShellInteractive(t)
+	port.EXPECT().RunShell(mock.Anything, "echo hi").Return(session.ShellResult{}, nil).Once()
+	i.startShellEscape(t.Context(), "echo hi")
+	runLoopCall(t, i)
+	require.Equal(t, "shell command finished", i.statusOK)
+	require.True(t, i.busy)
+	require.True(t, i.shellRunning)
+	shellChunk(i, "hi\x1b[3")
+	require.Contains(t, i.buildChatLocked(80), "hi")
+	shellChunk(i, "1m there\x1b[0m")
+	require.Contains(t, i.buildChatLocked(80), "hi there")
+	shellContext(i)
+	require.False(t, i.shellRunning)
+	require.False(t, i.busy)
+	require.Empty(t, i.shellLive)
+	require.Len(t, i.portMsgs, 1)
+	shellChunk(i, "ignored")
+	require.Empty(t, i.shellLive)
 }
 
 func TestShellEscapeFailsClosedOnOldDaemon(t *testing.T) {
-	testShellEscape(t, session.ErrUnknownRequest, "daemon too old for !commands; restart the daemon")
+	i, port := newPortShellInteractive(t)
+	port.EXPECT().RunShell(mock.Anything, "echo hi").Return(session.ShellResult{}, session.ErrUnknownRequest).Once()
+	i.startShellEscape(t.Context(), "echo hi")
+	runLoopCall(t, i)
+	require.False(t, i.shellRunning)
+	require.False(t, i.busy)
+	require.Equal(t, "daemon too old for !commands; restart the daemon", statusErrOf(i))
 }
 
-func testShellEscape(t *testing.T, runErr error, wantError string) {
+func TestShellEscapeDropsCompletionAfterSessionSwitch(t *testing.T) {
 	i, port := newPortShellInteractive(t)
-	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	port.EXPECT().RunShell(mock.Anything, "echo hi").RunAndReturn(func(context.Context, string) (session.ShellResult, error) {
-		close(entered)
-		<-release
-		return session.ShellResult{}, runErr
-	}).Once()
-	i.startShellEscape(context.Background(), "echo hi")
-	waitSignal(t, entered, "RunShell")
-	i.mu.Lock()
-	require.True(t, i.shellRunning)
-	if runErr == nil {
-		i.applySessionViewEventLocked(session.Event{Kind: session.EvShellOutput, Data: session.ShellOutputEvent{Chunk: "hi"}})
-		require.Equal(t, "$ echo hi\n\nhi", i.shellLive)
+	port.EXPECT().RunShell(mock.Anything, "echo hi").Return(session.ShellResult{}, session.ErrBusy).Once()
+	i.startShellEscape(t.Context(), "echo hi")
+	next := sessionmocks.NewMockPort(t)
+	next.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "next", Run: session.RunStateIdle}}, nil).Once()
+	expectPortSubscribe(next, make(chan session.Event), nil)
+	require.NoError(t, i.SwitchSession(t.Context(), "next", next))
+	shellChunk(i, "ignored")
+	runLoopCall(t, i)
+	require.Empty(t, i.shellLive)
+	require.Empty(t, statusErrOf(i))
+	require.False(t, i.busy)
+}
+
+func TestShellEscapeDoesNotDrainUntilSessionIdle(t *testing.T) {
+	i, port := newPortShellInteractive(t)
+	port.EXPECT().RunShell(mock.Anything, "echo hi").Return(session.ShellResult{}, nil).Once()
+	i.startShellEscape(t.Context(), "echo hi")
+	runLoopCall(t, i)
+	info := func(run session.RunState) {
+		i.handleSessionEvent(t.Context(), session.Event{Kind: session.EvInfo, Data: session.InfoEvent{Info: session.Info{ID: "shell", Run: run}}})
 	}
-	i.pendingIdleWork = append(i.pendingIdleWork, func() { close(done) })
-	i.mu.Unlock()
-	close(release)
-	waitSignal(t, done, "shell completion")
-	i.mu.Lock()
-	defer i.mu.Unlock()
+	info(session.RunStateRunning)
+	done := make(chan struct{})
+	i.DeferUntilIdle(func() { close(done) })
+	shellContext(i)
 	require.False(t, i.shellRunning)
-	require.Equal(t, wantError, i.statusErr)
+	require.True(t, i.busy)
+	require.Len(t, i.pendingIdleWork, 1)
+	info(session.RunStateIdle)
+	waitSignal(t, done, "idle work")
 }
 
 func TestShellEscapeCommand(t *testing.T) {
@@ -102,8 +145,10 @@ func TestShellEscapeEscCancelsRunShell(t *testing.T) {
 	i.mu.Unlock()
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyEsc})
 	waitSignal(t, cancelled, "RunShell context cancellation")
-	// The shell goroutine clears shellRunning with the status it reports.
-	waitStatusErr(t, i, "shell command cancelled")
+	runLoopCall(t, i)
+	require.Equal(t, "shell command cancelled", statusErrOf(i))
+	require.True(t, i.shellRunning)
+	shellContext(i)
 	i.mu.Lock()
 	require.False(t, i.shellRunning)
 	i.mu.Unlock()

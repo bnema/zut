@@ -367,8 +367,8 @@ func (i *Interactive) buildChatLocked(cols int) []string {
 	// Live shell-escape output (!command) streams into the
 	// transcript area while the command runs, then is replaced by the
 	// final user-context message when it finishes.
-	if i.shellRunning && i.shellLive != "" {
-		chat = append(chat, strings.Split(strings.TrimRight(i.shellLive, "\n"), "\n")...)
+	if i.shellOverlayCurrentLocked() && i.shellLive != "" {
+		chat = append(chat, strings.Split(strings.TrimRight(tui.SanitizePlainText(i.shellLive), "\n"), "\n")...)
 		chat = append(chat, "")
 	}
 

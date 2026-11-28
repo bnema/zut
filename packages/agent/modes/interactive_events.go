@@ -738,6 +738,10 @@ func (i *Interactive) handleSessionEvent(ctx context.Context, ev session.Event) 
 		i.mu.Lock()
 		i.applyPortAgentTranscriptLocked(ev.Agent)
 		switch e := ev.Agent.(type) {
+		case core.EvUserMessage:
+			if i.shellOverlayCurrentLocked() && e.Message.Meta[session.ShellEscapeMetaKey] == "true" {
+				i.finishShellOverlayLocked()
+			}
 		case core.EvTurnStart:
 			i.dismissNextPromptLocked()
 			i.portTurnEnd = nil
@@ -746,7 +750,7 @@ func (i *Interactive) handleSessionEvent(ctx context.Context, ev session.Event) 
 		}
 		i.mu.Unlock()
 		i.handleEventForPresentation(ev.Agent)
-		return false
+		return i.drainPendingSlashes()
 	case session.EvMessagesReplaced:
 		i.clearNextPromptSuggestion()
 		i.invalidate()
@@ -824,7 +828,7 @@ func (i *Interactive) handleSessionEvent(ctx context.Context, ev session.Event) 
 func (i *Interactive) applySessionViewEventLocked(ev session.Event) {
 	switch d := ev.Data.(type) {
 	case session.ShellOutputEvent:
-		if i.shellRunning {
+		if i.shellOverlayCurrentLocked() {
 			i.shellLive += d.Chunk
 		}
 	case session.InfoEvent:
@@ -1066,6 +1070,8 @@ func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult)
 			return true
 		}
 		i.sessionGen++
+		i.clearShellOverlayLocked()
+		i.shellRun = nil
 		i.resetSkillPinsLocked()
 		i.closeSearchReaderLocked()
 		if i.subCancel != nil {
@@ -1093,6 +1099,8 @@ func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult)
 			return false
 		}
 		i.sessionGen++
+		i.clearShellOverlayLocked()
+		i.shellRun = nil
 		i.resetSkillPinsLocked()
 		i.closeSearchReaderLocked()
 		// Cancelling the old controlling stream releases it (detach).
@@ -1147,6 +1155,8 @@ func (i *Interactive) SwitchSession(ctx context.Context, id session.ID, port ses
 	i.stopSubscription()
 	i.mu.Lock()
 	i.sessionGen++
+	i.clearShellOverlayLocked()
+	i.shellRun = nil
 	i.resetSkillPinsLocked()
 	i.closeSearchReaderLocked()
 	i.port = port
