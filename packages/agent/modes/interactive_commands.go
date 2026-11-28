@@ -206,7 +206,7 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 	}
 
 	i.mu.Lock()
-	if !i.busy {
+	if !i.turnActiveLocked() {
 		i.mu.Unlock()
 		return i.executeSlash(ctx, cmd, head, args)
 	}
@@ -226,7 +226,14 @@ func (i *Interactive) runSlash(ctx context.Context, cmd string) (done bool) {
 			callCtx, cancel := context.WithTimeout(ctx, i.sessionCallTimeout())
 			defer cancel()
 			if err := port.Abort(callCtx); err != nil {
-				i.reportSessionError(gen, fmt.Errorf("abort: %w", err))
+				// The turn keeps running: drop what waited on it rather than
+				// firing it unprompted much later.
+				select {
+				case i.loopCalls <- func() {
+					i.discardPendingSlashes(gen, fmt.Errorf("abort: %w", err))
+				}:
+				case <-ctx.Done():
+				}
 			}
 		}()
 	}
@@ -242,7 +249,7 @@ func (i *Interactive) drainPendingSlashes() bool {
 			i.pendingSlashes[0] = pendingSlash{}
 			i.pendingSlashes = i.pendingSlashes[1:]
 		}
-		if i.busy || len(i.pendingSlashes) == 0 {
+		if i.turnActiveLocked() || len(i.pendingSlashes) == 0 {
 			i.mu.Unlock()
 			return false
 		}
@@ -258,6 +265,36 @@ func (i *Interactive) drainPendingSlashes() bool {
 		}
 		i.invalidate()
 	}
+}
+
+// turnActiveLocked reports a running turn, compaction or shell command: the
+// work Abort cancels. Running residents alone keep the session busy but do not
+// hold back turn-cancelling commands, since Abort does not stop them.
+func (i *Interactive) turnActiveLocked() bool {
+	if i.shellRunning {
+		return true
+	}
+	return i.busy && i.portInfo.Activity.Kind != session.ActivityKindWaitingResidents
+}
+
+// discardPendingSlashes drops the commands parked for session gen and
+// reports why. It returns whether any were dropped. Run loop only.
+func (i *Interactive) discardPendingSlashes(gen uint64, reason error) bool {
+	i.mu.Lock()
+	if gen != i.sessionGen || len(i.pendingSlashes) == 0 {
+		i.mu.Unlock()
+		return false
+	}
+	clear(i.pendingSlashes)
+	i.pendingSlashes = nil
+	if reason != nil {
+		i.statusOK, i.statusErr = "", reason.Error()+"; command dropped"
+	} else if i.statusOK == cancellingSlashStatus {
+		i.statusOK = ""
+	}
+	i.mu.Unlock()
+	i.invalidate()
+	return true
 }
 
 func (i *Interactive) executeSlash(ctx context.Context, cmd, head, args string) (done bool) {

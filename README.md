@@ -1322,7 +1322,7 @@ Recall keys: `Alt+↑` (`Option+↑` on macOS); `Alt+Shift+↑` in Vev (pane nav
 
 Busy slash commands:
 - Immediate: `/help`, `/info`, `/jump`, `/btw`, `/find`, `/skills`, `/reasoning`, `/settings`, `/jail`, `/unjail`, `/exit`.
-- Cancel the turn first: `/clear`, `/compact`, `/login`, `/logout`, `/model`, `/reload-ext`.
+- Cancel the turn first: `/clear`, `/compact`, `/login`, `/logout`, `/model`, `/reload-ext`, `/cd`, `/llama`, `/fork`, `/session fork`. The command waits for the turn, compaction or `!command` to stop, then runs; `esc` drops it, and a failed cancel drops it with an error. Running background agents alone do not hold it back.
 
 ## Keys (interactive mode)
 

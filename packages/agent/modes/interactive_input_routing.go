@@ -715,6 +715,13 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 		if i.suggest.Active(i.ed.Value()) || i.fileSuggest.Active(i.ed.Value()) {
 			break
 		}
+		// Esc takes back a command parked behind the turn it cancels.
+		if i.discardPendingSlashes(i.sessionGen, nil) {
+			i.mu.Lock()
+			i.statusOK, i.statusErr = "command cancelled", ""
+			i.mu.Unlock()
+			return true, false
+		}
 		i.mu.Lock()
 		hadHelp := len(i.helpBlock) > 0
 		hadNotes := len(i.extNotes) > 0

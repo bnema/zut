@@ -273,6 +273,52 @@ func TestExtensionSlashPreservesRawArgs(t *testing.T) {
 	}
 }
 
+// Running residents keep the session busy, but Abort does not stop them, so a
+// turn-cancelling command runs at once instead of parking.
+func TestCancellingSlashRunsWhileOnlyResidentsRun(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	client := newMockSessionClient(t)
+	info := session.Info{ID: "s1", Run: session.RunStateRunning, Activity: session.Activity{Kind: session.ActivityKindWaitingResidents}}
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: info}, InteractiveConfig{Client: client})
+	cleared := make(chan struct{})
+	client.EXPECT().Clear(mock.Anything, session.ID("s1")).RunAndReturn(func(context.Context, session.ID) (session.Info, error) {
+		close(cleared)
+		return session.Info{ID: "s2"}, nil
+	}).Once()
+	i.runSlash(context.Background(), "/clear")
+	waitSignal(t, cleared, "Clear")
+	require.Empty(t, i.pendingSlashes)
+}
+
+// A failed Abort leaves the turn running; the parked command is dropped and
+// reported instead of firing later.
+func TestCancellingSlashDroppedWhenAbortFails(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}}, InteractiveConfig{Client: newMockSessionClient(t)})
+	port.EXPECT().Abort(mock.Anything).Return(errors.New("boom")).Once()
+	i.runSlash(context.Background(), "/clear")
+	require.Len(t, i.pendingSlashes, 1)
+	runLoopCall(t, i)
+	require.Empty(t, i.pendingSlashes)
+	require.Equal(t, "abort: boom; command dropped", statusErrOf(i))
+}
+
+// Esc discards a parked command without touching the running turn.
+func TestEscDiscardsParkedSlash(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}}, InteractiveConfig{Client: newMockSessionClient(t)})
+	aborted := make(chan struct{})
+	port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(aborted); return nil }).Once()
+	i.runSlash(context.Background(), "/clear")
+	waitSignal(t, aborted, "Abort")
+	handled, done := i.handleGlobalKey(context.Background(), tui.Key{Kind: tui.KeyEsc})
+	require.True(t, handled)
+	require.False(t, done)
+	require.Empty(t, i.pendingSlashes)
+	// Idle no longer runs the dropped /clear (no Clear expectation).
+	require.False(t, i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvInfo, Data: session.InfoEvent{Info: session.Info{ID: "s1", Run: session.RunStateIdle}}}))
+}
+
 func TestCancellingSlashWaitsForSessionIdle(t *testing.T) {
 	ctx := context.Background()
 	for _, source := range []string{"typed", "autocomplete", "switched"} {
