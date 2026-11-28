@@ -862,6 +862,15 @@ func resolveModelEntry(args Args, cfg config.Config, provName, model string, cus
 			cancel()
 		}
 	}
+	if provName == provider.ProviderGitHubCopilot && strings.TrimSpace(model) != "" {
+		if _, ferr := provider.FindModel(provName, model); ferr != nil {
+			// Restore an account-discovered Copilot model after restart. The
+			// background refresh has not finished yet at startup.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			refreshCopilotModels(ctx)
+			cancel()
+		}
+	}
 	resolvedModel, err := findModelForResolve(provName, model, args.modelCatalog)
 	if err != nil && (provName == "ollama" || provName == provider.LlamaCPPProviderID) {
 		// Local providers are intentionally open-catalogue: any model id the

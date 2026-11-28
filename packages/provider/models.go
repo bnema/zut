@@ -540,6 +540,7 @@ var (
 	activeSet                bool    // true once SetLiveModels has run (even with empty live)
 	authoritativeProviderSet map[string]struct{}
 	managedModels            []Model                        // ephemeral models exposed by local model managers
+	discoveredModels         []Model                        // account-specific additions; never replace existing entries
 	userModels               []Model                        // highest-precedence models loaded from models.json
 	modelAvailability        = map[string]map[string]bool{} // account-specific, memory only
 )
@@ -553,6 +554,7 @@ type CatalogSnapshot struct {
 	activeSet                bool
 	authoritativeProviderSet map[string]struct{}
 	managedModels            []Model
+	discoveredModels         []Model
 	userModels               []Model
 	modelAvailability        map[string]map[string]bool
 }
@@ -572,6 +574,9 @@ func SnapshotCatalog() CatalogSnapshot {
 	}
 	if managedModels != nil {
 		snapshot.managedModels = cloneModels(managedModels)
+	}
+	if discoveredModels != nil {
+		snapshot.discoveredModels = cloneModels(discoveredModels)
 	}
 	if userModels != nil {
 		snapshot.userModels = cloneModels(userModels)
@@ -599,6 +604,11 @@ func RestoreCatalog(snapshot CatalogSnapshot) {
 		managedModels = cloneModels(snapshot.managedModels)
 	} else {
 		managedModels = nil
+	}
+	if snapshot.discoveredModels != nil {
+		discoveredModels = cloneModels(snapshot.discoveredModels)
+	} else {
+		discoveredModels = nil
 	}
 	if snapshot.userModels != nil {
 		userModels = cloneModels(snapshot.userModels)
@@ -784,6 +794,22 @@ func activeModels(availableOnly bool) []Model {
 			out = append(out, model)
 		}
 	}
+	if len(discoveredModels) > 0 {
+		known := make(map[string]bool, len(out))
+		for _, model := range out {
+			known[model.Provider+"\x00"+model.ID] = true
+		}
+		// Discovered entries only fill gaps: curated metadata such as prices
+		// and reasoning overrides always wins over advertised metadata.
+		for _, model := range discoveredModels {
+			key := model.Provider + "\x00" + model.ID
+			if known[key] {
+				continue
+			}
+			known[key] = true
+			out = append(out, cloneModel(model))
+		}
+	}
 	// User models are a durable, highest-precedence overlay. Apply them
 	// after the live and managed overlays so a catalog refresh cannot
 	// discard overrides or user-only entries.
@@ -821,6 +847,38 @@ func SetModelAvailability(provider string, ids []string) {
 		allowed[id] = true
 	}
 	modelAvailability[provider] = allowed
+}
+
+// SetAccountModels atomically replaces a provider's account availability and
+// its discovered catalog additions. Discovered models only add IDs that no
+// other catalog source defines, and entries for other providers are ignored.
+// A nil ids slice clears both the restriction and the additions. Like
+// SetModelAvailability, this state is memory-only.
+func SetAccountModels(providerID string, ids []string, models []Model) {
+	activeMu.Lock()
+	defer activeMu.Unlock()
+	kept := make([]Model, 0, len(discoveredModels)+len(models))
+	for _, m := range discoveredModels {
+		if m.Provider != providerID {
+			kept = append(kept, m)
+		}
+	}
+	if ids == nil {
+		delete(modelAvailability, providerID)
+		discoveredModels = kept
+		return
+	}
+	for _, m := range models {
+		if m.Provider == providerID {
+			kept = append(kept, cloneModel(m))
+		}
+	}
+	discoveredModels = kept
+	allowed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		allowed[id] = true
+	}
+	modelAvailability[providerID] = allowed
 }
 
 // filterAvailableModels removes models hidden by account availability. The

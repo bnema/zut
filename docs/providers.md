@@ -132,6 +132,15 @@ than the shared model cache. Failed discovery retains the previous snapshot.
 Background discovery does not run command-backed credentials. Until discovery
 succeeds, the static catalog is visible. Existing sessions and explicit model
 selection still resolve catalog metadata for models hidden from the picker.
+
+Discovery also adds available models missing from the static catalog, built
+from the advertised name, token limits, endpoints, and reasoning efforts.
+The advertised endpoint selects the API: Messages, then Responses, then Chat
+Completions. Models without token limits are not added. Static entries keep
+their curated metadata, and added models show no pricing. A saved Copilot
+model that is not in the static catalog triggers one discovery at startup
+before zut falls back to the default.
+
 The default Copilot model is `claude-sonnet-5`. User model overrides retain
 Copilot protocol defaults unless an explicit API or `reasoningLevelMap` overrides
 them. For Copilot rows, the `anthropic` and `openai` API aliases select Messages

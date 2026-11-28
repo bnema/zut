@@ -21,17 +21,18 @@ func TestParseCopilotAvailableModels(t *testing.T) {
 		{"individual fallback", `{"data":[{"id":"enabled","policy":{"state":"enabled"}},{"id":"unconfigured","policy":{"state":"unconfigured"}},{"id":"disabled","policy":{"state":"disabled"}}]}`, true, []string{"enabled"}, false},
 		{"enterprise no fallback", `{"data":[{"id":"enabled","policy":{"state":"enabled"}}]}`, false, []string{}, false},
 		{"empty", `{"data":[]}`, true, []string{}, false},
+		{"malformed item", `{"data":[{"id":"yes","model_picker_enabled":true},{"id":7},{"id":"also","model_picker_enabled":true,"capabilities":{"limits":"bad"}}]}`, false, []string{"yes"}, false},
 		{"duplicate", `{"data":[{"id":"yes","model_picker_enabled":true},{"id":"yes","model_picker_enabled":true}]}`, false, []string{"yes"}, false},
 		{"missing", `{}`, false, nil, true},
 		{"null", `{"data":null}`, false, nil, true},
 		{"invalid", `{"data":{}}`, false, nil, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := parseCopilotAvailableModels([]byte(tc.body), tc.fallback)
+			found, err := parseCopilotModels([]byte(tc.body), tc.fallback)
 			if (err != nil) != tc.invalid {
 				t.Fatalf("error = %v", err)
 			}
-			if !tc.invalid && !reflect.DeepEqual(got, tc.want) {
+			if got := found.Available; !tc.invalid && !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("got %v, want %v", got, tc.want)
 			}
 		})
@@ -57,17 +58,17 @@ func TestCopilotDiscoveryHTTP(t *testing.T) {
 			}))
 			defer srv.Close()
 			pat := seedCopilotTestToken(t, srv.URL)
-			got, err := DiscoverCopilotAvailableModels(context.Background(), pat)
+			got, err := DiscoverCopilotModels(context.Background(), pat)
 			if status == 200 {
-				if err != nil || !reflect.DeepEqual(got, []string{"claude-sonnet-5"}) {
-					t.Fatalf("got %v, %v", got, err)
+				if err != nil || !reflect.DeepEqual(got.Available, []string{"claude-sonnet-5"}) {
+					t.Fatalf("got %v, %v", got.Available, err)
 				}
 			} else if err == nil || strings.Contains(err.Error(), "sensitive-response-body") {
 				t.Fatalf("unexpected error %v", err)
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
-			if _, err := DiscoverCopilotAvailableModels(ctx, pat); err == nil {
+			if _, err := DiscoverCopilotModels(ctx, pat); err == nil {
 				t.Error("cancellation ignored")
 			}
 		})
@@ -75,7 +76,8 @@ func TestCopilotDiscoveryHTTP(t *testing.T) {
 }
 
 func TestModelAvailabilityFiltersWithoutDeletingCatalog(t *testing.T) {
-	t.Cleanup(func() { SetModelAvailability("github-copilot", nil) })
+	snapshot := SnapshotCatalog()
+	t.Cleanup(func() { RestoreCatalog(snapshot) })
 	before := len(ModelsForProvider("anthropic"))
 	ids := []string{"claude-sonnet-5"}
 	SetModelAvailability("github-copilot", ids)
@@ -100,4 +102,100 @@ func TestModelAvailabilityFiltersWithoutDeletingCatalog(t *testing.T) {
 	if len(ModelsForProvider("github-copilot")) != 37 {
 		t.Error("clearing restriction did not restore catalog")
 	}
+}
+
+const copilotModelsFixture = `{"data":[
+	{"id":"new-claude","name":"New Claude","model_picker_enabled":true,"supported_endpoints":["/v1/messages","/chat/completions"],
+	 "capabilities":{"limits":{"max_context_window_tokens":500000,"max_prompt_tokens":400000,"max_output_tokens":64000},
+	 "supports":{"tool_calls":true,"adaptive_thinking":true,"reasoning_effort":["low","medium","high"]}}},
+	{"id":"new-gpt","name":"New GPT","model_picker_enabled":true,"supported_endpoints":["/responses"],
+	 "capabilities":{"limits":{"max_prompt_tokens":300000,"max_output_tokens":100000},
+	 "supports":{"tool_calls":true,"reasoning_effort":["low","medium","high","xhigh"]}}},
+	{"id":"new-chat","model_picker_enabled":true,"supported_endpoints":["/chat/completions"],
+	 "capabilities":{"limits":{"max_context_window_tokens":128000,"max_output_tokens":16000},"supports":{"tool_calls":true}}},
+	{"id":"no-limits","model_picker_enabled":true,"capabilities":{"supports":{"tool_calls":true}}},
+	{"id":"claude-sonnet-5","name":"Renamed","model_picker_enabled":true,"supported_endpoints":["/chat/completions"],
+	 "capabilities":{"limits":{"max_context_window_tokens":1000,"max_output_tokens":100},"supports":{"tool_calls":true}}}
+]}`
+
+func TestParseCopilotModelsBuildsCatalogEntries(t *testing.T) {
+	found, err := parseCopilotModels([]byte(copilotModelsFixture), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAvailable := []string{"new-claude", "new-gpt", "new-chat", "no-limits", "claude-sonnet-5"}
+	if !reflect.DeepEqual(found.Available, wantAvailable) {
+		t.Fatalf("available = %v", found.Available)
+	}
+	byID := map[string]Model{}
+	for _, m := range found.Models {
+		byID[m.ID] = m
+	}
+	if _, ok := byID["no-limits"]; ok {
+		t.Error("model without limits was built")
+	}
+	claude := byID["new-claude"]
+	if claude.API != APIAnthropicMessages || claude.DisplayName != "New Claude" || claude.ContextWindow != 500000 || claude.MaxOutput != 64000 || !claude.Reasoning || !claude.AdaptiveThinking || claude.Provider != ProviderGitHubCopilot || claude.BaseURL != copilotDefaultBaseURL {
+		t.Fatalf("claude = %+v", claude)
+	}
+	if got := AvailableReasoningLevels(claude); !reflect.DeepEqual(got, []string{"", "low", "medium", "high"}) {
+		t.Errorf("claude levels = %v", got)
+	}
+	gpt := byID["new-gpt"]
+	if gpt.API != APIResponses || gpt.ContextWindow != 300000 || !gpt.Reasoning {
+		t.Fatalf("gpt = %+v", gpt)
+	}
+	if got := AvailableReasoningLevels(gpt); !reflect.DeepEqual(got, []string{"", "low", "medium", "high", "xhigh"}) {
+		t.Errorf("gpt levels = %v", got)
+	}
+	chat := byID["new-chat"]
+	if chat.API != APICompletions || chat.DisplayName != "new-chat" || chat.Reasoning {
+		t.Fatalf("chat = %+v", chat)
+	}
+}
+
+func TestSetAccountModelsAddsOnlyMissingModels(t *testing.T) {
+	snapshot := SnapshotCatalog()
+	t.Cleanup(func() { RestoreCatalog(snapshot) })
+	static, err := FindModel(ProviderGitHubCopilot, "claude-sonnet-5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := parseCopilotModels([]byte(copilotModelsFixture), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	SetAccountModels(ProviderGitHubCopilot, found.Available, found.Models)
+
+	ids := map[string]bool{}
+	for _, m := range ModelsForProvider(ProviderGitHubCopilot) {
+		ids[m.ID] = true
+	}
+	want := map[string]bool{"new-claude": true, "new-gpt": true, "new-chat": true, "claude-sonnet-5": true}
+	if !reflect.DeepEqual(ids, want) {
+		t.Fatalf("visible = %v", ids)
+	}
+	kept, err := FindModel(ProviderGitHubCopilot, "claude-sonnet-5")
+	if err != nil || !reflect.DeepEqual(kept, static) {
+		t.Fatalf("static entry replaced: %+v", kept)
+	}
+
+	SetAccountModels(ProviderGitHubCopilot, nil, nil)
+	if _, err := FindModel(ProviderGitHubCopilot, "new-gpt"); err == nil {
+		t.Error("clearing kept discovered models")
+	}
+	if len(ModelsForProvider(ProviderGitHubCopilot)) != len(snapshotCopilotStatic(t)) {
+		t.Error("clearing did not restore the static catalog")
+	}
+}
+
+func snapshotCopilotStatic(t *testing.T) []Model {
+	t.Helper()
+	var out []Model
+	for _, m := range Catalog {
+		if m.Provider == ProviderGitHubCopilot {
+			out = append(out, m)
+		}
+	}
+	return out
 }

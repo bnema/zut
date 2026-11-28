@@ -18,6 +18,7 @@ import (
 var (
 	discoverOpenCodeGoFn = provider.DiscoverOpenCodeGo
 	discoverOllamaFn     = provider.DiscoverOllama
+	discoverCopilotFn    = provider.DiscoverCopilotModels
 	modelCatalogMu       sync.Mutex
 )
 
@@ -314,6 +315,9 @@ func repairConfigModel(cfg *config.Config) bool {
 			// baked-in entries, so an uncached id must survive startup repair.
 			if provider.AcceptsUnlistedModels(cfg.Provider) {
 				// The live refresh will validate the id when it is available.
+			} else if cfg.Provider == provider.ProviderGitHubCopilot {
+				// Account discovery adds Copilot models at runtime; resolution
+				// retries discovery before falling back to the default.
 			} else if isDiscoverableCustomProvider(cfg.Provider) {
 				// Discovery is transient and has not run yet at repair time; keep
 				// the selection even if another provider has the same model id.
@@ -363,23 +367,28 @@ func RefreshModelsAsync(explicitProvider, explicitAPIKey string, explicitBaseURL
 }
 
 // refreshCopilotModelAvailability filters the Copilot catalog to the models the
-// authenticated account can select. Availability is account-specific, so it
-// lives only in memory and never in the shared disk cache. It never runs an
-// api-key command. Without a credential the restriction is cleared; a failed
-// refresh keeps the previous snapshot (or the static catalog on first load).
+// authenticated account can select and adds advertised models missing from the
+// static catalog. Both are account-specific, so they live only in memory and
+// never in the shared disk cache. It never runs an api-key command. Without a
+// credential the restriction and additions are cleared; a failed refresh keeps
+// the previous snapshot (or the static catalog on first load).
 func refreshCopilotModelAvailability() {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	refreshCopilotModels(ctx)
+}
+
+func refreshCopilotModels(ctx context.Context) {
 	cred, _, err := resolveCredentialForBackground(ctx, provider.ProviderGitHubCopilot)
 	if err != nil || cred == "" {
-		provider.SetModelAvailability(provider.ProviderGitHubCopilot, nil)
+		provider.SetAccountModels(provider.ProviderGitHubCopilot, nil, nil)
 		return
 	}
-	ids, err := provider.DiscoverCopilotAvailableModels(ctx, cred)
+	found, err := discoverCopilotFn(ctx, cred)
 	if err != nil {
 		return
 	}
-	provider.SetModelAvailability(provider.ProviderGitHubCopilot, ids)
+	provider.SetAccountModels(provider.ProviderGitHubCopilot, found.Available, found.Models)
 }
 
 func refreshModelsAsyncForProvider(ctx context.Context, explicitProvider, explicitAPIKey, explicitBaseURL, onlyProvider string) {

@@ -121,7 +121,7 @@ Run `zut`, type `/login`, and choose:
   - OpenAI: Codex CLI OAuth; messages use `chatgpt.com/backend-api/codex/responses` with `chatgpt-account-id` from the returned id_token.
   - Kimi: Kimi Code device-code OAuth; opens verification URL and polls for browser approval. Messages use `api.kimi.com/coding/v1` with Kimi Code identity headers.
   - xAI: device-code OAuth; opens prefilled authorization URL, polls for approval, then uses the token with the xAI API.
-  - GitHub Copilot: GitHub device-code login; stores the GitHub access token and exchanges it for short-lived inference tokens on demand. Claude uses Messages; Responses-tagged models use Responses; others use Chat Completions. Account-specific discovery filters the picker without enabling policies. [GitHub Copilot](docs/providers.md#github-copilot).
+  - GitHub Copilot: GitHub device-code login; stores the GitHub access token and exchanges it for short-lived inference tokens on demand. Claude uses Messages; Responses-tagged models use Responses; others use Chat Completions. Account-specific discovery filters the picker and adds models missing from the static catalog, without enabling policies. [GitHub Copilot](docs/providers.md#github-copilot).
 
 > Subscription login reuses published OAuth client IDs from Claude Code CLI, Codex CLI, Kimi Code CLI, xAI's device flow, and GitHub Copilot's device-code flow. Third-party use may violate their terms or be revoked anytime. Use at your own risk; API keys are the safe default.
 
