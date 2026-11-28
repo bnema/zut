@@ -211,7 +211,7 @@ Clients should tolerate activity kinds they do not recognize.
 | resident_history | `{"child_id":"child","older_cursor":"","limit":200}` | `{"items":[ResidentHistoryItem],"older_cursor":"next"}` |
 | resident_action | `{"command":{"op":"stop","child_id":"child","prompt":""}}` | omitted |
 | sessions_query | `{}` | Tree |
-| skill_list | `{}` | `{"skills":[SkillEntry],"pins":{"global":[],"project":[]},"warnings":[]}` (SkillEntry: `name`, optional `aliases`, `description`, `body`, `path`, `source`, `disable_model_invocation`); the user-visible skills (built-ins excluded) and the session cwd's pin preferences, read-only and allowed during a turn and for non-controlling clients. `body` is the skill's markdown, used to view a skill and expand `/skill:<name>`. A pin load failure leaves `pins` empty and adds a warning (older daemons reply `unsupported port method`) |
+| skill_list | `{}` | `{"cwd":"/workspace","skills":[SkillEntry],"pins":{}}` (SkillEntry: `name`, optional `aliases`, `description`, `body`, `path`, `source`, `disable_model_invocation`); the user-visible skills (built-ins excluded) and the session cwd's pin preferences, read-only and allowed during a turn and for non-controlling clients. `body` is the skill's markdown, used to view a skill and expand `/skill:<name>`. `cwd` identifies the workspace used for both skills and pins; clients can discard a reply for a previous workspace. Empty `global`, `project`, and `warnings` fields are omitted. A pin load failure leaves `pins` empty and adds a warning (older daemons may omit `cwd` or reply `unsupported port method`) |
 
 When `change_cwd` opens a new transcript, the daemon moves its file lock and
 live fork-parent lookup to the new `Info.SessionPath`. The previous transcript

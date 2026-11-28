@@ -109,6 +109,7 @@ type PinnedSkill struct {
 // SkillList is the skill_list reply: the user-visible skills of the session
 // (built-ins excluded) and the pin preferences for its cwd.
 type SkillList struct {
+	CWD    string       `json:"cwd,omitempty"`
 	Skills []SkillEntry `json:"skills"`
 	Pins   skills.Pins  `json:"pins"`
 	// Warnings report pin preferences that could not be loaded; Pins is

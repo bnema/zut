@@ -50,9 +50,9 @@ type ResidentBuilder interface {
 	ResolveSubagent(name string) (*subagents.Profile, error)
 }
 
-// SkillStore preserves the corresponding InteractiveConfig callback signatures.
+// SkillStore discovers skills and manages pin preferences for an explicit cwd.
 type SkillStore interface {
-	SkillSnapshot() []*skills.Skill
+	SkillSnapshot(cwd string) []*skills.Skill
 	LoadSkillPins(cwd string) (skills.Pins, error)
 	ToggleSkillPin(cwd, name string, global bool) error
 }

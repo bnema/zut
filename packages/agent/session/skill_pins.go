@@ -39,7 +39,7 @@ func (c *Controller) refreshSkillPinsView() {
 		c.pins.view = &SkillPinsInfo{Warnings: []string{"load pinned skills: " + err.Error()}}
 		return
 	}
-	available := c.deps.SkillStore.SkillSnapshot()
+	available := c.deps.SkillStore.SkillSnapshot(c.deps.CWD)
 	selected, warnings := pins.Resolve(available)
 	if len(selected) == 0 && len(warnings) == 0 {
 		return
@@ -67,8 +67,8 @@ func (c *Controller) SkillList(ctx context.Context) (SkillList, error) {
 	if store == nil {
 		return SkillList{}, errors.New("skill store unavailable")
 	}
-	out := SkillList{Skills: []SkillEntry{}}
-	for _, s := range skills.VisibleSkills(store.SkillSnapshot()) {
+	out := SkillList{CWD: cwd, Skills: []SkillEntry{}}
+	for _, s := range skills.VisibleSkills(store.SkillSnapshot(cwd)) {
 		out.Skills = append(out.Skills, SkillEntry{
 			Name: s.Name, Aliases: append([]string(nil), s.Aliases...), Description: s.Description,
 			Body: s.Body, Path: s.Path, Source: s.Source, DisableModelInvocation: s.DisableModelInvocation,
@@ -121,7 +121,7 @@ func (c *Controller) consumeSkillPins(text string) string {
 		c.publish(EvNote, NoteEvent{Note: Note{Level: "warn", Text: "pinned skills not loaded: " + err.Error()}})
 		return text
 	}
-	selected, warnings := pins.Resolve(c.deps.SkillStore.SkillSnapshot())
+	selected, warnings := pins.Resolve(c.deps.SkillStore.SkillSnapshot(c.deps.CWD))
 	if len(warnings) > 0 {
 		c.logger().Warn("pinned skills unavailable", "count", len(warnings))
 	}

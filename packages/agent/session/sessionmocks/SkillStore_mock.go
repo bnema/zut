@@ -106,16 +106,16 @@ func (_c *MockSkillStore_LoadSkillPins_Call) RunAndReturn(run func(cwd string) (
 }
 
 // SkillSnapshot provides a mock function for the type MockSkillStore
-func (_mock *MockSkillStore) SkillSnapshot() []*skills.Skill {
-	ret := _mock.Called()
+func (_mock *MockSkillStore) SkillSnapshot(cwd string) []*skills.Skill {
+	ret := _mock.Called(cwd)
 
 	if len(ret) == 0 {
 		panic("no return value specified for SkillSnapshot")
 	}
 
 	var r0 []*skills.Skill
-	if returnFunc, ok := ret.Get(0).(func() []*skills.Skill); ok {
-		r0 = returnFunc()
+	if returnFunc, ok := ret.Get(0).(func(string) []*skills.Skill); ok {
+		r0 = returnFunc(cwd)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).([]*skills.Skill)
@@ -130,13 +130,20 @@ type MockSkillStore_SkillSnapshot_Call struct {
 }
 
 // SkillSnapshot is a helper method to define mock.On call
-func (_e *MockSkillStore_Expecter) SkillSnapshot() *MockSkillStore_SkillSnapshot_Call {
-	return &MockSkillStore_SkillSnapshot_Call{Call: _e.mock.On("SkillSnapshot")}
+//   - cwd string
+func (_e *MockSkillStore_Expecter) SkillSnapshot(cwd any) *MockSkillStore_SkillSnapshot_Call {
+	return &MockSkillStore_SkillSnapshot_Call{Call: _e.mock.On("SkillSnapshot", cwd)}
 }
 
-func (_c *MockSkillStore_SkillSnapshot_Call) Run(run func()) *MockSkillStore_SkillSnapshot_Call {
+func (_c *MockSkillStore_SkillSnapshot_Call) Run(run func(cwd string)) *MockSkillStore_SkillSnapshot_Call {
 	_c.Call.Run(func(args mock.Arguments) {
-		run()
+		var arg0 string
+		if args[0] != nil {
+			arg0 = args[0].(string)
+		}
+		run(
+			arg0,
+		)
 	})
 	return _c
 }
@@ -146,7 +153,7 @@ func (_c *MockSkillStore_SkillSnapshot_Call) Return(skills1 []*skills.Skill) *Mo
 	return _c
 }
 
-func (_c *MockSkillStore_SkillSnapshot_Call) RunAndReturn(run func() []*skills.Skill) *MockSkillStore_SkillSnapshot_Call {
+func (_c *MockSkillStore_SkillSnapshot_Call) RunAndReturn(run func(cwd string) []*skills.Skill) *MockSkillStore_SkillSnapshot_Call {
 	_c.Call.Return(run)
 	return _c
 }

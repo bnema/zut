@@ -1196,13 +1196,12 @@ func (b sessionResidentBuilder) ResolveSubagent(name string) (*subagents.Profile
 // sessionSkillStore implements session.SkillStore.
 type sessionSkillStore struct{ a *sessionAssembly }
 
-// SkillSnapshot may run off the session actor (skill_list), so it reads the
-// workspace under the transition read lock that ChangeCWD writes under.
-func (s sessionSkillStore) SkillSnapshot() []*skills.Skill {
+// SkillSnapshot uses the caller's captured cwd, even if the session has moved.
+func (s sessionSkillStore) SkillSnapshot(cwd string) []*skills.Skill {
 	s.a.transition.RLock()
 	args := s.a.args
 	s.a.transition.RUnlock()
-	return userSkillSnapshot(args, args.CWD, s.a.extMgr.Skills())
+	return userSkillSnapshot(args, cwd, s.a.extMgr.Skills())
 }
 
 func (s sessionSkillStore) LoadSkillPins(cwd string) (skills.Pins, error) {
