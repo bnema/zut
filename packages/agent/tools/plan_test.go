@@ -13,6 +13,7 @@ import (
 // core, so these tests assert exactly what the operation carries.
 func TestPlanToolDecodesEachAction(t *testing.T) {
 	explanation := "why"
+	renamed := "renamed"
 	tests := []struct {
 		name string
 		raw  string
@@ -36,14 +37,12 @@ func TestPlanToolDecodesEachAction(t *testing.T) {
 			},
 		},
 		{
-			name: "update status",
-			raw:  `{"action":"update","index":2,"status":"completed"}`,
-			want: core.PlanOperation{Action: "update", Index: 2, Status: core.PlanCompleted},
-		},
-		{
-			name: "update text",
-			raw:  `{"action":"update","index":1,"step":"renamed"}`,
-			want: core.PlanOperation{Action: "update", Index: 1},
+			name: "update several steps",
+			raw:  `{"action":"update","updates":[{"index":2,"status":"completed"},{"index":1,"step":"renamed"}]}`,
+			want: core.PlanOperation{Action: "update", Updates: []core.PlanStepUpdate{
+				{Index: 2, Status: core.PlanCompleted},
+				{Index: 1, Text: &renamed},
+			}},
 		},
 		{
 			name: "remove",
@@ -74,7 +73,7 @@ func TestPlanToolDecodesEachAction(t *testing.T) {
 			if !ok {
 				t.Fatalf("details = %T, want core.PlanOperation", result.Details)
 			}
-			if op.Action != tt.want.Action || op.Index != tt.want.Index || op.Status != tt.want.Status {
+			if op.Action != tt.want.Action || op.Index != tt.want.Index {
 				t.Fatalf("operation = %#v, want %#v", op, tt.want)
 			}
 			if (op.Explanation == nil) != (tt.want.Explanation == nil) {
@@ -91,12 +90,15 @@ func TestPlanToolDecodesEachAction(t *testing.T) {
 					t.Fatalf("step %d = %#v, want %#v", idx, op.Steps[idx], tt.want.Steps[idx])
 				}
 			}
-			if tt.name == "update text" {
-				if op.Text == nil || *op.Text != "renamed" {
-					t.Fatalf("text = %#v, want renamed", op.Text)
+			if len(op.Updates) != len(tt.want.Updates) {
+				t.Fatalf("updates = %#v, want %#v", op.Updates, tt.want.Updates)
+			}
+			for idx, got := range op.Updates {
+				want := tt.want.Updates[idx]
+				if got.Index != want.Index || got.Status != want.Status || (got.Text == nil) != (want.Text == nil) ||
+					(got.Text != nil && *got.Text != *want.Text) {
+					t.Fatalf("update %d = %#v, want %#v", idx, got, want)
 				}
-			} else if op.Text != nil {
-				t.Fatalf("text = %#v, want nil", op.Text)
 			}
 		})
 	}
@@ -141,6 +143,8 @@ func TestPlanToolRejectsStructuralDecodeFailures(t *testing.T) {
 		{name: "trailing token", raw: `{"action":"clear"} trailing`},
 		{name: "malformed json", raw: `{"action":`},
 		{name: "wrong index type", raw: `{"action":"remove","index":"one"}`},
+		{name: "single-step update form", raw: `{"action":"update","index":2,"status":"completed"}`},
+		{name: "unknown update field", raw: `{"action":"update","updates":[{"index":1,"unexpected":true}]}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -189,6 +193,18 @@ func TestPlanToolSchemaShape(t *testing.T) {
 	}
 	if items.AdditionalProperties == nil || *items.AdditionalProperties {
 		t.Fatalf("step additionalProperties = %#v, want false", items.AdditionalProperties)
+	}
+	updates := schema.Properties["updates"].Items
+	if updates == nil || len(updates.Required) != 1 || updates.Required[0] != "index" {
+		t.Fatalf("update schema = %#v, want required [index]", updates)
+	}
+	if updates.AdditionalProperties == nil || *updates.AdditionalProperties {
+		t.Fatalf("update additionalProperties = %#v, want false", updates.AdditionalProperties)
+	}
+	for _, removed := range []string{"status", "step"} {
+		if _, ok := schema.Properties[removed]; ok {
+			t.Fatalf("top-level %q still in schema; update edits go through updates", removed)
+		}
 	}
 }
 

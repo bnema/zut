@@ -250,3 +250,54 @@ func TestViewCachedPlanRowInvalidatesOnRevision(t *testing.T) {
 		t.Fatalf("second render omitted the new checklist: %q", second)
 	}
 }
+
+// TestViewRendersOnlyChangedPlanSteps guards the compact display: an update
+// snapshot lists only the steps it touched, numbered by their place in the
+// checklist, with a completed/total counter, instead of the full list.
+func TestViewRendersOnlyChangedPlanSteps(t *testing.T) {
+	callID := "plan-1"
+	view := &View{
+		Theme:    Dark,
+		Messages: planTestMessages(callID, "plan", `{"action":"update"}`),
+		PlanUpdates: map[string]core.PlanUpdate{
+			callID: {
+				Plan: []core.PlanStep{
+					{Step: "Map the implementation", Status: core.PlanCompleted},
+					{Step: "Add the built-in tool", Status: core.PlanCompleted},
+					{Step: "Verify the behavior", Status: core.PlanInProgress},
+					{Step: "Open the MR", Status: core.PlanPending},
+				},
+				Changed: []int{1, 2},
+			},
+		},
+	}
+
+	plain := stripANSI(strings.Join(view.Build(60), "\n"))
+	for _, want := range []string{"Updated Plan · 2/4 done", "✓ 2. Add the built-in tool", "□ 3. Verify the behavior"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("compact plan omitted %q:\n%s", want, plain)
+		}
+	}
+	for _, unwanted := range []string{"Map the implementation", "Open the MR"} {
+		if strings.Contains(plain, unwanted) {
+			t.Fatalf("compact plan repeated untouched step %q:\n%s", unwanted, plain)
+		}
+	}
+}
+
+// TestViewRendersFullPlanForOutOfRangeChanged keeps a corrupt snapshot visible:
+// indices that do not fit the plan fall back to the full checklist.
+func TestViewRendersFullPlanForOutOfRangeChanged(t *testing.T) {
+	callID := "plan-1"
+	view := &View{
+		Theme:    Dark,
+		Messages: planTestMessages(callID, "plan", `{"action":"update"}`),
+		PlanUpdates: map[string]core.PlanUpdate{
+			callID: {Plan: []core.PlanStep{{Step: "only", Status: core.PlanPending}}, Changed: []int{5}},
+		},
+	}
+	plain := stripANSI(strings.Join(view.Build(60), "\n"))
+	if !strings.Contains(plain, "□ only") || strings.Contains(plain, "done") {
+		t.Fatalf("out-of-range changed did not fall back to the full list:\n%s", plain)
+	}
+}

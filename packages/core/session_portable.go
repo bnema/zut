@@ -563,15 +563,15 @@ func replayPlanOps(segment []provider.Message) ([]PlanStep, map[string]PlanUpdat
 			if !ok {
 				continue
 			}
-			next, changed := applyPlanOperation(steps, op)
-			if !changed {
+			next, touched, ok := applyPlanOperation(steps, op)
+			if !ok {
 				continue
 			}
 			steps = next
 			if snapshots == nil {
 				snapshots = make(map[string]PlanUpdate)
 			}
-			snapshots[call.ID] = PlanUpdate{Explanation: op.Explanation, Plan: clonePlanSteps(steps)}
+			snapshots[call.ID] = PlanUpdate{Explanation: op.Explanation, Plan: clonePlanSteps(steps), Changed: touched}
 		}
 	}
 	return steps, snapshots
@@ -609,6 +609,12 @@ type planToolStep struct {
 	Status *string `json:"status"`
 }
 
+type planToolStepUpdate struct {
+	Index  int     `json:"index"`
+	Status string  `json:"status"`
+	Step   *string `json:"step"`
+}
+
 // planOperationFromToolCall decodes one plan-affecting tool call. The legacy
 // update_plan shape carries a full list with replace semantics, so it maps to a
 // set operation; the new shape carries an explicit action.
@@ -629,12 +635,13 @@ func planOperationFromToolCall(name string, args json.RawMessage) (PlanOperation
 		return PlanOperation{Action: "set", Explanation: legacy.Explanation, Steps: steps}, true
 	case planToolName:
 		var raw struct {
-			Action      string         `json:"action"`
-			Explanation *string        `json:"explanation"`
-			Steps       []planToolStep `json:"steps"`
-			Index       int            `json:"index"`
-			Status      string         `json:"status"`
-			Step        *string        `json:"step"`
+			Action      string               `json:"action"`
+			Explanation *string              `json:"explanation"`
+			Steps       []planToolStep       `json:"steps"`
+			Updates     []planToolStepUpdate `json:"updates"`
+			Index       int                  `json:"index"`
+			Status      string               `json:"status"`
+			Step        *string              `json:"step"`
 		}
 		if err := json.Unmarshal(args, &raw); err != nil {
 			return PlanOperation{}, false
@@ -643,14 +650,23 @@ func planOperationFromToolCall(name string, args json.RawMessage) (PlanOperation
 		if !ok {
 			return PlanOperation{}, false
 		}
-		return PlanOperation{
+		op := PlanOperation{
 			Action:      raw.Action,
 			Explanation: raw.Explanation,
 			Steps:       steps,
 			Index:       raw.Index,
-			Text:        raw.Step,
-			Status:      PlanStepStatus(raw.Status),
-		}, true
+		}
+		if raw.Action == "update" {
+			for _, update := range raw.Updates {
+				op.Updates = append(op.Updates, PlanStepUpdate{Index: update.Index, Text: update.Step, Status: PlanStepStatus(update.Status)})
+			}
+			// Sessions written before bulk updates carry one top-level
+			// index/status/step edit. Replay it as a one-entry update.
+			if len(raw.Updates) == 0 && raw.Index != 0 {
+				op.Updates = []PlanStepUpdate{{Index: raw.Index, Text: raw.Step, Status: PlanStepStatus(raw.Status)}}
+			}
+		}
+		return op, true
 	default:
 		return PlanOperation{}, false
 	}
@@ -679,37 +695,33 @@ func planToolStatus(status *string) PlanStepStatus {
 	return PlanStepStatus(*status)
 }
 
-// applyPlanOperation replays op against steps and reports whether it changed
-// state. Invalid or read-only operations leave steps untouched.
-func applyPlanOperation(steps []PlanStep, op PlanOperation) ([]PlanStep, bool) {
+// applyPlanOperation replays op against steps. It returns the new steps, the
+// 0-based indices an add or update touched, and whether state changed. Invalid
+// or read-only operations leave steps untouched.
+func applyPlanOperation(steps []PlanStep, op PlanOperation) ([]PlanStep, []int, bool) {
 	switch op.Action {
 	case "set":
-		return clonePlanSteps(op.Steps), true
+		return clonePlanSteps(op.Steps), nil, true
 	case "add":
 		if len(op.Steps) == 0 {
-			return steps, false
+			return steps, nil, false
 		}
-		return append(clonePlanSteps(steps), clonePlanSteps(op.Steps)...), true
+		return append(clonePlanSteps(steps), clonePlanSteps(op.Steps)...), appendedPlanIndices(len(steps), len(op.Steps)), true
 	case "update":
-		if op.Index < 1 || op.Index > len(steps) {
-			return steps, false
+		next, touched, err := applyPlanStepUpdates(steps, op.Updates)
+		if err != nil {
+			return steps, nil, false
 		}
-		if op.Text != nil {
-			steps[op.Index-1].Step = *op.Text
-		}
-		if op.Status != "" {
-			steps[op.Index-1].Status = op.Status
-		}
-		return steps, true
+		return next, touched, true
 	case "remove":
 		if op.Index < 1 || op.Index > len(steps) {
-			return steps, false
+			return steps, nil, false
 		}
-		return append(steps[:op.Index-1:op.Index-1], steps[op.Index:]...), true
+		return append(steps[:op.Index-1:op.Index-1], steps[op.Index:]...), nil, true
 	case "clear":
-		return nil, true
+		return nil, nil, true
 	default:
-		return steps, false
+		return steps, nil, false
 	}
 }
 

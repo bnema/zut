@@ -322,6 +322,9 @@ func clonePlanUpdateMap(src map[string]core.PlanUpdate) map[string]core.PlanUpda
 			copy(steps, value.Plan)
 			value.Plan = steps
 		}
+		if value.Changed != nil {
+			value.Changed = append([]int(nil), value.Changed...)
+		}
 		dst[key] = value
 	}
 	return dst
@@ -972,8 +975,23 @@ func fnv64aWrite(h uint64, p []byte) uint64 {
 	return h
 }
 
+// renderPlanUpdate draws one plan call. A set, remove, or clear shows the whole
+// checklist. An add or update lists only the steps it touched, numbered, with a
+// completed/total counter in the header, so a long session does not repeat the
+// full checklist after every step change.
 func (v *View) renderPlanUpdate(update core.PlanUpdate, width int) []string {
-	lines := []string{v.Theme.FGColor(v.Theme.Muted, "• ") + Bold("Updated Plan")}
+	changed := planChangedIndices(update)
+	header := v.Theme.FGColor(v.Theme.Muted, "• ") + Bold("Updated Plan")
+	if changed != nil {
+		completed := 0
+		for _, step := range update.Plan {
+			if step.Status == core.PlanCompleted {
+				completed++
+			}
+		}
+		header += Dim(fmt.Sprintf(" · %d/%d done", completed, len(update.Plan)))
+	}
+	lines := []string{header}
 	bodyWidth := width - 4
 	if bodyWidth < 1 {
 		bodyWidth = 1
@@ -989,7 +1007,15 @@ func (v *View) renderPlanUpdate(update core.PlanUpdate, width int) []string {
 	if len(update.Plan) == 0 {
 		body = append(body, Dim(Italic("(no steps provided)")))
 	} else {
-		for _, step := range update.Plan {
+		indices := changed
+		if indices == nil {
+			indices = make([]int, len(update.Plan))
+			for idx := range indices {
+				indices[idx] = idx
+			}
+		}
+		for _, idx := range indices {
+			step := update.Plan[idx]
 			marker := "□ "
 			style := func(text string) string { return Dim(text) }
 			switch step.Status {
@@ -998,7 +1024,13 @@ func (v *View) renderPlanUpdate(update core.PlanUpdate, width int) []string {
 			case core.PlanInProgress:
 				style = func(text string) string { return v.Theme.FGColor(v.Theme.Accent, Bold(text)) }
 			}
-			stepWidth := bodyWidth - 2
+			// A partial listing numbers its steps so the reader can place
+			// them in the full checklist.
+			if changed != nil {
+				marker += strconv.Itoa(idx+1) + ". "
+			}
+			indent := strings.Repeat(" ", runewidth.StringWidth(marker))
+			stepWidth := bodyWidth - len(indent)
 			if stepWidth < 1 {
 				stepWidth = 1
 			}
@@ -1008,7 +1040,7 @@ func (v *View) renderPlanUpdate(update core.PlanUpdate, width int) []string {
 			}
 			body = append(body, style(marker+wrapped[0]))
 			for _, continuation := range wrapped[1:] {
-				body = append(body, style("  "+continuation))
+				body = append(body, style(indent+continuation))
 			}
 		}
 	}
@@ -1020,6 +1052,21 @@ func (v *View) renderPlanUpdate(update core.PlanUpdate, width int) []string {
 		lines = append(lines, prefix+line)
 	}
 	return lines
+}
+
+// planChangedIndices returns the valid, in-range step indices an add or update
+// touched, or nil when the whole checklist should be shown: a full-list action,
+// or a snapshot whose indices do not fit its plan.
+func planChangedIndices(update core.PlanUpdate) []int {
+	if len(update.Changed) == 0 {
+		return nil
+	}
+	for _, idx := range update.Changed {
+		if idx < 0 || idx >= len(update.Plan) {
+			return nil
+		}
+	}
+	return update.Changed
 }
 
 // isPlanToolName reports whether a tool name is a plan checklist tool. It

@@ -18,9 +18,8 @@ const (
     "action":{"type":"string","enum":["set","add","update","remove","clear","show"],"description":"Plan action to perform."},
     "explanation":{"type":"string","description":"Optional explanation for this plan change."},
     "steps":{"type":"array","description":"Steps for the set and add actions. set replaces the whole checklist and requires at least one step; add appends. Use clear to remove every step.","items":{"type":"object","properties":{"step":{"type":"string","description":"Task step text."},"status":{"type":"string","enum":["pending","in_progress","completed"],"description":"Step status, pending when omitted."}},"required":["step"],"additionalProperties":false}},
-    "index":{"type":"integer","minimum":1,"description":"1-based step position for the update and remove actions."},
-    "status":{"type":"string","enum":["pending","in_progress","completed"],"description":"New status for the update action."},
-    "step":{"type":"string","description":"New step text for the update action."}
+    "updates":{"type":"array","minItems":1,"description":"Step edits for the update action, applied together in one call. Every index refers to the plan before the call. Put every step change in one update call instead of one call per step.","items":{"type":"object","properties":{"index":{"type":"integer","minimum":1,"description":"1-based position of the step to edit."},"status":{"type":"string","enum":["pending","in_progress","completed"],"description":"New status."},"step":{"type":"string","description":"New step text."}},"required":["index"],"additionalProperties":false}},
+    "index":{"type":"integer","minimum":1,"description":"1-based step position for the remove action."}
   },
   "required":["action"],
   "additionalProperties":false
@@ -36,12 +35,17 @@ type PlanTool struct{}
 var _ core.ToolArgumentRewritePolicy = (*PlanTool)(nil)
 
 type planArgs struct {
-	Action      *string       `json:"action"`
-	Explanation *string       `json:"explanation"`
-	Steps       []planArgStep `json:"steps"`
-	Index       int           `json:"index"`
-	Status      string        `json:"status"`
-	Step        *string       `json:"step"`
+	Action      *string         `json:"action"`
+	Explanation *string         `json:"explanation"`
+	Steps       []planArgStep   `json:"steps"`
+	Updates     []planArgUpdate `json:"updates"`
+	Index       int             `json:"index"`
+}
+
+type planArgUpdate struct {
+	Index  int     `json:"index"`
+	Status string  `json:"status"`
+	Step   *string `json:"step"`
 }
 
 type planArgStep struct {
@@ -56,7 +60,7 @@ func (t *PlanTool) Name() string { return PlanToolName }
 func (t *PlanTool) AllowArgumentRewrite() bool { return false }
 
 func (t *PlanTool) Description() string {
-	return "Maintain a persisted task checklist. Actions: set (replace every step), add, update one step, remove one step, clear, show the current checklist. Several steps may be in_progress at once when work runs in parallel (for example concurrent sub-agents); prefer add/update/remove deltas over re-sending the whole list with set."
+	return "Maintain a persisted task checklist. Actions: set (replace every step), add, update (edit one or more steps in one call via updates), remove one step, clear, show the current checklist. Batch every step change into a single update call, for example completing step 2 and starting step 3: {\"action\":\"update\",\"updates\":[{\"index\":2,\"status\":\"completed\"},{\"index\":3,\"status\":\"in_progress\"}]}. Several steps may be in_progress at once when work runs in parallel (for example concurrent sub-agents); prefer add/update/remove deltas over re-sending the whole list with set."
 }
 
 func (t *PlanTool) Schema() json.RawMessage { return json.RawMessage(planSchema) }
@@ -79,10 +83,16 @@ func (t *PlanTool) Execute(_ context.Context, raw json.RawMessage, _ func(string
 		Action:      *args.Action,
 		Explanation: args.Explanation,
 		Index:       args.Index,
-		// Status and its values are validated by core, which rejects an unknown
-		// status with an actionable message. The tool only carries the value.
-		Status: core.PlanStepStatus(args.Status),
-		Text:   args.Step,
+	}
+	// Index ranges, duplicates, and status values are validated by core against
+	// the current plan, which returns actionable messages. The tool only carries
+	// the values.
+	for _, update := range args.Updates {
+		op.Updates = append(op.Updates, core.PlanStepUpdate{
+			Index:  update.Index,
+			Text:   update.Step,
+			Status: core.PlanStepStatus(update.Status),
+		})
 	}
 	for _, step := range args.Steps {
 		if step.Step == nil {
