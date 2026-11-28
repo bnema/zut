@@ -236,6 +236,41 @@ type anthRequest struct {
 
 	// advisorBeta requests the advisor beta header. Not serialized.
 	advisorBeta bool
+	// cacheTTLBeta requests the extended cache TTL beta header. Not serialized.
+	cacheTTLBeta bool
+}
+
+// anthropicExtendedCacheTTLBeta enables the 1h cache_control ttl, as the
+// Claude Code CLI sends whenever it requests one.
+const anthropicExtendedCacheTTLBeta = "extended-cache-ttl-2025-04-11"
+
+// anthCacheCreation splits cache writes by TTL.
+type anthCacheCreation struct {
+	Ephemeral1hInputTokens int `json:"ephemeral_1h_input_tokens"`
+}
+
+// anthCacheWrite1hSurcharge prices the extra cost of 1h cache writes over
+// the catalog cache-write price, which is the 5m rate. Anthropic bills 1h
+// writes at twice the base input price.
+func anthCacheWrite1hSurcharge(m Model, tokens int) float64 {
+	if tokens <= 0 || m.PriceInput <= 0 {
+		return 0
+	}
+	extra := 2*m.PriceInput - m.PriceCacheWrite
+	if extra <= 0 {
+		return 0
+	}
+	return float64(tokens) * extra / 1_000_000
+}
+
+// cacheControl returns the breakpoint marker for this request. All four
+// breakpoints share one TTL: Anthropic requires longer-lived breakpoints to
+// precede shorter ones, so mixing lifetimes is never needed here.
+func (r *anthRequest) cacheControl() *anthCacheCtrl {
+	if r.cacheTTLBeta {
+		return &anthCacheCtrl{Type: "ephemeral", TTL: PromptCacheTTL1h}
+	}
+	return &anthCacheCtrl{Type: "ephemeral"}
 }
 
 // usesAdaptiveThinking reports whether a model only supports the
@@ -306,24 +341,29 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 	// line flipping at midnight) invalidates everything, including
 	// the 17 identity tokens we have to re-send every request
 	// forever.
+	//
+	// The 1h TTL is only used for first-party subscription (OAuth) requests
+	// that opt in, mirroring the Claude Code CLI: 1h writes cost more than
+	// 5m writes, which pays off only for long-lived interactive sessions.
+	out.cacheTTLBeta = req.CacheTTL == PromptCacheTTL1h && c.oauthTok != "" && c.firstPartyAnthropic()
 	if c.oauthTok != "" {
 		out.System = []anthSystemBlock{{
 			Type:         "text",
 			Text:         claudeCodeIdentity,
-			CacheControl: &anthCacheCtrl{Type: "ephemeral"},
+			CacheControl: out.cacheControl(),
 		}}
 		if stableSystem != "" {
 			out.System = append(out.System, anthSystemBlock{
 				Type:         "text",
 				Text:         stableSystem,
-				CacheControl: &anthCacheCtrl{Type: "ephemeral"},
+				CacheControl: out.cacheControl(),
 			})
 		}
 	} else if stableSystem != "" {
 		out.System = []anthSystemBlock{{
 			Type:         "text",
 			Text:         stableSystem,
-			CacheControl: &anthCacheCtrl{Type: "ephemeral"},
+			CacheControl: out.cacheControl(),
 		}}
 	}
 	if dynamicSystem != "" {
@@ -388,7 +428,7 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 	}
 	// Cache the last tool definition (applies cache breakpoint to the whole tools array).
 	if n := len(clientTools); n > 0 {
-		clientTools[n-1].CacheControl = &anthCacheCtrl{Type: "ephemeral"}
+		clientTools[n-1].CacheControl = out.cacheControl()
 	}
 	for _, t := range clientTools {
 		out.Tools = append(out.Tools, t)
@@ -446,7 +486,7 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 	// Tag the LAST user message with cache_control. Spends the 4th
 	// breakpoint. For prefixes under ~1024 tokens (Anthropic's
 	// minimum cacheable block size for Opus), no cache is written.
-	tagLastUserCache(out.Messages)
+	tagLastUserCache(out.Messages, out.cacheControl())
 
 	return out, nil
 }
@@ -454,10 +494,10 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 // tagLastUserCache marks the last block of the most recent user
 // message. One marker; combined with identity + systemPrompt +
 // last-tool, spends Anthropic's 4-breakpoint budget.
-func tagLastUserCache(msgs []anthMessage) {
+func tagLastUserCache(msgs []anthMessage, cc *anthCacheCtrl) {
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].Role == "user" {
-			markLastBlockEphemeral(msgs[i].Content)
+			markLastBlockEphemeral(msgs[i].Content, cc)
 			return
 		}
 	}
@@ -467,12 +507,11 @@ func tagLastUserCache(msgs []anthMessage) {
 // regardless of whether it's a text, image, tool_use, or tool_result.
 // Each block type carries its own CacheControl pointer so we type-
 // switch + reassign the slice element.
-func markLastBlockEphemeral(blocks []interface{}) {
+func markLastBlockEphemeral(blocks []interface{}, cc *anthCacheCtrl) {
 	if len(blocks) == 0 {
 		return
 	}
 	i := len(blocks) - 1
-	cc := &anthCacheCtrl{Type: "ephemeral"}
 	switch v := blocks[i].(type) {
 	case anthTextBlock:
 		v.CacheControl = cc
@@ -639,6 +678,9 @@ func (c *anthropicClient) Stream(ctx context.Context, req Request) (<-chan Event
 			if wire.advisorBeta {
 				beta += "," + anthropicAdvisorBeta
 			}
+			if wire.cacheTTLBeta {
+				beta += "," + anthropicExtendedCacheTTLBeta
+			}
 			httpReq.Header.Set("anthropic-beta", beta)
 			httpReq.Header.Set("anthropic-dangerous-direct-browser-access", "true")
 			httpReq.Header.Set("user-agent", "claude-cli/"+claudeCodeVersion)
@@ -721,6 +763,9 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 		// entries add cost but never tokens (top-level usage is
 		// executor-only).
 		iterations []anthUsageIteration
+		// cacheWrite1h is the part of the cache writes stored with the 1h
+		// TTL, which Anthropic bills at twice the input price.
+		cacheWrite1h int
 		// pendingServer holds server_tool_use IDs still awaiting a result,
 		// seeded with calls the request resumes (mixed-turn case).
 		pendingServer = map[string]bool{}
@@ -765,7 +810,7 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 		// Top-level usage sums every executor iteration: price it as is,
 		// then report the context size of the last executor iteration so
 		// context gauges and auto-compaction are not inflated.
-		usage.CostUSD = ComputeCost(model, usage) + anthAdvisorIterationsCost(iterations)
+		usage.CostUSD = ComputeCost(model, usage) + anthAdvisorIterationsCost(iterations) + anthCacheWrite1hSurcharge(model, cacheWrite1h)
 		if last, ok := lastAnthExecutorIteration(iterations); ok {
 			usage.InputTokens = last.InputTokens
 			usage.CacheReadTokens = last.CacheReadInputTokens
@@ -885,10 +930,11 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 				var m struct {
 					Message struct {
 						Usage struct {
-							InputTokens              int  `json:"input_tokens"`
-							OutputTokens             int  `json:"output_tokens"`
-							CacheReadInputTokens     *int `json:"cache_read_input_tokens"`
-							CacheCreationInputTokens *int `json:"cache_creation_input_tokens"`
+							InputTokens              int                `json:"input_tokens"`
+							OutputTokens             int                `json:"output_tokens"`
+							CacheReadInputTokens     *int               `json:"cache_read_input_tokens"`
+							CacheCreationInputTokens *int               `json:"cache_creation_input_tokens"`
+							CacheCreation            *anthCacheCreation `json:"cache_creation"`
 						} `json:"usage"`
 					} `json:"message"`
 				}
@@ -909,6 +955,10 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 					usage.CacheWriteTokens = *w
 					cacheReported = true
 				}
+				cacheWrite1h = 0
+				if cc := m.Message.Usage.CacheCreation; cc != nil {
+					cacheWrite1h = cc.Ephemeral1hInputTokens
+				}
 			case "message_delta":
 				var m struct {
 					Delta struct {
@@ -919,6 +969,7 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 						OutputTokens             int                  `json:"output_tokens"`
 						CacheReadInputTokens     *int                 `json:"cache_read_input_tokens"`
 						CacheCreationInputTokens *int                 `json:"cache_creation_input_tokens"`
+						CacheCreation            *anthCacheCreation   `json:"cache_creation"`
 						Iterations               []anthUsageIteration `json:"iterations"`
 					} `json:"usage"`
 				}
@@ -942,6 +993,9 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 				if w := m.Usage.CacheCreationInputTokens; w != nil {
 					usage.CacheWriteTokens = *w
 					cacheReported = true
+				}
+				if cc := m.Usage.CacheCreation; cc != nil {
+					cacheWrite1h = cc.Ephemeral1hInputTokens
 				}
 				switch m.Delta.StopReason {
 				case "end_turn", "stop_sequence":

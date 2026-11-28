@@ -45,6 +45,19 @@ func TestAgentPropagatesFastMode(t *testing.T) {
 	}
 }
 
+func TestAgentPropagatesCacheTTL(t *testing.T) {
+	client := &fastModeTestClient{name: "anthropic"}
+	agent := NewAgent(client, "claude", "", nil)
+	agent.CacheTTL = provider.PromptCacheTTL1h
+
+	if err := agent.Prompt(context.Background(), "hello", nil, nil); err != nil {
+		t.Fatalf("Prompt returned %v", err)
+	}
+	if client.lastReq.CacheTTL != provider.PromptCacheTTL1h {
+		t.Fatalf("request CacheTTL = %q, want %q", client.lastReq.CacheTTL, provider.PromptCacheTTL1h)
+	}
+}
+
 func TestAgentPropagatesFastModeToCompaction(t *testing.T) {
 	client := &fastModeTestClient{name: "openai"}
 	agent := NewAgent(client, "gpt-5", "", nil)

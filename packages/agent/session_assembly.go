@@ -489,6 +489,10 @@ func (a *sessionAssembly) wireAgentPersist(ag *core.Agent) *core.Agent {
 	if ag == nil {
 		return nil
 	}
+	// The root session is long-lived and idles between user prompts, so it
+	// keeps its prompt cache for an hour. Resident children never pass
+	// through here and keep the provider default.
+	ag.CacheTTL = provider.PromptCacheTTL1h
 	a.mu.Lock()
 	current := a.sess
 	a.live = ag

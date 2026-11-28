@@ -97,6 +97,13 @@ API-key requests retain the zut names. OAuth acceptance and billing remain
 controlled by Anthropic; a successful request does not guarantee subscription
 coverage.
 
+With Anthropic OAuth, the main session requests a 1-hour prompt cache, like
+the Claude Code CLI, so a pause of more than five minutes does not rewrite the
+cached conversation. Subagents, the advisor, and API-key requests keep the
+default 5-minute cache, because 1-hour cache writes cost more. The status bar
+shows the remaining weekly allowance (`weekly:N%`) that Anthropic reports in
+its rate-limit headers.
+
 Browser login for Anthropic and OpenAI Codex also accepts a pasted callback URL
 or code using the same authorization transaction; it does not start a second
 login. A supplied state must match the pending transaction. Escape cancels the

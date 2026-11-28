@@ -73,6 +73,11 @@ type Agent struct {
 	// FastMode requests the OpenAI fast service tier. The provider boundary
 	// rejects it for providers that do not support that contract.
 	FastMode bool
+	// CacheTTL requests a longer provider prompt-cache lifetime for turn
+	// requests. Only long-lived interactive root sessions should set it:
+	// longer-lived cache writes cost more, which short-lived children never
+	// recover.
+	CacheTTL string
 
 	// serverAdvisor is passed through as Request.Advisor on executor turns
 	// only (not compaction or titles). Guarded by mu.
@@ -1372,7 +1377,8 @@ func (a *Agent) buildTurnRequest(fastMode bool) provider.Request {
 		// The server advisor stays on side requests too because it is part
 		// of the cached prefix. If the model invokes it during a prediction,
 		// that call is billed and its output ignored (accepted risk).
-		Advisor: a.requestServerAdvisor(),
+		Advisor:  a.requestServerAdvisor(),
+		CacheTTL: a.CacheTTL,
 	}
 }
 

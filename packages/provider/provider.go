@@ -494,7 +494,14 @@ type Request struct {
 	// Context carries the stable logical session and turn identities for this
 	// request. Provider clients own any per-network-attempt identity.
 	Context RequestContext
+	// CacheTTL requests a longer prompt-cache lifetime ("1h"). Empty keeps
+	// the provider default. Providers without explicit cache lifetimes, or
+	// auth modes where it does not pay off, ignore it.
+	CacheTTL string
 }
+
+// PromptCacheTTL1h is the extended prompt-cache lifetime.
+const PromptCacheTTL1h = "1h"
 
 // NativeAdvisor configures a provider-native advisor sub-inference.
 type NativeAdvisor struct {
