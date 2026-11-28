@@ -273,6 +273,8 @@ func pinSessionStore(t *testing.T, cwd string) *sessionmocks.MockSessionStore {
 	store.EXPECT().CurrentPlan().Return(nil).Maybe()
 	store.EXPECT().CurrentGoalHistory().Return(nil).Maybe()
 	store.EXPECT().FlushSession().Maybe()
+	// The fresh transcript after /cd gets its own generated title.
+	store.EXPECT().PersistTitle(mock.Anything).Return(nil).Maybe()
 	store.EXPECT().ChangeCWD(cwd).Return(nil).Once()
 	return store
 }
@@ -294,6 +296,8 @@ func TestSkillPinsChangeCWDRearms(t *testing.T) {
 		events, err := h.c.Subscribe(h.ctx, snap.Seq)
 		require.NoError(t, err)
 		require.NoError(t, h.c.ChangeCWD(h.ctx, "sub"))
+		// /cd clears the title; set one so title generation stays off the provider.
+		require.NoError(t, h.c.SetTitle(h.ctx, "pinned"))
 		want := &session.SkillPinsInfo{Pending: []session.PinnedSkill{{Name: "go", Global: true}}}
 		require.Equal(t, want, h.c.Info().SkillPins)
 		requireInfoPins(t, h.ctx, events, want)

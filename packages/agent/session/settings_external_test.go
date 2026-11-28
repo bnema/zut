@@ -39,11 +39,14 @@ func TestSettingsCWDAndTitlePersistence(t *testing.T) {
 	events, err := c.Subscribe(ctx, before.Seq)
 	require.NoError(t, err)
 	require.NoError(t, c.ChangeCWD(ctx, "child"))
-	select {
-	case ev := <-events:
-		require.Equal(t, session.EvMessagesReplaced, ev.Kind)
-	case <-ctx.Done():
-		t.Fatal("no transcript replacement event:", ctx.Err())
+	// The fresh transcript clears the title and checklist, then replaces messages.
+	for _, want := range []session.EventKind{session.EvTitle, session.EvPlan, session.EvMessagesReplaced} {
+		select {
+		case ev := <-events:
+			require.Equal(t, want, ev.Kind)
+		case <-ctx.Done():
+			t.Fatal("missing /cd event:", want, ctx.Err())
+		}
 	}
 	require.Equal(t, "new-provider", c.Info().Provider)
 	require.Equal(t, "new", c.Info().Model)

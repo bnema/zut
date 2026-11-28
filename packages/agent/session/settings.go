@@ -17,7 +17,10 @@ type settingsState struct {
 	activeProfile int
 	title         string
 	titleStarted  bool
-	replaceErr    error
+	// titleEpoch changes when the transcript is replaced (/cd), so a title
+	// generated for the previous conversation is not saved on the new one.
+	titleEpoch uint64
+	replaceErr error
 	// toolsDirty defers a RefreshToolsWhenIdle request until no turn or
 	// compaction runs.
 	toolsDirty bool
@@ -293,7 +296,13 @@ func (c *Controller) ChangeCWD(ctx context.Context, path string) error {
 		c.turn.projection.Usage = provider.Usage{}
 		c.turn.projection.ContextUsed, c.turn.projection.ContextMax = 0, 0
 		c.turn.projection.Limits = provider.SubscriptionLimits{}
+		// The fresh transcript gets its own title and checklist.
+		c.settings.title, c.settings.titleStarted = "", false
+		c.settings.titleEpoch++
+		c.goal.plan = nil
 		buildErr := c.ensureAgent()
+		c.publish(EvTitle, TitleEvent{})
+		c.publish(EvPlan, PlanEvent{Plan: map[string]core.PlanUpdate{}})
 		c.publish(EvMessagesReplaced, MessagesReplacedEvent{})
 		// Like /clear, a new directory prepares its own pins again.
 		if !c.deps.Headless {

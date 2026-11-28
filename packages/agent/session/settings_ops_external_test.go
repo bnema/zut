@@ -289,6 +289,47 @@ func TestChangeCWDRefreshFailureStillApplied(t *testing.T) {
 	require.Equal(t, "/base/child", waitInfo(t, h, events).CWD)
 }
 
+// The fresh transcript after /cd starts untitled and without a checklist.
+func TestChangeCWDResetsTitleAndPlan(t *testing.T) {
+	store := sessionmocks.NewMockSessionStore(t)
+	store.EXPECT().CurrentSessionPath().Return("").Maybe()
+	store.EXPECT().InitialPlanSnapshots().Return(map[string]core.PlanUpdate{"c1": {}}).Once()
+	store.EXPECT().CurrentGoal().Return(nil).Maybe()
+	store.EXPECT().CurrentPlan().Return(nil).Maybe()
+	store.EXPECT().CurrentGoalHistory().Return(nil).Maybe()
+	store.EXPECT().ChangeCWD("/base/child").Return(nil).Once()
+	builder := sessionmocks.NewMockAgentBuilder(t)
+	builder.EXPECT().BuildAgent().Return(opsAgent(t, "m"), "p", "m", nil).Twice()
+	h := session.NewLane9Harness(t, session.Deps{CWD: "/base", SessionStore: store, AgentBuilder: builder, InitialTitle: "Old work"}, opsAgent(t, "m"))
+	snap, err := h.C.Snapshot(h.Ctx)
+	require.NoError(t, err)
+	require.Equal(t, "Old work", snap.Info.Title)
+	require.Len(t, snap.Plan, 1)
+	events, err := h.C.Subscribe(h.Ctx, snap.Seq)
+	require.NoError(t, err)
+	require.NoError(t, h.C.ChangeCWD(h.Ctx, "child"))
+	var sawTitle, sawPlan bool
+	for !sawTitle || !sawPlan {
+		select {
+		case ev := <-events:
+			switch d := ev.Data.(type) {
+			case session.TitleEvent:
+				require.Empty(t, d.Title)
+				sawTitle = true
+			case session.PlanEvent:
+				require.Empty(t, d.Plan)
+				sawPlan = true
+			}
+		case <-h.Ctx.Done():
+			t.Fatal(h.Ctx.Err())
+		}
+	}
+	snap, err = h.C.Snapshot(h.Ctx)
+	require.NoError(t, err)
+	require.Empty(t, snap.Info.Title)
+	require.Empty(t, snap.Plan)
+}
+
 func TestSetJailRefreshFailureStillApplied(t *testing.T) {
 	sandbox := sessionmocks.NewMockJailSandbox(t)
 	locked := false

@@ -328,6 +328,7 @@ func (c *Controller) maybeGenerateTitle(in Input) {
 		return
 	}
 	c.settings.titleStarted = true
+	epoch := c.settings.titleEpoch
 	client, model := ag.Client, ag.Model
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -344,7 +345,7 @@ func (c *Controller) maybeGenerateTitle(in Input) {
 			title = core.NormalizeSessionTitle(in.Text)
 		}
 		_ = c.call(context.Background(), func() {
-			if c.settings.title == "" {
+			if c.settings.title == "" && c.settings.titleEpoch == epoch {
 				if e := c.persistTitle(title); e != nil {
 					c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: e.Error()}})
 				}
