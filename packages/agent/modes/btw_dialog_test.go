@@ -321,3 +321,22 @@ func TestBtwForkConfirmationTakesPriorityAndAnswersThroughFork(t *testing.T) {
 	fork.agent(core.EvDone{})
 	fork.waitIdle(t, d)
 }
+
+func TestBtwToolCallReplacesInvalidStreamedArgs(t *testing.T) {
+	d := &btwDialog{
+		active:     true,
+		loading:    true,
+		generation: 1,
+		turns:      []btwTurn{{User: "q"}},
+		activity:   newAgentActivity("provider", "model"),
+	}
+	args := json.RawMessage(`{"command":"pwd"}`)
+	d.handleAgentEvent(0, 1, core.EvToolUseStart{ID: "t1", Name: "bash"})
+	d.handleAgentEvent(0, 1, core.EvToolUseArgs{ID: "t1", Delta: `{"command":"pw`})
+	d.handleAgentEvent(0, 1, core.EvToolCall{ID: "t1", Name: "bash", Args: args})
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	require.Len(t, d.turns[0].Tools, 1)
+	require.JSONEq(t, string(args), d.turns[0].Tools[0].RawJSONBuf)
+}
