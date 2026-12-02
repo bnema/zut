@@ -139,7 +139,7 @@ Session information is split around the input. Each row keeps its right side flu
 
 - **Above the input:** current activity and elapsed time, then live meters. `ctx`: context used/model capacity, `(auto)` during automatic compaction. `weekly`: remaining seven-day subscription allowance, read from the rate-limit data that Anthropic (Claude OAuth) and ChatGPT Codex send with model responses; requests rejected before the response stream opens, and compaction, do not update it, and `weekly ?` means the reported window has reset. `goal` and `plan` (current/total steps) appear only while active.
 - **Notices:** confirmations (`✓`) fade and clear after a few seconds. Errors (`✖`) stay red for 8 seconds, then turn muted and clear on your next key. Long errors are capped at four rows.
-- **Below the input:** `[n]` active model profile, `provider/model:reasoning`, `fast mode`; then `↑` / `↓` session input/output tokens, `R` cache-read tokens, `C` measured cache-hit rate, `W` cache-write tokens, and cost. The last row shows the working directory and the `yolo mode disabled`, `jailed`, and `telegram connected` tags.
+- **Below the input:** `[n]` active model profile, `provider/model:reasoning`, `fast mode`; then `↑` / `↓` session input/output tokens, `R` cache-read tokens, `C` measured cache-hit rate, `W` cache-write tokens, and cost. The last row shows the working directory and the `yolo mode disabled` and `jailed` tags.
 - Values have stronger contrast than labels in dark/light terminals. Subscription dollars estimate API-equivalent cost, **not an additional charge**. Detailed session/subagent views retain precision and billing labels.
 
 ### Token refresh
@@ -1448,7 +1448,6 @@ When connected:
 - Paired-user DMs prompt the same session; switch between phone and terminal.
 - TUI messages mirror as `you: ...`, replies as `zut: ...`.
 - Telegram messages remain their own bubbles (no mirror); replies have no prefix.
-- The status below the input shows `telegram connected`.
 
 The daemon bridge survives `/detach`. It refuses to poll a bot already used by the bot service: competing long polls lose messages.
 
