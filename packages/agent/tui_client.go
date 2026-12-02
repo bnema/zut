@@ -260,8 +260,6 @@ func tuiClientConfig(out io.Writer, launch *session.CreateSpec) modes.Interactiv
 		RecursiveFileSuggest:         cfg.RecursiveFileSuggest,
 		RespectGitignore:             cfg.RespectGitignore,
 		TUIInputStyle:                cfg.TUIInputStyle,
-		TUIStatusPosition:            cfg.TUIStatusPosition,
-		TUIWorkingPosition:           cfg.TUIWorkingPosition,
 		ThemeName:                    cfg.Theme,
 		EffectiveThemeName:           pref.Effective,
 		ThemeForced:                  pref.Forced,

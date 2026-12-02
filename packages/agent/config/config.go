@@ -154,16 +154,6 @@ type Config struct {
 	// "plain" (default), "lines", and "block".
 	TUIInputStyle string `json:"tui_input_style,omitempty"`
 
-	// TUIStatusPosition controls whether model, usage, and cwd information
-	// render above or below the main input. Supported values: "above_input"
-	// (default) and "below_input".
-	TUIStatusPosition string `json:"tui_status_position,omitempty"`
-
-	// TUIWorkingPosition controls whether the busy/working spinner renders
-	// above or below the main input. Supported values: "above_input"
-	// (default) and "below_input".
-	TUIWorkingPosition string `json:"tui_working_position,omitempty"`
-
 	// PythonInterpreter selects the Python 3 executable for the python tool.
 	// It is one executable path, not a command line: absolute paths are used
 	// directly, relative paths resolve against the session working directory.

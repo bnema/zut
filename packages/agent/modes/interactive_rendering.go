@@ -759,13 +759,6 @@ func (i *Interactive) redraw() {
 	if m, err := provider.FindModel(i.cfg.Provider, i.cfg.Model); err == nil {
 		ctxMax = m.ContextWindow
 	}
-	statusPosition := tui.NormalizeStatusPosition(i.cfg.TUIStatusPosition)
-	workingPosition := tui.NormalizeWorkingPosition(i.cfg.TUIWorkingPosition)
-	workingWithStatus := statusPosition == workingPosition
-	statusBusyPrefix := ""
-	if workingWithStatus {
-		statusBusyPrefix = busyPrefix
-	}
 	goalStatus := string(i.goalStatus)
 	statusLines := tui.StatusBar(tui.StatusBarParams{
 		Theme:          i.cfg.Theme,
@@ -775,7 +768,7 @@ func (i *Interactive) redraw() {
 		ModelProfile:   i.cfg.ActiveModelProfile,
 		FastMode:       i.cfg.FastMode != nil && *i.cfg.FastMode,
 		Busy:           i.busy,
-		BusyPrefix:     statusBusyPrefix,
+		BusyPrefix:     busyPrefix,
 		CWD:            i.cfg.CWD,
 		Locked:         i.portInfo.Jailed != nil && *i.portInfo.Jailed,
 		NoYolo:         i.portInfo.NoYolo,
@@ -806,10 +799,6 @@ func (i *Interactive) redraw() {
 	// Floating independent views no longer replace the main bottom band: the
 	// underlying chat, status, and editor keep updating behind the pane.
 	residentViewActive := i.residentSubagentsDialog.Active() || i.residentChildSession != nil
-	var workingLines []string
-	if busyPrefix != "" && !workingWithStatus {
-		workingLines = []string{"  " + busyPrefix}
-	}
 	inputCursorOffset := 0
 	inputCursorColOffset := 0
 	switch inputStyle {
@@ -867,35 +856,17 @@ func (i *Interactive) redraw() {
 		bottom = append(bottom, queue...)
 		bottom = append(bottom, pinnedSkillLines...)
 		lineInput := inputStyle == tui.InputStyleLines
-		statusBelow := statusPosition == tui.StatusPositionBelowInput
-		workingBelow := workingPosition == tui.WorkingPositionBelowInput
 		var aboveInput []string
 		aboveInput = append(aboveInput, extensionLines...)
-		if !statusBelow {
-			aboveInput = append(aboveInput, statusLines...)
-		}
-		if !workingBelow {
-			aboveInput = append(aboveInput, workingLines...)
-		}
+		aboveInput = append(aboveInput, statusLines...)
 		var belowInput []string
 		belowInput = append(belowInput, i.dictationIndicatorLocked(mainCols)...)
-		// Background resident work belongs directly below the editor. It is
-		// deliberately independent of the main turn's busy/status placement.
+		// Background resident work belongs directly below the editor.
 		belowInput = append(belowInput, residentSubagentLines...)
-		if workingBelow {
-			belowInput = append(belowInput, workingLines...)
-		}
-		if statusBelow {
-			belowInput = append(belowInput, statusLines...)
-		}
 
 		bottom = append(bottom, "")
 		bottom = append(bottom, aboveInput...)
-		needsGapAboveInput := len(aboveInput) > 0 && !lineInput
-		if lineInput && statusBelow && !workingBelow && len(workingLines) > 0 {
-			needsGapAboveInput = true
-		}
-		if needsGapAboveInput {
+		if len(aboveInput) > 0 && !lineInput {
 			bottom = append(bottom, "")
 		}
 		inputStartRow = len(bottom)

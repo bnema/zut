@@ -187,14 +187,6 @@ type InteractiveConfig struct {
 	// TUIInputStyle controls the main input rendering: plain or lines.
 	TUIInputStyle string
 
-	// TUIStatusPosition controls whether the status block renders above
-	// or below the main input.
-	TUIStatusPosition string
-
-	// TUIWorkingPosition controls whether the busy/working spinner renders
-	// above or below the main input.
-	TUIWorkingPosition string
-
 	// QuickModelShortcuts mirrors the daemon's model profile slots (Ctrl+1..9;
 	// Cmd+1..9 may also work when the terminal forwards Super) and
 	// ActiveModelProfile the session's active slot (0 none). Both are
@@ -321,8 +313,6 @@ type SettingsStore interface {
 	SetRecursiveFileSuggest(enabled bool) error
 	SetRespectGitignore(enabled bool) error
 	SetTUIInputStyle(style string) error
-	SetTUIStatusPosition(position string) error
-	SetTUIWorkingPosition(position string) error
 	SetReasoning(level string) error
 	SetTheme(name string) error
 }

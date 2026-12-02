@@ -202,30 +202,6 @@ func (configSettingsStore) SetTUIInputStyle(style string) error {
 	})
 }
 
-func (configSettingsStore) SetTUIStatusPosition(position string) error {
-	return config.Update(func(c *config.Config) error {
-		position = tui.NormalizeStatusPosition(position)
-		if position == tui.StatusPositionAboveInput {
-			c.TUIStatusPosition = ""
-		} else {
-			c.TUIStatusPosition = position
-		}
-		return nil
-	})
-}
-
-func (configSettingsStore) SetTUIWorkingPosition(position string) error {
-	return config.Update(func(c *config.Config) error {
-		position = tui.NormalizeWorkingPosition(position)
-		if position == tui.WorkingPositionAboveInput {
-			c.TUIWorkingPosition = ""
-		} else {
-			c.TUIWorkingPosition = position
-		}
-		return nil
-	})
-}
-
 func (configSettingsStore) SetReasoning(level string) error {
 	return config.Update(func(c *config.Config) error {
 		c.Reasoning = provider.NormalizeReasoning(level)
