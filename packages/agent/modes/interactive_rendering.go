@@ -60,7 +60,7 @@ func (i *Interactive) chatCacheKeyLocked(cols int) chatCacheKey {
 		cols:                 cols,
 		agentRev:             rev,
 		archiveRev:           i.chatArchive.rev,
-		statusErr:            i.statusErr, // reload-error dedupe
+		statusErr:            i.statusErr, // reload-error dedupe, full long errors
 		help:                 strings.Join(i.helpBlock, "\n"),
 		sessionInfo:          sessionInfoBlocksKey(i.sessionInfoBlocks),
 		extNotes:             strings.Join(i.extNotes, "\n"),
@@ -367,6 +367,13 @@ func (i *Interactive) buildChatLocked(cols int) []string {
 	}
 	if len(reloadErrors) > 0 {
 		chat = append(chat, renderReloadErrors(i.cfg.Theme, reloadErrors, cols)...)
+		chat = append(chat, "")
+	}
+
+	// The notice slot caps long errors; keep the complete text in the
+	// scrolling chat while that error is current.
+	if i.statusErr != "" && tui.NoticeOverflows(tui.Notice{Kind: tui.NoticeError, Text: i.statusErr}, cols) {
+		chat = append(chat, renderReloadErrors(i.cfg.Theme, []string{tui.SanitizePlainText(i.statusErr)}, cols)...)
 		chat = append(chat, "")
 	}
 
@@ -717,20 +724,15 @@ func (i *Interactive) redraw() {
 		suggest = append([]string{""}, suggest...)
 	}
 
-	// Busy prefix shown at the far left of the activity row. The spinner owns
-	// only its frame; the activity label reports the operation in progress.
-	var busyPrefix string
+	// Activity row: the spinner owns only its frame; the activity label
+	// reports the operation in progress.
+	var spinFrame, activityLabel, elapsed string
 	if i.busy {
-		label := i.activity.label()
-		if label == "" {
-			label = "Preparing request"
+		activityLabel = i.activity.label()
+		if activityLabel == "" {
+			activityLabel = "Preparing request"
 		}
-		busyPrefix = fmt.Sprintf("%s %s %s %s",
-			i.cfg.Theme.FGColor(i.cfg.Theme.Assistant, i.spin.Frame()),
-			i.cfg.Theme.FGColor(i.cfg.Theme.Assistant, label),
-			i.cfg.Theme.FGColor(i.cfg.Theme.Muted, "·"),
-			i.cfg.Theme.FGColor(i.cfg.Theme.Muted, i.spin.Elapsed().String()),
-		)
+		spinFrame, elapsed = i.spin.Frame(), i.spin.Elapsed().String()
 	}
 
 	ctxMax := 0
@@ -747,7 +749,10 @@ func (i *Interactive) redraw() {
 		Reasoning:      i.cfg.Reasoning,
 		ModelProfile:   i.cfg.ActiveModelProfile,
 		FastMode:       i.cfg.FastMode != nil && *i.cfg.FastMode,
-		BusyPrefix:     busyPrefix,
+		Busy:           i.busy,
+		Spinner:        spinFrame,
+		Activity:       activityLabel,
+		Elapsed:        elapsed,
 		CWD:            i.cfg.CWD,
 		Locked:         i.portInfo.Jailed != nil && *i.portInfo.Jailed,
 		NoYolo:         i.portInfo.NoYolo,

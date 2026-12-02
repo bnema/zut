@@ -3,7 +3,6 @@ package modes
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/bnema/zut/packages/agent/internal/sessionindex"
@@ -42,12 +41,16 @@ func (i *Interactive) openFinder(ctx context.Context) {
 		sources = i.finderSources()
 	}
 	if len(sources) == 0 {
+		// A source factory records its failure reason instead of the
+		// status line, so a key that dismissed a faded error cannot erase it.
 		i.mu.Lock()
-		reported := strings.HasPrefix(i.statusErr, "finder: ")
+		reason := i.finderSourceErr
+		i.finderSourceErr = ""
 		i.mu.Unlock()
-		if !reported {
-			i.setFinderStatusErr("finder unavailable")
+		if reason == "" {
+			reason = "finder unavailable"
 		}
+		i.setFinderStatusErr(reason)
 		return
 	}
 	i.mu.Lock()
@@ -191,7 +194,9 @@ func (i *Interactive) handleFinderResumeKey(k tui.Key) {
 func (i *Interactive) defaultFinderSources() []finderSource {
 	index, err := i.ensureFinderIndex()
 	if err != nil {
-		i.setFinderStatusErr("finder: " + err.Error())
+		i.mu.Lock()
+		i.finderSourceErr = "finder: " + err.Error()
+		i.mu.Unlock()
 		return nil
 	}
 	return []finderSource{

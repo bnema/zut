@@ -22,7 +22,7 @@ func fullStatusParams(cols int) StatusBarParams {
 		Usage: provider.Usage{InputTokens: 261_000, OutputTokens: 34_000, CacheReadTokens: 12_000_000,
 			CacheMeasuredPromptTokens: 1000, CacheMeasuredReadTokens: 979, CostUSD: 8.522},
 		Subscription: true, ContextUsed: 155_000, ContextMax: 500_000, WeeklyUsage: "weekly:69%",
-		CWD: "/tmp/x", BusyPrefix: "⠋ Working · 3s",
+		CWD: "/tmp/x", Busy: true, Spinner: "⠋", Activity: "Working", Elapsed: "3s",
 	}
 }
 
@@ -61,7 +61,7 @@ func TestStatusBarRightAlignsToEdge(t *testing.T) {
 
 func TestStatusBarIdleKeepsMetersAbove(t *testing.T) {
 	p := fullStatusParams(100)
-	p.BusyPrefix = ""
+	p.Busy = false
 	above := plainRows(StatusBar(p).Above)
 	if len(above) != 1 || !strings.HasSuffix(above[0], "ctx 31%/500k · weekly 69%") {
 		t.Fatalf("idle above = %q, want meters only", above)
@@ -70,28 +70,24 @@ func TestStatusBarIdleKeepsMetersAbove(t *testing.T) {
 
 func TestStatusBarNarrowKeepsEveryValue(t *testing.T) {
 	for _, cols := range []int{20, 24, 30, 40, 64, 80} {
-		for _, busy := range []string{"", "⠋ Working · 3s"} {
-			t.Run(fmt.Sprintf("%d/busy=%t", cols, busy != ""), func(t *testing.T) {
+		for _, busy := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/busy=%t", cols, busy), func(t *testing.T) {
 				sb := StatusBar(StatusBarParams{
 					Theme: Dark, Provider: "openai-codex", Model: "gpt-5.5", Reasoning: "minimum", Cols: cols,
-					BusyPrefix: busy, CWD: "/tmp/x", FastMode: true, WeeklyUsage: "weekly:69%",
-					GoalStatus: "active", PlanCurrent: 2, PlanTotal: 3, NoYolo: true, Locked: true, Telegram: true,
+					Busy: busy, Spinner: "⠋", Activity: "Working", Elapsed: "3s",
+					CWD: "/tmp/x", FastMode: true, WeeklyUsage: "weekly:69%",
+					GoalStatus: "active", PlanCurrent: 2, PlanTotal: 3, NoYolo: true, Locked: true,
 					Usage: provider.Usage{InputTokens: 84_000, OutputTokens: 1_500, CacheReadTokens: 123_000,
 						CacheWriteTokens: 2_000, CacheMeasuredPromptTokens: 209_000, CacheMeasuredReadTokens: 123_000, CostUSD: 0.525},
 					ContextUsed: 209_000, ContextMax: 272_000, AutoCompacting: true,
 				})
 				rows := append(append([]string(nil), sb.Above...), sb.Below...)
 				plain := strings.Join(plainRows(rows), "\n")
-				wants := []string{"fast mode", "↑84k", "↓1.5k", "R123k", "C59%", "W2.0k", "$0.53",
-					"weekly 69%", "ctx 77%/272k", "goal active", "plan 2/3", "/tmp/x",
-					"yolo mode disabled", "jailed", "telegram connected",
-				}
-				// An item is one unit; only terminals narrower than it
-				// truncate it.
-				if cols >= 30 {
-					wants = append(wants, "openai-codex/gpt-5.5:minimal", "ctx 77%/272k (auto)")
-				}
-				for _, want := range wants {
+				for _, want := range []string{
+					"openai-codex/", "gpt-5.5:minimal", "fast mode", "↑84k", "↓1.5k", "R123k", "C59%", "W2.0k", "$0.53",
+					"weekly 69%", "ctx 77%/272k", "(auto)", "goal active", "plan 2/3", "/tmp/x",
+					"yolo mode disabled", "jailed",
+				} {
 					if !strings.Contains(plain, want) {
 						t.Fatalf("missing %q in %q", want, plain)
 					}
@@ -104,7 +100,7 @@ func TestStatusBarNarrowKeepsEveryValue(t *testing.T) {
 						t.Fatalf("wrapped row starts with a separator: %q", stripANSI(row))
 					}
 				}
-				if busy != "" && !strings.HasPrefix(stripANSI(sb.Above[0]), "  "+busy) {
+				if busy && !strings.HasPrefix(stripANSI(sb.Above[0]), "  ⠋ Work") {
 					t.Fatalf("activity must lead the above slot: %q", plainRows(sb.Above))
 				}
 			})
@@ -113,8 +109,8 @@ func TestStatusBarNarrowKeepsEveryValue(t *testing.T) {
 }
 
 func TestStatusBarVeryNarrowModel(t *testing.T) {
-	for _, busy := range []string{"", "⠋"} {
-		sb := StatusBar(StatusBarParams{Theme: Dark, Model: "模型-with-long-name", Reasoning: "max", BusyPrefix: busy, Cols: 10})
+	for _, busy := range []bool{false, true} {
+		sb := StatusBar(StatusBarParams{Theme: Dark, Model: "模型-with-long-name", Reasoning: "max", Busy: busy, Spinner: "⠋", Activity: "Working", Cols: 10})
 		for _, line := range append(sb.Above, sb.Below...) {
 			if visibleWidth(line) > 10 {
 				t.Fatalf("model overflows narrow terminal: %q", line)
@@ -229,7 +225,7 @@ func TestStatusBarContextWarningsAndCompaction(t *testing.T) {
 		color TerminalColor
 	}{{75, Dark.Warning}, {95, Dark.Error}} {
 		sb := StatusBar(StatusBarParams{Theme: Dark, Model: "model", ContextUsed: tc.used, ContextMax: 100, AutoCompacting: true, Cols: 200})
-		want := statusLabelValueSuffix(Dark, "ctx ", fmt.Sprintf("%d%%", tc.used), "/100 (auto)", tc.color)
+		want := statusLabelValueSuffix(Dark, "ctx ", fmt.Sprintf("%d%%", tc.used), "/100", tc.color) + " " + Dark.FGColor(Dark.Muted, "(auto)")
 		if len(sb.Above) != 1 || !strings.Contains(sb.Above[0], want) {
 			t.Fatalf("context warning missing: %q", sb.Above)
 		}
@@ -241,5 +237,32 @@ func TestStatusBarTagsSitRightOfCWD(t *testing.T) {
 	location := stripANSI(sb.Below[len(sb.Below)-1])
 	if !strings.HasPrefix(location, "  /tmp/x ") || !strings.HasSuffix(location, "yolo mode disabled jailed") || visibleWidth(location) != 60 {
 		t.Fatalf("location row = %q", location)
+	}
+}
+
+func TestStatusBarActivityRowCountIgnoresLabel(t *testing.T) {
+	labels := []string{"Preparing request", "Running tool: read", "Waiting for claude-opus-5-5 to respond", "Receiving response from a-very-long-provider-model-name-indeed"}
+	for _, cols := range []int{40, 60, 80, 100, 160} {
+		p := fullStatusParams(cols)
+		p.GoalStatus, p.PlanCurrent, p.PlanTotal = "active", 2, 5
+		want := -1
+		for _, label := range labels {
+			p.Activity = label
+			above := StatusBar(p).Above
+			if want < 0 {
+				want = len(above)
+			}
+			if len(above) != want {
+				t.Fatalf("cols %d: %q renders %d activity rows, want %d", cols, label, len(above), want)
+			}
+			for _, row := range above {
+				if visibleWidth(row) > cols {
+					t.Fatalf("cols %d: activity row overflows: %q", cols, stripANSI(row))
+				}
+			}
+			if plain := stripANSI(above[0]); !strings.Contains(plain, "3s") {
+				t.Fatalf("cols %d: elapsed time lost for %q: %q", cols, label, plain)
+			}
+		}
 	}
 }

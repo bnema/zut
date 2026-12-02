@@ -455,6 +455,7 @@ type Interactive struct {
 	statusFlashHeld   bool // held visible by a prompt awaiting input
 	statusErrMsg      string
 	statusErrAt       time.Time
+	finderSourceErr   string // reason the last finder source build failed
 	extStatuses       map[string]map[string]extensionStatus
 	extWidgets        map[string]map[string]extensionWidget
 	liveBlock         []string // live streaming/tool progress rendered outside scrollback

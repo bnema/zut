@@ -54,6 +54,21 @@ func TestNewErrorRestartsSolidPhase(t *testing.T) {
 	require.Equal(t, "second", i.statusErr)
 }
 
+func TestLongErrorKeepsFullTextInChat(t *testing.T) {
+	now := time.Unix(1_000, 0)
+	i, _ := newNoticeInteractive(&now)
+	tail := "request id req_0123456789 closing detail"
+	long := strings.Repeat("provider returned 400 invalid_request_error ", 12) + tail
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.statusErr = long
+	chat := strings.Join(i.buildChatLocked(80), " ")
+	require.Contains(t, strings.Join(strings.Fields(stripANSIBytes(chat)), " "), tail, "a capped notice keeps its full text in the chat")
+
+	i.statusErr = "short failure"
+	require.NotContains(t, strings.Join(i.buildChatLocked(80), "\n"), "short failure", "short errors stay in the notice slot only")
+}
+
 func TestNoticesRenderAboveInputNotInChat(t *testing.T) {
 	now := time.Unix(1_000, 0)
 	i, term := newNoticeInteractive(&now)

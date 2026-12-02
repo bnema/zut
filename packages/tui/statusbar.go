@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/bnema/zut/packages/provider"
+	"github.com/mattn/go-runewidth"
 )
 
 // StatusBarParams groups the session state shown around the main input.
@@ -15,13 +16,18 @@ type StatusBarParams struct {
 	Reasoning    string // "" means thinking off
 	ModelProfile int    // 1–9 identifies the active model/reasoning favorite
 	FastMode     bool   // show the provider's opt-in fast tier when enabled
-	BusyPrefix   string // pre-styled spinner, activity label, and elapsed time
-	CWD          string
-	Locked       bool   // jail on?
-	NoYolo       bool   // confirmation mode enabled?
-	GoalStatus   string // autonomous goal lifecycle, empty when none
-	PlanCurrent  int    // one-based in-progress plan step; 0 hides plan progress
-	PlanTotal    int
+	// Busy is true while a turn runs. Spinner is its current frame,
+	// Activity the plain operation label, and Elapsed the turn duration.
+	Busy        bool
+	Spinner     string
+	Activity    string
+	Elapsed     string
+	CWD         string
+	Locked      bool   // jail on?
+	NoYolo      bool   // confirmation mode enabled?
+	GoalStatus  string // autonomous goal lifecycle, empty when none
+	PlanCurrent int    // one-based in-progress plan step; 0 hides plan progress
+	PlanTotal   int
 
 	// Cumulative session usage and cost.
 	Usage provider.Usage
@@ -42,9 +48,6 @@ type StatusBarParams struct {
 	// model-triggered condense pass runs.
 	AutoCompacting bool
 
-	// Telegram is true when the telegram bridge mirrors this session.
-	Telegram bool
-
 	Cols int // terminal width; drives alignment and wrapping
 }
 
@@ -62,6 +65,7 @@ type StatusChrome struct {
 // StatusBar renders the status rows for the slots around the input:
 //
 //	⠹ Waiting for model to respond · 2m31s          ctx 9%/500k · weekly 90%
+//	✖ notice (rendered by the caller between activity and input)
 //	> input
 //	[1] anthropic/claude-opus:medium     ↑36 ↓5.1k R557k C94% W35k · $1.08
 //	~/dev/projects                                                  jailed
@@ -72,12 +76,8 @@ func StatusBar(p StatusBarParams) StatusChrome {
 	th := p.Theme
 	cols := p.Cols
 
-	activity := ChromeRow{
-		Left:  []ChromeGroup{{p.BusyPrefix}},
-		Right: statusMeters(p),
-	}
 	session := ChromeRow{
-		Left:  []ChromeGroup{{statusModel(p)}, {fastModeLabel(p)}},
+		Left:  []ChromeGroup{statusModel(p), {fastModeLabel(p)}},
 		Right: statusUsage(p),
 	}
 	location := ChromeRow{
@@ -87,7 +87,53 @@ func StatusBar(p StatusBarParams) StatusChrome {
 	var below []string
 	below = append(below, session.Render(th, cols)...)
 	below = append(below, location.Render(th, cols)...)
-	return StatusChrome{Above: activity.Render(th, cols), Below: below}
+	return StatusChrome{Above: activityRows(p), Below: below}
+}
+
+// minActivityLabel is the label width kept when the activity shares its row
+// with the meters. Whether they share a row depends only on this constant,
+// the meters, and the terminal width, never on the current label, so the
+// row count stays fixed while the label changes during a turn.
+const minActivityLabel = 24
+
+// activityRows renders the spinner, label, and elapsed time on the left and
+// the meters on the right. A label that does not fit is shortened with "…"
+// rather than wrapped.
+func activityRows(p StatusBarParams) []string {
+	th := p.Theme
+	cols := p.Cols
+	meters := ChromeRow{Right: statusMeters(p)}
+	if !p.Busy {
+		return meters.Render(th, cols)
+	}
+	sep := " " + chromeSeparator(th) + " "
+	spinner := th.FGColor(th.Assistant, p.Spinner) + " "
+	elapsed := ""
+	if p.Elapsed != "" {
+		elapsed = sep + th.FGColor(th.Muted, p.Elapsed)
+	}
+	busy := func(labelWidth int) string {
+		label := p.Activity
+		if labelWidth >= 0 && runewidth.StringWidth(label) > labelWidth {
+			label = runewidth.Truncate(label, labelWidth, "…")
+		}
+		return spinner + th.FGColor(th.Assistant, label) + elapsed
+	}
+	avail := cols - visibleWidth(chromePad)
+	right := joinChromeGroups(th, meters.Right)
+	if cols <= 0 {
+		return ChromeRow{Left: []ChromeGroup{{busy(-1)}}, Right: meters.Right}.Render(th, cols)
+	}
+	fixed := visibleWidth(busy(0))
+	gap := 0
+	if right != "" {
+		gap = len(chromePad)
+	}
+	if rest := avail - fixed - gap - visibleWidth(right); right == "" || rest >= minActivityLabel {
+		return ChromeRow{Left: []ChromeGroup{{busy(max(rest, 1))}}, Right: meters.Right}.Render(th, cols)
+	}
+	rows := []string{truncateToWidth(chromePad+busy(max(avail-fixed, 1)), cols)}
+	return append(rows, meters.Render(th, cols)...)
 }
 
 func mutedOrEmpty(th Theme, s string) string {
@@ -97,16 +143,27 @@ func mutedOrEmpty(th Theme, s string) string {
 	return th.FGColor(th.Muted, s)
 }
 
-func statusModel(p StatusBarParams) string {
+// statusModel renders "[n] provider/model:reasoning". When that does not fit
+// the terminal, the profile and provider become their own wrap unit so the
+// model and reasoning level stay readable.
+func statusModel(p StatusBarParams) ChromeGroup {
 	th := p.Theme
-	label := p.Model
-	if p.Provider != "" {
-		label = p.Provider + "/" + label
-	}
+	prefix := ""
 	if p.ModelProfile >= 1 && p.ModelProfile <= 9 {
-		label = fmt.Sprintf("[%d] %s", p.ModelProfile, label)
+		prefix = fmt.Sprintf("[%d] ", p.ModelProfile)
 	}
-	return renderStatusModel(th, label, reasoningLevelLabel(p.Reasoning))
+	if p.Provider != "" {
+		prefix += p.Provider + "/"
+	}
+	model := renderStatusModel(th, p.Model, reasoningLevelLabel(p.Reasoning))
+	if prefix == "" {
+		return ChromeGroup{model}
+	}
+	full := th.FGColor(th.Muted, prefix) + model
+	if p.Cols <= 0 || visibleWidth(chromePad+full) <= p.Cols {
+		return ChromeGroup{full}
+	}
+	return ChromeGroup{th.FGColor(th.Muted, prefix), model}
 }
 
 func fastModeLabel(p StatusBarParams) string {
@@ -130,10 +187,11 @@ func statusMeters(p StatusBarParams) []ChromeGroup {
 			value = fmt.Sprintf("%.0f%%", float64(p.ContextUsed)/float64(p.ContextMax)*100)
 			suffix = "/" + formatTokens(p.ContextMax)
 		}
+		group := ChromeGroup{statusLabelValueSuffix(th, "ctx ", value, suffix, color)}
 		if p.AutoCompacting {
-			suffix += " (auto)"
+			group = append(group, th.FGColor(th.Muted, "(auto)"))
 		}
-		groups = append(groups, ChromeGroup{statusLabelValueSuffix(th, "ctx ", value, suffix, color)})
+		groups = append(groups, group)
 	}
 	if p.WeeklyUsage != "" {
 		if label, value, ok := strings.Cut(p.WeeklyUsage, ":"); ok {
@@ -174,9 +232,6 @@ func statusTags(p StatusBarParams) ChromeGroup {
 	}
 	if p.Locked {
 		tags = append(tags, th.FGColor(th.Muted, "jailed"))
-	}
-	if p.Telegram {
-		tags = append(tags, th.FGColor(th.Muted, "telegram connected"))
 	}
 	return tags
 }
