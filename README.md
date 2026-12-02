@@ -125,19 +125,22 @@ Run `zut`, type `/login`, and choose:
 
 > Subscription login reuses published OAuth client IDs from Claude Code CLI, Codex CLI, Kimi Code CLI, xAI's device flow, and GitHub Copilot's device-code flow. Third-party use may violate their terms or be revoked anytime. Use at your own risk; API keys are the safe default.
 
-### Compact status bar
+### Status around the input
 
-Combines model/reasoning level; rounds cache/context percentages and costs:
+Session information is split around the input. Each row keeps its right side flush with the terminal edge and wraps item by item on narrow terminals:
 
 ```text
-gpt-6-astra:medium  ↑261k ↓34k R12M C98% $8.52 plan:2/3 ctx31%/500k
+  ⠹ Waiting for claude-opus-5-5 to respond · 2m31s      ctx 9%/500k · weekly 90% · plan 2/3
+  ✖ model refresh: connection refused
+> your message
+  [1] anthropic/claude-opus-5-5:medium · fast mode         ↑36 ↓5.1k R557k C94% W35k · $1.08
+  ~/dev/projects                                                                    jailed
 ```
 
-- `↑` / `↓`: session input/output tokens; `R`: cache-read tokens; `C`: measured cache-hit rate.
-- `plan`: current/total steps, only with an active plan. `ctx`: context used/model capacity.
-- `weekly`: remaining seven-day subscription allowance, read from the rate-limit data that Anthropic (Claude OAuth) and ChatGPT Codex send with model responses. Requests rejected before the response stream opens, and compaction, do not update it. `weekly:?` means the reported window has reset.
-- Values have stronger contrast than labels in dark/light terminals. Provider prefix and `(sub)` are omitted; `/session info` shows the provider.
-- Subscription dollars estimate API-equivalent cost, **not an additional charge**. Detailed session/subagent views retain precision and billing labels.
+- **Above the input:** current activity and elapsed time, then live meters. `ctx`: context used/model capacity, `(auto)` during automatic compaction. `weekly`: remaining seven-day subscription allowance, read from the rate-limit data that Anthropic (Claude OAuth) and ChatGPT Codex send with model responses; requests rejected before the response stream opens, and compaction, do not update it, and `weekly ?` means the reported window has reset. `goal` and `plan` (current/total steps) appear only while active.
+- **Notices:** confirmations (`✓`) fade and clear after a few seconds. Errors (`✖`) stay red for 8 seconds, then turn muted and clear on your next key. Long errors are capped at four rows.
+- **Below the input:** `[n]` active model profile, `provider/model:reasoning`, `fast mode`; then `↑` / `↓` session input/output tokens, `R` cache-read tokens, `C` measured cache-hit rate, `W` cache-write tokens, and cost. The last row shows the working directory and the `yolo mode disabled`, `jailed`, and `telegram connected` tags.
+- Values have stronger contrast than labels in dark/light terminals. Subscription dollars estimate API-equivalent cost, **not an additional charge**. Detailed session/subagent views retain precision and billing labels.
 
 ### Token refresh
 
@@ -145,7 +148,7 @@ OAuth access tokens expire (Anthropic ~8h, OpenAI ~30d). Kimi, xAI, and GitHub C
 
 - Each credential lookup checks stored `expiry` with a 60s safety margin. When due, calls the provider's `oauth/token` with `refresh_token`, saves new `access_token`, `refresh_token`, and `expiry` to `auth.json`, and supplies the fresh token.
 - Telegram also refreshes each turn for long-running bots.
-- Refresh failures (revoked `refresh_token`, account logged out everywhere) appear in the TUI status line or bot DM. Run `/login` for fresh tokens.
+- Refresh failures (revoked `refresh_token`, account logged out everywhere) appear as a TUI error notice or bot DM. Run `/login` for fresh tokens.
 
 All data lives under `$ZUT_HOME`:
 
@@ -762,7 +765,7 @@ A structured model summary replaces the transcript with one synthetic user messa
 
 The chat marks the compaction with `── compacted · ~182k tokens · older messages not in model context · ctrl+o ──` (`ctrl+o` shows the summary). Earlier messages stay visible: when a compacted session is resumed or switched to, the end of its archived history appears dimmed above that line, within the usual resume tail of 80 messages, with a `N older messages` line when more exist. Archived messages are display-only; the model context is unchanged. The `/find` reader shows the full archived history.
 
-Automatic compaction runs in the background at the `/settings` threshold (`off`, `70%`, `80%`, `85%` default, `90%`, `95%`). `condensing history, esc to cancel` appears above the status bar, with `(auto)` beside context percentage. `esc` aborts without changing the transcript. `off` keeps manual compaction and automatic compaction/retry for context-window or payload-too-large responses.
+Automatic compaction runs in the background at the `/settings` threshold (`off`, `70%`, `80%`, `85%` default, `90%`, `95%`). `Condensing conversation history` appears as the activity above the input, with `(auto)` beside the context percentage. `esc` aborts without changing the transcript. `off` keeps manual compaction and automatic compaction/retry for context-window or payload-too-large responses.
 
 Structural unfinished tails and model-token-limit output continue as before; truncated-output continuation is a separate priority rule. After successful after-turn threshold compaction:
 - Visible assistant text promising future work may get at most two hidden, bounded recovery continuations. Completed text settles; newer queued user input wins.
@@ -1308,7 +1311,7 @@ ZUT_COMPACT_INPUT=1 zut   # compact, just this run
 
 ## Queued messages
 
-While the agent works, `enter` steers text and screenshots into its active turn. Pending messages appear above the status bar as `sliding in: <text> [image]` until delivered, in order, before the next model call.
+While the agent works, `enter` steers text and screenshots into its active turn. Pending messages appear above the input as `sliding in: <text> [image]` until delivered, in order, before the next model call.
 
 - The running tool finishes; remaining calls in its batch get skipped with error results so the agent can reconsider. Sub-agent reports/host events do not skip tools.
 - Submit any number. Unread accepted messages continue in a follow-up turn; compaction delays delivery until it finishes.
@@ -1445,7 +1448,7 @@ When connected:
 - Paired-user DMs prompt the same session; switch between phone and terminal.
 - TUI messages mirror as `you: ...`, replies as `zut: ...`.
 - Telegram messages remain their own bubbles (no mirror); replies have no prefix.
-- Status bar shows `- tg -`.
+- The status below the input shows `telegram connected`.
 
 The daemon bridge survives `/detach`. It refuses to poll a bot already used by the bot service: competing long polls lose messages.
 

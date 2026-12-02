@@ -102,8 +102,8 @@ the Claude Code CLI, so a pause of more than five minutes does not rewrite the
 cached conversation. Subagents, the advisor, and API-key requests keep the
 default 5-minute cache, because 1-hour cache writes cost more.
 
-With Anthropic OAuth or OpenAI Codex, the status bar shows the remaining
-weekly allowance (`weekly:N%`). zut reads it from the rate-limit data each
+With Anthropic OAuth or OpenAI Codex, the status above the input shows the
+remaining weekly allowance (`weekly N%`). zut reads it from the rate-limit data each
 provider sends with a model response: Anthropic's
 `anthropic-ratelimit-unified-*` headers, and Codex's `x-codex-*` headers or
 `codex.rate_limits` WebSocket frame. No extra request is made; the meter

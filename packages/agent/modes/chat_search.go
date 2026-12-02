@@ -119,7 +119,7 @@ func (i *Interactive) openSearchReader(target searchReaderTarget) {
 	view := i.view.CloneForRender()
 	view.TailLimit = 0
 	view.Streaming, view.StreamingActive = "", false
-	view.ToolCalls, view.Err = nil, ""
+	view.ToolCalls = nil
 	// Image escapes are not text: measuring or clipping them corrupts the
 	// terminal. The reader shows the text fallback.
 	view.ImageProto = tui.ImageProtocolNone

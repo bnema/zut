@@ -31,6 +31,7 @@ func FuzzViewRowsStayTerminalSafe(f *testing.F) {
 	f.Fuzz(func(t *testing.T, text string) {
 		for _, width := range []int{40, 100} {
 			assertTerminalSafeRows(t, transcriptView(text).Build(width), width)
+			assertTerminalSafeRows(t, RenderNotice(Dark, Notice{Kind: NoticeError, Text: text}, width), width)
 			for _, v := range liveViews(text) {
 				assertTerminalSafeRows(t, v.BuildLive(width), width)
 			}
@@ -61,7 +62,7 @@ func transcriptView(text string) *View {
 			provider.ToolResultBlock{CallID: id, Content: []provider.Content{provider.TextBlock{Text: result}}},
 		}})
 	}
-	return &View{Theme: Dark, ExpandAll: true, Messages: msgs, Err: text}
+	return &View{Theme: Dark, ExpandAll: true, Messages: msgs}
 }
 
 func liveViews(text string) []*View {

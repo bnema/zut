@@ -450,7 +450,7 @@ Example:
  }}
 ```
 
-If `error` is non-empty, zut renders it as a red status line
+If `error` is non-empty, zut shows it as an error notice above the input
 regardless of `action`.
 
 #### `submit` (one-way, any time)

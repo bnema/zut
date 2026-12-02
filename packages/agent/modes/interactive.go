@@ -448,11 +448,13 @@ type Interactive struct {
 	goalDetail      *core.SessionGoal
 	goalDetailKnown bool
 	goalHistory     []core.SessionGoal
-	// Transient OK status (see status_flash.go).
+	// Transient OK and error notices (see status_flash.go).
 	statusFlashSeq    uint64
 	statusFlashMsg    string
 	statusFlashAt     time.Time
 	statusFlashHeld   bool // held visible by a prompt awaiting input
+	statusErrMsg      string
+	statusErrAt       time.Time
 	extStatuses       map[string]map[string]extensionStatus
 	extWidgets        map[string]map[string]extensionWidget
 	liveBlock         []string // live streaming/tool progress rendered outside scrollback

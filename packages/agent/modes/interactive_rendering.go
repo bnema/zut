@@ -55,16 +55,12 @@ func (i *Interactive) chatCacheKeyLocked(cols int) chatCacheKey {
 	if _, r, ok := i.transcriptLenLocked(); ok {
 		rev = r
 	}
-	now := time.Now()
-	i.observeStatusLocked(now)
 	showVer := len(i.view.Messages) == 0 && !i.stream.Active() && len(i.toolOrder) == 0 && !i.welcomeStart.IsZero() && time.Since(i.welcomeStart) < welcomeVersionDuration
 	return chatCacheKey{
 		cols:                 cols,
 		agentRev:             rev,
 		archiveRev:           i.chatArchive.rev,
-		statusOK:             i.statusOK,
-		statusFaded:          i.statusFlashFadedLocked(now),
-		statusErr:            i.statusErr,
+		statusErr:            i.statusErr, // reload-error dedupe
 		help:                 strings.Join(i.helpBlock, "\n"),
 		sessionInfo:          sessionInfoBlocksKey(i.sessionInfoBlocks),
 		extNotes:             strings.Join(i.extNotes, "\n"),
@@ -218,7 +214,6 @@ func (i *Interactive) stableChatRowsLocked(cols int) []string {
 	renderView.Streaming = ""
 	renderView.StreamingActive = false
 	renderView.ToolCalls = nil
-	renderView.Err = ""
 	infoBlocks := append([]sessionInfoBlock(nil), i.sessionInfoBlocks...)
 	archived, renderArchive, storeArchive := i.chatArchiveRowsLocked(cols)
 	if !i.renderOutsideLock {
@@ -310,7 +305,6 @@ func (i *Interactive) buildChatLocked(cols int) []string {
 			}
 		}
 	}
-	i.view.Err = i.statusErr
 	// Live streaming/tool rows are appended to the chat buffer (not
 	// hoisted into a separate live block above the editor). That keeps
 	// the renderer's diff view append-only: when a tool finishes the
@@ -346,22 +340,6 @@ func (i *Interactive) buildChatLocked(cols int) []string {
 	// viewport, which users would miss entirely.
 	if len(i.helpBlock) > 0 {
 		chat = append(chat, i.helpBlock...)
-	}
-
-	if i.statusOK != "" {
-		// Hard-truncate the OK line to the visible width so a long
-		// session path ("resumed session: /Users/.../sessions/...")
-		// doesn't overflow past the right edge and look broken on a
-		// narrow terminal.
-		line := "✓ " + i.statusOK
-		if cols > 4 && len(line) > cols {
-			line = line[:cols-3] + "..."
-		}
-		color := i.cfg.Theme.Tool
-		if i.statusFlashFadedLocked(time.Now()) {
-			color = i.cfg.Theme.Muted
-		}
-		chat = append(chat, i.cfg.Theme.FGColor(color, line), "")
 	}
 
 	// Live shell-escape output (!command) streams into the
@@ -739,7 +717,7 @@ func (i *Interactive) redraw() {
 		suggest = append([]string{""}, suggest...)
 	}
 
-	// Busy prefix shown at the far left of the status bar. The spinner owns
+	// Busy prefix shown at the far left of the activity row. The spinner owns
 	// only its frame; the activity label reports the operation in progress.
 	var busyPrefix string
 	if i.busy {
@@ -750,7 +728,7 @@ func (i *Interactive) redraw() {
 		busyPrefix = fmt.Sprintf("%s %s %s %s",
 			i.cfg.Theme.FGColor(i.cfg.Theme.Assistant, i.spin.Frame()),
 			i.cfg.Theme.FGColor(i.cfg.Theme.Assistant, label),
-			i.cfg.Theme.FGColor(i.cfg.Theme.Muted, "-"),
+			i.cfg.Theme.FGColor(i.cfg.Theme.Muted, "·"),
 			i.cfg.Theme.FGColor(i.cfg.Theme.Muted, i.spin.Elapsed().String()),
 		)
 	}
@@ -760,14 +738,15 @@ func (i *Interactive) redraw() {
 		ctxMax = m.ContextWindow
 	}
 	goalStatus := string(i.goalStatus)
-	statusLines := tui.StatusBar(tui.StatusBarParams{
+	now := i.noticeNow()
+	i.observeStatusLocked(now)
+	status := tui.StatusBar(tui.StatusBarParams{
 		Theme:          i.cfg.Theme,
 		Provider:       i.cfg.Provider,
 		Model:          i.cfg.Model,
 		Reasoning:      i.cfg.Reasoning,
 		ModelProfile:   i.cfg.ActiveModelProfile,
 		FastMode:       i.cfg.FastMode != nil && *i.cfg.FastMode,
-		Busy:           i.busy,
 		BusyPrefix:     busyPrefix,
 		CWD:            i.cfg.CWD,
 		Locked:         i.portInfo.Jailed != nil && *i.portInfo.Jailed,
@@ -777,7 +756,7 @@ func (i *Interactive) redraw() {
 		PlanTotal:      i.planTotal,
 		Usage:          i.cumUsage,
 		Subscription:   i.portInfo.AuthMethod == "oauth",
-		WeeklyUsage:    weeklyLimitLabel(i.subLimits, i.cfg.Provider, time.Now()),
+		WeeklyUsage:    weeklyLimitLabel(i.subLimits, i.cfg.Provider, now),
 		ContextUsed:    i.lastCtxInput,
 		ContextMax:     ctxMax,
 		AutoCompacting: i.autoCompacting,
@@ -850,36 +829,29 @@ func (i *Interactive) redraw() {
 	if len(dialog) == 0 && len(suggest) == 0 {
 		pinnedSkillLines = skillPinsNotice(i.portInfo.SkillPins, i.cfg.Theme, mainCols)
 	}
+	noticeLines := i.noticeLinesLocked(now, mainCols)
+	dictationLines := i.dictationIndicatorLocked(mainCols)
 	composeBottom := func(residentSubagentLines []string) (bottom []string, inputStartRow int) {
-		bottom = make([]string, 0, len(suggest)+len(queue)+len(pinnedSkillLines)+len(extensionLines)+len(statusLines)+len(residentSubagentLines)+len(edLines)+9)
-		bottom = append(bottom, suggest...)
-		bottom = append(bottom, queue...)
-		bottom = append(bottom, pinnedSkillLines...)
-		lineInput := inputStyle == tui.InputStyleLines
-		var aboveInput []string
-		aboveInput = append(aboveInput, extensionLines...)
-		aboveInput = append(aboveInput, statusLines...)
-		var belowInput []string
-		belowInput = append(belowInput, i.dictationIndicatorLocked(mainCols)...)
-		// Background resident work belongs directly below the editor.
-		belowInput = append(belowInput, residentSubagentLines...)
-
-		bottom = append(bottom, "")
-		bottom = append(bottom, aboveInput...)
-		if len(aboveInput) > 0 && !lineInput {
-			bottom = append(bottom, "")
-		}
-		inputStartRow = len(bottom)
-		bottom = append(bottom, edLines...)
-		if len(belowInput) > 0 {
-			// Active resident work sits immediately below the prompt. Other
-			// below-input chrome keeps the usual breathing room.
-			if !lineInput && len(residentSubagentLines) == 0 {
-				bottom = append(bottom, "")
-			}
-			bottom = append(bottom, belowInput...)
-		}
-		return bottom, inputStartRow
+		overlays := make([]string, 0, len(suggest)+len(queue)+len(pinnedSkillLines))
+		overlays = append(overlays, suggest...)
+		overlays = append(overlays, queue...)
+		overlays = append(overlays, pinnedSkillLines...)
+		above := make([]string, 0, len(extensionLines)+len(status.Above)+len(noticeLines))
+		above = append(above, extensionLines...)
+		above = append(above, status.Above...)
+		above = append(above, noticeLines...)
+		below := make([]string, 0, len(dictationLines)+len(status.Below))
+		below = append(below, dictationLines...)
+		below = append(below, status.Below...)
+		return tui.ComposeChrome(tui.Chrome{
+			Overlays:   overlays,
+			Above:      above,
+			Input:      edLines,
+			InputStyle: inputStyle,
+			// Background resident work sits flush under the editor.
+			Attached: residentSubagentLines,
+			Below:    below,
+		})
 	}
 
 	const rendererBottomMarginRows = 1

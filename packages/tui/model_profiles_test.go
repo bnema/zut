@@ -46,7 +46,7 @@ func TestReaderKeepsUnboundEnhancedCtrlPrintablesUnknown(t *testing.T) {
 
 func TestStatusBarModelProfileIndicator(t *testing.T) {
 	for _, cols := range []int{10, 25, 80, 160} {
-		lines := StatusBar(StatusBarParams{Theme: Dark, Model: "gpt-5.6-sol", Reasoning: "max", ModelProfile: 9, Cols: cols})
+		lines := StatusBar(StatusBarParams{Theme: Dark, Model: "gpt-5.6-sol", Reasoning: "max", ModelProfile: 9, Cols: cols}).Below
 		if !strings.Contains(stripANSI(strings.Join(lines, "\n")), "[9]") {
 			t.Fatalf("missing profile at width %d: %q", cols, lines)
 		}

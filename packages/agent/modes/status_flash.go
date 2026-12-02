@@ -3,17 +3,36 @@ package modes
 import (
 	"strings"
 	"time"
+
+	"github.com/bnema/zut/packages/tui"
 )
 
-// Every OK status line is transient: the renderer stamps a new message the
-// first time it sees it, draws it muted after statusFlashSolid and clears it
-// after statusFlashTotal. A newer message restarts the cycle; the clear timer
-// only touches the line if it still holds the stamped message. Progress
-// messages (see statusIsSticky) stay until their owner replaces them.
+// Status notices render in the slot directly above the input. Both kinds
+// are transient, observed by the renderer the first time it sees a new
+// message:
+//
+//   - An OK status draws solid for statusFlashSolid, muted until
+//     statusFlashTotal, then clears. Progress messages (statusIsSticky) and
+//     prompts awaiting input stay until their owner replaces them.
+//   - An error draws solid for statusErrorSolid, then muted until the next
+//     user key clears it, so an error is never lost while the user looks
+//     away.
+//
+// A newer message restarts its cycle; timers only touch the message they
+// stamped.
 const (
 	statusFlashSolid = 2500 * time.Millisecond
 	statusFlashTotal = 4 * time.Second
+	statusErrorSolid = 8 * time.Second
 )
+
+// noticeNow is the notice lifecycle clock; tests inject i.clock.
+func (i *Interactive) noticeNow() time.Time {
+	if i.clock != nil {
+		return i.clock()
+	}
+	return time.Now()
+}
 
 // statusIsSticky reports whether msg describes ongoing work and must not
 // expire on its own.
@@ -30,10 +49,11 @@ func (i *Interactive) statusAwaitingInputLocked() bool {
 		(strings.HasPrefix(i.statusOK, profilePickerPromptPrefix) && i.modelDialog.Active())
 }
 
-// observeStatusLocked stamps a newly set OK status and schedules its fade and
-// clear. A status held by a waiting prompt starts its cycle once the prompt
-// closes. Caller holds i.mu.
+// observeStatusLocked stamps newly set OK and error statuses and schedules
+// their fade (and, for OK, the clear). A status held by a waiting prompt
+// starts its cycle once the prompt closes. Caller holds i.mu.
 func (i *Interactive) observeStatusLocked(now time.Time) {
+	i.observeErrorLocked(now)
 	held := i.statusAwaitingInputLocked()
 	if i.statusOK == i.statusFlashMsg && held == i.statusFlashHeld {
 		return
@@ -54,6 +74,17 @@ func (i *Interactive) observeStatusLocked(now time.Time) {
 	})
 }
 
+func (i *Interactive) observeErrorLocked(now time.Time) {
+	if i.statusErr == i.statusErrMsg {
+		return
+	}
+	i.statusErrMsg = i.statusErr
+	i.statusErrAt = now
+	if i.statusErr != "" {
+		time.AfterFunc(statusErrorSolid, i.invalidate)
+	}
+}
+
 // clearFlashStatus clears the status if it is still the one stamped as seq.
 func (i *Interactive) clearFlashStatus(seq uint64) bool {
 	i.mu.Lock()
@@ -70,4 +101,35 @@ func (i *Interactive) clearFlashStatus(seq uint64) bool {
 func (i *Interactive) statusFlashFadedLocked(now time.Time) bool {
 	return i.statusOK != "" && i.statusOK == i.statusFlashMsg && !i.statusFlashHeld &&
 		!statusIsSticky(i.statusOK) && now.Sub(i.statusFlashAt) >= statusFlashSolid
+}
+
+// statusErrorFadedLocked reports whether the current error is past its solid
+// phase. Caller holds i.mu.
+func (i *Interactive) statusErrorFadedLocked(now time.Time) bool {
+	return i.statusErr != "" && i.statusErr == i.statusErrMsg && now.Sub(i.statusErrAt) >= statusErrorSolid
+}
+
+// dismissFadedErrorLocked clears a muted error. Key handling calls it before
+// dispatch, so an error raised by the key itself stays visible. Caller holds
+// i.mu.
+func (i *Interactive) dismissFadedErrorLocked(now time.Time) bool {
+	if !i.statusErrorFadedLocked(now) {
+		return false
+	}
+	i.statusErr, i.statusErrMsg = "", ""
+	return true
+}
+
+// noticeLinesLocked renders the notice slot: the OK status, then the error
+// closest to the input. Caller holds i.mu.
+func (i *Interactive) noticeLinesLocked(now time.Time, cols int) []string {
+	th := i.cfg.Theme
+	var out []string
+	if i.statusOK != "" {
+		out = append(out, tui.RenderNotice(th, tui.Notice{Kind: tui.NoticeOK, Text: i.statusOK, Faded: i.statusFlashFadedLocked(now)}, cols)...)
+	}
+	if i.statusErr != "" {
+		out = append(out, tui.RenderNotice(th, tui.Notice{Kind: tui.NoticeError, Text: i.statusErr, Faded: i.statusErrorFadedLocked(now)}, cols)...)
+	}
+	return out
 }
