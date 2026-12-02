@@ -114,8 +114,6 @@ type View struct {
 	StartupContextPaths   []string
 	StartupExtensionNames []string
 	StartupSkillNames     []string
-	StatusLine            string
-	Err                   string
 
 	// liveBodyHigh tracks the tallest live-preview body height seen
 	// per tool-call id so a streaming bash preview never shrinks
@@ -445,37 +443,6 @@ func (v *View) BuildLive(width int) []string {
 		insertedToolGap = true
 		out = append(out, v.renderToolCallCached(tc, width, themeKey)...)
 	}
-	if v.Err != "" {
-		out = append(out, v.renderErr(width)...)
-		// out = append(out, "")
-	}
-	return out
-}
-
-// renderErr formats v.Err into one or more colored rows, word-wrapped
-// to width so long provider error messages (e.g. a Bedrock 400 with an
-// embedded JSON body) aren't cut off at the terminal edge. The first
-// row carries the "✖ " marker; continuation rows align under the text
-// with a two-cell indent.
-func (v *View) renderErr(width int) []string {
-	const marker = "✖ "
-	const indent = "  "
-	wrapWidth := width - len([]rune(marker))
-	if wrapWidth < 8 {
-		wrapWidth = 8
-	}
-	var out []string
-	// Each returned row must represent one terminal line, including when
-	// the error contains explicit newlines or blank separator lines.
-	for _, paragraph := range splitLines(sanitizeText(v.Err, terminalTabStop)) {
-		for _, line := range wrapLine(paragraph, wrapWidth, "") {
-			prefix := indent
-			if len(out) == 0 {
-				prefix = marker
-			}
-			out = append(out, v.Theme.FGColor(v.Theme.Error, prefix+line))
-		}
-	}
 	return out
 }
 
@@ -651,10 +618,6 @@ func (v *View) BuildWithAnchors(width int) ([]string, []MessageAnchor) {
 			continue
 		}
 		out = append(out, v.renderToolCallCached(tc, width, themeKey)...)
-		out = append(out, "")
-	}
-	if v.Err != "" {
-		out = append(out, v.renderErr(width)...)
 		out = append(out, "")
 	}
 	return out, anchors
@@ -3069,218 +3032,6 @@ func CompactionSeparator(th Theme, width int, parts ...string) string {
 	return th.FGColor(th.Muted, "──"+label+strings.Repeat("─", max(rest, 0)))
 }
 
-// StatusBarParams groups the many bits of state the status bar needs.
-// Grew from a flat argument list once we settled on the layout.
-type StatusBarParams struct {
-	Theme        Theme
-	Provider     string
-	Model        string
-	Reasoning    string // "" means thinking off
-	ModelProfile int    // 1–9 identifies the active model/reasoning favorite
-	FastMode     bool   // show the provider's opt-in fast tier when enabled
-	Busy         bool
-	BusyPrefix   string // spinner + funny line when busy
-	CWD          string
-	Locked       bool   // sandbox on?
-	NoYolo       bool   // confirmation mode enabled?
-	GoalStatus   string // autonomous goal lifecycle, empty when none
-	PlanCurrent  int    // one-based in-progress plan step; 0 hides plan progress
-	PlanTotal    int
-
-	// Cumulative session usage and cost.
-	Usage provider.Usage
-	// Subscription is true when the credential is an OAuth token (claude
-	// pro/max, chatgpt plus/pro) rather than a paid api key. We still
-	// compute an API-equivalent cost for visibility, not an actual charge.
-	Subscription bool
-
-	// WeeklyUsage is the account's remaining weekly allowance, already
-	// formatted by the caller (empty for providers without this meter).
-	WeeklyUsage string
-
-	// Last turn's input+cache tokens (approximates current live context).
-	ContextUsed int
-	ContextMax  int // model's context window; 0 disables the percentage
-
-	// AutoCompacting is true when the agent is currently running a
-	// model-triggered condense pass. Surfaces as "(auto)" after the
-	// context percentage so it's clear where the spinner is coming from.
-	AutoCompacting bool
-
-	// Telegram true when the telegram bridge is connected. Adds a
-	// small "- tg -" tag to the cwd line so the user can tell at a
-	// glance that dms are being mirrored into this session.
-	Telegram bool
-
-	Cols int // terminal width; drives status wrapping
-}
-
-// StatusBar builds the status shown above the editor. The cwd stays on its
-// own final line, indented to match the stats column. Narrow terminals split
-// model and usage onto additional lines rather than hard-wrapping metrics.
-//
-// Layout:
-//
-//	<busyPrefix>  model:reasoning  stats   <- line 1
-//	  cwd                                   <- line 2 (2-space indent)
-//
-// The old "ctrl+c exit - /help" / "esc cancel" hint is gone entirely.
-// The slash-command popup and the queued/sliding-in chips already
-// cover the discoverability of those keybindings.
-func StatusBar(p StatusBarParams) []string {
-	th := p.Theme
-
-	stats := UsageStatsParts(UsageStatsParams{Usage: p.Usage, Subscription: p.Subscription, Compact: true})
-	for idx, stat := range stats {
-		stats[idx] = th.FGColor(th.Muted, stat)
-	}
-	if p.WeeklyUsage != "" {
-		if label, value, ok := strings.Cut(p.WeeklyUsage, ":"); ok {
-			stats = append(stats, statusLabelValue(th, label+":", value, th.FG))
-		} else {
-			stats = append(stats, th.FGColor(th.Muted, p.WeeklyUsage))
-		}
-	}
-	if p.GoalStatus != "" {
-		stats = append(stats, statusLabelValue(th, "goal:", p.GoalStatus, th.FG))
-	}
-	if p.PlanCurrent > 0 && p.PlanTotal > 0 {
-		stats = append(stats, statusLabelValue(th, "plan:", fmt.Sprintf("%d/%d", p.PlanCurrent, p.PlanTotal), th.FG))
-	}
-
-	// Context %. Color-coded: yellow >70, red >90.
-	ctx, ctxColor := contextUsage(th, p.ContextUsed, p.ContextMax)
-	if ctx != "" {
-		if ctxColor == th.Muted {
-			ctxColor = th.FG
-		}
-		value := ctx
-		suffix := ""
-		if p.ContextMax > 0 {
-			value = fmt.Sprintf("%.0f%%", float64(p.ContextUsed)/float64(p.ContextMax)*100)
-			suffix = "/" + formatTokens(p.ContextMax)
-		}
-		if p.AutoCompacting {
-			suffix += " (auto)"
-		}
-		stats = append(stats, statusLabelValueSuffix(th, "ctx", value, suffix, ctxColor))
-	}
-
-	// Layout uses exactly 2 spaces of horizontal padding everywhere:
-	//   2 spaces  gpt-5.4:medium  $0.00 ctx0%/400k
-	// matches the editor prompt's left inset so the bar lines up
-	// vertically with the conversation column.
-	const pad = "  " // 2 spaces
-
-	reasoning := reasoningLevelLabel(p.Reasoning)
-	modelLabel := p.Model
-	if p.ModelProfile >= 1 && p.ModelProfile <= 9 {
-		modelLabel = fmt.Sprintf("[%d] %s", p.ModelProfile, modelLabel)
-	}
-	left := renderStatusModel(th, modelLabel, reasoning)
-	fastText := ""
-	if p.FastMode {
-		fastText = th.FGColor(th.Muted, "fast mode")
-	}
-	statsText := strings.Join(stats, " ")
-	middleParts := make([]string, 0, 3)
-	if fastText != "" {
-		middleParts = append(middleParts, fastText)
-	}
-	if statsText != "" {
-		middleParts = append(middleParts, statsText)
-	}
-	middle := strings.Join(middleParts, "  ")
-
-	var leftBuilder strings.Builder
-	if p.BusyPrefix != "" {
-		// Don't re-color the payload itself — the caller already set
-		// fg colors on the spinner glyph, message, and elapsed
-		// segments. Wrapping the whole thing here would override
-		// those choices. The pad itself needs no color (it's spaces).
-		leftBuilder.WriteString(pad + p.BusyPrefix)
-		// Exactly one pad (2 spaces) between the busy segment and
-		// the model block. The leading pad above covers
-		// the left indent.
-		leftBuilder.WriteString(pad)
-	} else {
-		// Idle path: a single pad of left inset so the line
-		// aligns with the conversation column on its left edge
-		// ("  you" / "  zut" message markers). Without the busy
-		// prefix there's no trailing separator to double-pad.
-		leftBuilder.WriteString(pad)
-	}
-	leftBuilder.WriteString(left)
-	if middle != "" {
-		leftBuilder.WriteString(pad)
-		leftBuilder.WriteString(middle)
-	}
-
-	cwd := shortenHome(p.CWD)
-	tags := ""
-	if p.NoYolo {
-		tags += "yolo mode disabled "
-	}
-	if p.Locked {
-		tags += "jailed "
-	}
-	if p.Telegram {
-		tags += "telegram connected "
-	}
-	if tags != "" && cwd != "" {
-		cwd = tags + "- " + cwd
-	}
-
-	primary := leftBuilder.String()
-
-	// On narrow terminals the single line wraps badly. If the visible
-	// width exceeds cols and we have a busy prefix, split: keep the
-	// busy prefix on line 1, then put model and (if still needed)
-	// stats on their own rows. This mirrors the idle split below.
-	if p.Cols > 0 && p.BusyPrefix != "" && visibleWidth(primary) > p.Cols {
-		busyLine := pad + p.BusyPrefix
-		modelLine := pad + left
-		lines := []string{busyLine}
-		if visibleWidth(modelLine+pad+middle) > p.Cols {
-			lines = appendWrappedStatusLines(lines, th, pad, modelLabel, reasoning, fastText, stats, p.Cols)
-		} else {
-			var infoBuilder strings.Builder
-			infoBuilder.WriteString(modelLine)
-			if middle != "" {
-				infoBuilder.WriteString(pad)
-				infoBuilder.WriteString(middle)
-			}
-			lines = append(lines, infoBuilder.String())
-		}
-		if cwd != "" {
-			lines = append(lines, pad+th.FGColor(th.Muted, cwd))
-		}
-		return lines
-	}
-
-	// Idle narrow split: keep model/reasoning on the first status line,
-	// move usage/cost/context stats to the next, then cwd below. This
-	// avoids the terminal's hard wrap cutting the stats or pushing cwd
-	// into an awkward position on small widths.
-	if p.Cols > 0 && p.BusyPrefix == "" && visibleWidth(primary) > p.Cols {
-		var lines []string
-		lines = appendWrappedStatusLines(lines, th, pad, modelLabel, reasoning, fastText, stats, p.Cols)
-		if cwd != "" {
-			lines = append(lines, pad+th.FGColor(th.Muted, cwd))
-		}
-		return lines
-	}
-
-	if cwd == "" {
-		return []string{primary}
-	}
-
-	// Second line: indent with the same 2-space pad so the cwd lines
-	// up under the model column on line 1.
-	cwdRendered := pad + th.FGColor(th.Muted, cwd)
-	return []string{primary, cwdRendered}
-}
-
 func statusLabelValue(th Theme, label, value string, valueColor TerminalColor) string {
 	return statusLabelValueSuffix(th, label, value, "", valueColor)
 }
@@ -3297,57 +3048,6 @@ func statusLabelValueSuffix(th Theme, label, value, suffix string, valueColor Te
 		rendered.WriteString(th.FGColor(th.Muted, suffix))
 	}
 	return rendered.String()
-}
-
-func renderStatusModel(th Theme, model, reasoning string) string {
-	rendered := th.FGColor(th.Muted, model)
-	if reasoning == "" {
-		return rendered
-	}
-	valueColor := th.FG
-	if reasoning == "max" {
-		valueColor = th.ThinkingMax
-	}
-	return rendered + statusLabelValue(th, ":", reasoning, valueColor)
-}
-
-func appendWrappedStatusLines(lines []string, th Theme, pad, model, reasoning, fastText string, stats []string, cols int) []string {
-	modelLine := pad + renderStatusModel(th, model, reasoning)
-	if fastText != "" && visibleWidth(modelLine+pad+fastText) <= cols {
-		modelLine += pad + fastText
-	} else if fastText != "" {
-		stats = append([]string{fastText}, stats...)
-	}
-	lines = append(lines, truncateToWidth(modelLine, cols))
-	return appendWrappedUsageStats(lines, th, pad, stats, cols)
-}
-
-func appendWrappedUsageStats(lines []string, th Theme, pad string, stats []string, cols int) []string {
-	if len(stats) == 0 {
-		return lines
-	}
-	available := cols - visibleWidth(pad)
-	if cols <= 0 || available <= 0 {
-		return append(lines, pad+strings.Join(stats, " "))
-	}
-	current := make([]string, 0, len(stats))
-	flush := func() {
-		if len(current) == 0 {
-			return
-		}
-		line := pad + strings.Join(current, " ")
-		lines = append(lines, truncateToWidth(line, cols))
-		current = current[:0]
-	}
-	for _, stat := range stats {
-		candidate := append(append([]string(nil), current...), stat)
-		if len(current) > 0 && visibleWidth(strings.Join(candidate, " ")) > available {
-			flush()
-		}
-		current = append(current, stat)
-	}
-	flush()
-	return lines
 }
 
 func reasoningLevelLabel(level string) string {

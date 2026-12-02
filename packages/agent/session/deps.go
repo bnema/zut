@@ -107,8 +107,6 @@ type SettingsStore interface {
 	SetRecursiveFileSuggest(enabled bool) error
 	SetRespectGitignore(enabled bool) error
 	SetTUIInputStyle(style string) error
-	SetTUIStatusPosition(position string) error
-	SetTUIWorkingPosition(position string) error
 	SetReasoning(level string) error
 	SetFastMode(enabled bool) error
 	SetTheme(name string) error

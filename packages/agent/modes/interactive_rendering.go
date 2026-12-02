@@ -55,16 +55,14 @@ func (i *Interactive) chatCacheKeyLocked(cols int) chatCacheKey {
 	if _, r, ok := i.transcriptLenLocked(); ok {
 		rev = r
 	}
-	now := time.Now()
-	i.observeStatusLocked(now)
 	showVer := len(i.view.Messages) == 0 && !i.stream.Active() && len(i.toolOrder) == 0 && !i.welcomeStart.IsZero() && time.Since(i.welcomeStart) < welcomeVersionDuration
 	return chatCacheKey{
 		cols:                 cols,
 		agentRev:             rev,
 		archiveRev:           i.chatArchive.rev,
-		statusOK:             i.statusOK,
-		statusFaded:          i.statusFlashFadedLocked(now),
-		statusErr:            i.statusErr,
+		statusErr:            i.statusErr, // reload-error dedupe
+		statusErrFull:        i.errorOverflowsLocked(cols),
+		retainedErrors:       strings.Join(i.retainedErrors, "\x00"),
 		help:                 strings.Join(i.helpBlock, "\n"),
 		sessionInfo:          sessionInfoBlocksKey(i.sessionInfoBlocks),
 		extNotes:             strings.Join(i.extNotes, "\n"),
@@ -218,7 +216,6 @@ func (i *Interactive) stableChatRowsLocked(cols int) []string {
 	renderView.Streaming = ""
 	renderView.StreamingActive = false
 	renderView.ToolCalls = nil
-	renderView.Err = ""
 	infoBlocks := append([]sessionInfoBlock(nil), i.sessionInfoBlocks...)
 	archived, renderArchive, storeArchive := i.chatArchiveRowsLocked(cols)
 	if !i.renderOutsideLock {
@@ -310,7 +307,6 @@ func (i *Interactive) buildChatLocked(cols int) []string {
 			}
 		}
 	}
-	i.view.Err = i.statusErr
 	// Live streaming/tool rows are appended to the chat buffer (not
 	// hoisted into a separate live block above the editor). That keeps
 	// the renderer's diff view append-only: when a tool finishes the
@@ -348,22 +344,6 @@ func (i *Interactive) buildChatLocked(cols int) []string {
 		chat = append(chat, i.helpBlock...)
 	}
 
-	if i.statusOK != "" {
-		// Hard-truncate the OK line to the visible width so a long
-		// session path ("resumed session: /Users/.../sessions/...")
-		// doesn't overflow past the right edge and look broken on a
-		// narrow terminal.
-		line := "✓ " + i.statusOK
-		if cols > 4 && len(line) > cols {
-			line = line[:cols-3] + "..."
-		}
-		color := i.cfg.Theme.Tool
-		if i.statusFlashFadedLocked(time.Now()) {
-			color = i.cfg.Theme.Muted
-		}
-		chat = append(chat, i.cfg.Theme.FGColor(color, line), "")
-	}
-
 	// Live shell-escape output (!command) streams into the
 	// transcript area while the command runs, then is replaced by the
 	// final user-context message when it finishes.
@@ -389,6 +369,18 @@ func (i *Interactive) buildChatLocked(cols int) []string {
 	}
 	if len(reloadErrors) > 0 {
 		chat = append(chat, renderReloadErrors(i.cfg.Theme, reloadErrors, cols)...)
+		chat = append(chat, "")
+	}
+
+	// The notice slot caps long errors; their complete text stays in the
+	// scrolling chat, reflowed at the current width, while the error is
+	// current and after the user dismisses it.
+	for _, text := range i.retainedErrors {
+		chat = append(chat, tui.ErrorRows(i.cfg.Theme, text, cols)...)
+		chat = append(chat, "")
+	}
+	if i.errorOverflowsLocked(cols) {
+		chat = append(chat, tui.ErrorRows(i.cfg.Theme, i.statusErr, cols)...)
 		chat = append(chat, "")
 	}
 
@@ -545,6 +537,10 @@ func (i *Interactive) redraw() {
 
 	cols, rows := i.cfg.Terminal.Size()
 	mainCols := cols
+	// Observe error changes before building the chat: a replaced capped
+	// error moves to retainedErrors in this frame. OK notices are stamped
+	// after the build, which can release i.mu.
+	i.observeErrorLocked(i.noticeNow())
 	i.renderOutsideLock = true
 	chat := i.cachedChatLocked(mainCols)
 	i.renderOutsideLock = false
@@ -739,35 +735,25 @@ func (i *Interactive) redraw() {
 		suggest = append([]string{""}, suggest...)
 	}
 
-	// Busy prefix shown at the far left of the status bar. The spinner owns
-	// only its frame; the activity label reports the operation in progress.
-	var busyPrefix string
+	// Activity row: the spinner owns only its frame; the activity label
+	// reports the operation in progress.
+	var spinFrame, activityLabel, elapsed string
 	if i.busy {
-		label := i.activity.label()
-		if label == "" {
-			label = "Preparing request"
+		activityLabel = i.activity.label()
+		if activityLabel == "" {
+			activityLabel = "Preparing request"
 		}
-		busyPrefix = fmt.Sprintf("%s %s %s %s",
-			i.cfg.Theme.FGColor(i.cfg.Theme.Assistant, i.spin.Frame()),
-			i.cfg.Theme.FGColor(i.cfg.Theme.Assistant, label),
-			i.cfg.Theme.FGColor(i.cfg.Theme.Muted, "-"),
-			i.cfg.Theme.FGColor(i.cfg.Theme.Muted, i.spin.Elapsed().String()),
-		)
+		spinFrame, elapsed = i.spin.Frame(), i.spin.Elapsed().String()
 	}
 
 	ctxMax := 0
 	if m, err := provider.FindModel(i.cfg.Provider, i.cfg.Model); err == nil {
 		ctxMax = m.ContextWindow
 	}
-	statusPosition := tui.NormalizeStatusPosition(i.cfg.TUIStatusPosition)
-	workingPosition := tui.NormalizeWorkingPosition(i.cfg.TUIWorkingPosition)
-	workingWithStatus := statusPosition == workingPosition
-	statusBusyPrefix := ""
-	if workingWithStatus {
-		statusBusyPrefix = busyPrefix
-	}
 	goalStatus := string(i.goalStatus)
-	statusLines := tui.StatusBar(tui.StatusBarParams{
+	now := i.noticeNow()
+	i.observeStatusLocked(now)
+	status := tui.StatusBar(tui.StatusBarParams{
 		Theme:          i.cfg.Theme,
 		Provider:       i.cfg.Provider,
 		Model:          i.cfg.Model,
@@ -775,7 +761,9 @@ func (i *Interactive) redraw() {
 		ModelProfile:   i.cfg.ActiveModelProfile,
 		FastMode:       i.cfg.FastMode != nil && *i.cfg.FastMode,
 		Busy:           i.busy,
-		BusyPrefix:     statusBusyPrefix,
+		Spinner:        spinFrame,
+		Activity:       activityLabel,
+		Elapsed:        elapsed,
 		CWD:            i.cfg.CWD,
 		Locked:         i.portInfo.Jailed != nil && *i.portInfo.Jailed,
 		NoYolo:         i.portInfo.NoYolo,
@@ -784,7 +772,7 @@ func (i *Interactive) redraw() {
 		PlanTotal:      i.planTotal,
 		Usage:          i.cumUsage,
 		Subscription:   i.portInfo.AuthMethod == "oauth",
-		WeeklyUsage:    weeklyLimitLabel(i.subLimits, i.cfg.Provider, time.Now()),
+		WeeklyUsage:    weeklyLimitLabel(i.subLimits, i.cfg.Provider, now),
 		ContextUsed:    i.lastCtxInput,
 		ContextMax:     ctxMax,
 		AutoCompacting: i.autoCompacting,
@@ -806,10 +794,6 @@ func (i *Interactive) redraw() {
 	// Floating independent views no longer replace the main bottom band: the
 	// underlying chat, status, and editor keep updating behind the pane.
 	residentViewActive := i.residentSubagentsDialog.Active() || i.residentChildSession != nil
-	var workingLines []string
-	if busyPrefix != "" && !workingWithStatus {
-		workingLines = []string{"  " + busyPrefix}
-	}
 	inputCursorOffset := 0
 	inputCursorColOffset := 0
 	switch inputStyle {
@@ -861,84 +845,60 @@ func (i *Interactive) redraw() {
 	if len(dialog) == 0 && len(suggest) == 0 {
 		pinnedSkillLines = skillPinsNotice(i.portInfo.SkillPins, i.cfg.Theme, mainCols)
 	}
+	noticeLines, noticeOverflow := i.noticeLinesLocked(now, mainCols)
+	dictationLines := i.dictationIndicatorLocked(mainCols)
 	composeBottom := func(residentSubagentLines []string) (bottom []string, inputStartRow int) {
-		bottom = make([]string, 0, len(suggest)+len(queue)+len(pinnedSkillLines)+len(extensionLines)+len(statusLines)+len(residentSubagentLines)+len(edLines)+9)
-		bottom = append(bottom, suggest...)
-		bottom = append(bottom, queue...)
-		bottom = append(bottom, pinnedSkillLines...)
-		lineInput := inputStyle == tui.InputStyleLines
-		statusBelow := statusPosition == tui.StatusPositionBelowInput
-		workingBelow := workingPosition == tui.WorkingPositionBelowInput
-		var aboveInput []string
-		aboveInput = append(aboveInput, extensionLines...)
-		if !statusBelow {
-			aboveInput = append(aboveInput, statusLines...)
-		}
-		if !workingBelow {
-			aboveInput = append(aboveInput, workingLines...)
-		}
-		var belowInput []string
-		belowInput = append(belowInput, i.dictationIndicatorLocked(mainCols)...)
-		// Background resident work belongs directly below the editor. It is
-		// deliberately independent of the main turn's busy/status placement.
-		belowInput = append(belowInput, residentSubagentLines...)
-		if workingBelow {
-			belowInput = append(belowInput, workingLines...)
-		}
-		if statusBelow {
-			belowInput = append(belowInput, statusLines...)
-		}
-
-		bottom = append(bottom, "")
-		bottom = append(bottom, aboveInput...)
-		needsGapAboveInput := len(aboveInput) > 0 && !lineInput
-		if lineInput && statusBelow && !workingBelow && len(workingLines) > 0 {
-			needsGapAboveInput = true
-		}
-		if needsGapAboveInput {
-			bottom = append(bottom, "")
-		}
-		inputStartRow = len(bottom)
-		bottom = append(bottom, edLines...)
-		if len(belowInput) > 0 {
-			// Active resident work sits immediately below the prompt. Other
-			// below-input chrome keeps the usual breathing room.
-			if !lineInput && len(residentSubagentLines) == 0 {
-				bottom = append(bottom, "")
-			}
-			bottom = append(bottom, belowInput...)
-		}
-		return bottom, inputStartRow
+		overlays := make([]string, 0, len(suggest)+len(queue)+len(pinnedSkillLines))
+		overlays = append(overlays, suggest...)
+		overlays = append(overlays, queue...)
+		overlays = append(overlays, pinnedSkillLines...)
+		above := make([]string, 0, len(extensionLines)+len(status.Above)+len(noticeLines))
+		above = append(above, extensionLines...)
+		above = append(above, status.Above...)
+		above = append(above, noticeLines...)
+		below := make([]string, 0, len(dictationLines)+len(status.Below))
+		below = append(below, dictationLines...)
+		below = append(below, status.Below...)
+		return tui.ComposeChrome(tui.Chrome{
+			Overlays:   overlays,
+			Above:      above,
+			Input:      edLines,
+			InputStyle: inputStyle,
+			// Background resident work sits flush under the editor.
+			Attached: residentSubagentLines,
+			Below:    below,
+		})
 	}
 
 	const rendererBottomMarginRows = 1
 	maxBottomRows := rows - rendererBottomMarginRows - 1
-	var residentSubagentLines []string
-	var bottom []string
-	var inputStartRow int
+	bottom, inputStartRow := composeBottom(nil)
 	if !residentViewActive && len(i.portInfo.Residents) > 0 {
-		residentCapacity := 0
-		for candidateRows := maxBottomRows; candidateRows > 0; candidateRows-- {
-			candidateBottom, _ := composeBottom(make([]string, candidateRows))
-			if len(candidateBottom) <= maxBottomRows {
-				residentCapacity = candidateRows
-				break
-			}
-		}
-		if residentCapacity > 0 {
-			var residentLines []string
-			var hiddenResidents int
+		// Every attached row adds exactly one row to the band.
+		baseRows := len(bottom)
+		if residentCapacity := maxBottomRows - baseRows; residentCapacity > 0 {
 			snapshots, total := residentSnapshotsFromInfo(i.portInfo.Residents, residentCapacity)
-			residentLines, hiddenResidents = renderResidentSubagentActivityLines(i.cfg.Theme, i.spin.FrameAt(i.clock()), snapshots, mainCols, i.clock()), total-len(snapshots)
+			residentLines, hiddenResidents := renderResidentSubagentActivityLines(i.cfg.Theme, i.spin.FrameAt(i.clock()), snapshots, mainCols, i.clock()), total-len(snapshots)
 			if len(residentLines) > 0 || hiddenResidents > 0 {
-				residentSubagentLines = fitResidentSubagentActivityLines(i.cfg.Theme, residentLines, hiddenResidents, maxBottomRows, mainCols, func(candidate []string) int {
-					candidateBottom, _ := composeBottom(candidate)
-					return len(candidateBottom)
+				residentSubagentLines := fitResidentSubagentActivityLines(i.cfg.Theme, residentLines, hiddenResidents, maxBottomRows, mainCols, func(candidate []string) int {
+					return baseRows + len(candidate)
 				})
+				bottom, inputStartRow = composeBottom(residentSubagentLines)
 			}
 		}
 	}
-	bottom, inputStartRow = composeBottom(residentSubagentLines)
+	// On a short terminal the rows under the editor go first, so the input
+	// stays on screen. A draft taller than the terminal is not windowed: the
+	// renderer shows the bottom rows and the caret may sit above them.
+	if excess := len(bottom) - max(maxBottomRows, inputStartRow+len(edLines)); excess > 0 {
+		bottom = bottom[:len(bottom)-excess]
+	}
+	// The renderer shows the last rows of the frame (bottom band plus its
+	// margin row). The notice was visible only if its first row is among
+	// them; ComposeChrome puts it after the overlays, a blank row, the
+	// extension rows, and the activity rows.
+	noticeStart := len(suggest) + len(queue) + len(pinnedSkillLines) + 1 + len(extensionLines) + len(status.Above)
+	noticeVisible := len(noticeLines) > 0 && len(bottom)-noticeStart+rendererBottomMarginRows <= rows
 
 	chatRows := rows - len(bottom)
 	if chatRows < 1 {
@@ -1173,6 +1133,11 @@ func (i *Interactive) redraw() {
 		i.rend.DrawLog(chat, bottom, cursorRow, cursorCol)
 	}
 	i.mu.Lock()
+	if !modalBackdrop && noticeVisible {
+		// A floating pane covers the notice slot; only an unobscured paint
+		// starts the error's visible lifetime.
+		i.markErrorShownLocked(i.noticeNow(), noticeOverflow)
+	}
 	if i.pendingAlert != nil && !i.busy && !i.stream.Active() {
 		alert := *i.pendingAlert
 		i.pendingAlert = nil

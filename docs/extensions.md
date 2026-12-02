@@ -450,7 +450,7 @@ Example:
  }}
 ```
 
-If `error` is non-empty, zut renders it as a red status line
+If `error` is non-empty, zut shows it as an error notice above the input
 regardless of `action`.
 
 #### `submit` (one-way, any time)
@@ -521,10 +521,15 @@ for interaction or navigation.
  "message":"refreshed cache (12 entries)"}
 ```
 
-`level` is one of `info`, `success`, `warn`, `error`. The note shows
-up below the transcript with the extension's name in brackets. Notes
-are one-shot: they clear automatically when the user sends their next
-prompt (and on `esc` / `/clear`).
+`level` is one of `info`, `success`, `warn`, `error`. The message is
+prefixed with the extension's name in brackets. In the interactive TUI:
+
+- `warn` adds a note below the transcript. Notes are one-shot: they clear
+  when the user sends their next prompt (and on `esc` / `/clear`).
+- `error` shows as an error notice above the input: red for 8 seconds once
+  visible, then muted until the next key.
+- `info` and `success` show as a confirmation notice above the input that
+  fades after a few seconds.
 
 #### `alert` (one-way, any time)
 
@@ -551,7 +556,7 @@ stdout is reserved for protocol frames. In `--mode rpc`, this becomes an
 #### `clear_notes` (one-way, any time)
 
 Removes every note this extension previously pushed via `notify` /
-`display`. Use it for transient status lines (e.g. an approval prompt)
+`display`. Use it for transient notes (e.g. an approval prompt)
 so they do not stack up; notes from other extensions are untouched.
 
 ```json

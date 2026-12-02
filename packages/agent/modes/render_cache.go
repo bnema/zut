@@ -6,9 +6,9 @@ type chatCacheKey struct {
 	cols                 int
 	agentRev             uint64
 	archiveRev           uint64
-	statusOK             string
-	statusFaded          bool
 	statusErr            string
+	statusErrFull        bool
+	retainedErrors       string
 	help                 string
 	sessionInfo          string
 	extNotes             string

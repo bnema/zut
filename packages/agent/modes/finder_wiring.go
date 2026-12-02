@@ -3,7 +3,6 @@ package modes
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/bnema/zut/packages/agent/internal/sessionindex"
@@ -38,16 +37,16 @@ func (i *Interactive) openFinder(ctx context.Context) {
 		return
 	}
 	var sources []finderSource
+	var err error
 	if i.finderSources != nil {
-		sources = i.finderSources()
+		sources, err = i.finderSources()
+	}
+	if err != nil {
+		i.setFinderStatusErr("finder: " + err.Error())
+		return
 	}
 	if len(sources) == 0 {
-		i.mu.Lock()
-		reported := strings.HasPrefix(i.statusErr, "finder: ")
-		i.mu.Unlock()
-		if !reported {
-			i.setFinderStatusErr("finder unavailable")
-		}
+		i.setFinderStatusErr("finder unavailable")
 		return
 	}
 	i.mu.Lock()
@@ -187,17 +186,16 @@ func (i *Interactive) handleFinderResumeKey(k tui.Key) {
 }
 
 // defaultFinderSources opens the session index on first use and returns
-// the Sessions and Messages tabs, or nil when the index cannot be opened.
-func (i *Interactive) defaultFinderSources() []finderSource {
+// the Sessions and Messages tabs.
+func (i *Interactive) defaultFinderSources() ([]finderSource, error) {
 	index, err := i.ensureFinderIndex()
 	if err != nil {
-		i.setFinderStatusErr("finder: " + err.Error())
-		return nil
+		return nil, err
 	}
 	return []finderSource{
 		&finderSessionSource{index: index, now: time.Now},
 		&finderMessageSource{index: index},
-	}
+	}, nil
 }
 
 // ensureFinderIndex returns the session index, opening it on first use.

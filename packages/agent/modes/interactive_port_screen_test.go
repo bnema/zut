@@ -22,7 +22,13 @@ import (
 // portScreen interprets the main-screen VT subset emitted by the renderer.
 // Unlike stripping ANSI, this observes erased and overwritten output.
 func portScreen(data string) string {
-	const rows, cols = 24, 80
+	screen, _, _ := portScreenCursor(data, 24, 80)
+	return screen
+}
+
+// portScreenCursor interprets data on a rows×cols screen and also returns the
+// final cursor position.
+func portScreenCursor(data string, rows, cols int) (screen string, cursorRow, cursorCol int) {
 	cells := make([][]rune, rows)
 	for i := range cells {
 		cells[i] = make([]rune, cols)
@@ -134,7 +140,7 @@ func portScreen(data string) string {
 		}
 		out.WriteByte('\n')
 	}
-	return out.String()
+	return out.String(), y, x
 }
 
 func TestInteractivePortReplyRemainsOnScreen(t *testing.T) {

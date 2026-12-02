@@ -21,7 +21,7 @@ func newFinderInteractive(t *testing.T, src *mockFinderSource) *Interactive {
 	t.Helper()
 	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, CWD: "/work"})
 	i.finderDelay = 0
-	i.finderSources = func() []finderSource { return []finderSource{src} }
+	i.finderSources = func() ([]finderSource, error) { return []finderSource{src}, nil }
 	t.Cleanup(i.closeFinder)
 	return i
 }
@@ -72,7 +72,7 @@ func TestFinderOpenRejectedWithoutSessionsOrSources(t *testing.T) {
 	require.Equal(t, "finder: sessionindex: empty root", i.statusErr)
 
 	i = NewInteractive(InteractiveConfig{})
-	i.finderSources = func() []finderSource { return nil }
+	i.finderSources = func() ([]finderSource, error) { return nil, nil }
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyCtrlF})
 	require.Equal(t, "finder unavailable", i.statusErr)
 }

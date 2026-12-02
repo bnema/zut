@@ -6,15 +6,6 @@ const (
 	InputStylePlain = "plain"
 	InputStyleLines = "lines"
 	InputStyleBlock = "block"
-
-	StatusPositionAboveInput = "above_input"
-	StatusPositionBelowInput = "below_input"
-
-	WorkingPositionAboveInput = "above_input"
-	WorkingPositionBelowInput = "below_input"
-
-	SubagentPositionAboveInput = "above_input"
-	SubagentPositionBelowInput = "below_input"
 )
 
 func NormalizeInputStyle(v string) string {
@@ -25,35 +16,6 @@ func NormalizeInputStyle(v string) string {
 		return InputStyleBlock
 	default:
 		return InputStylePlain
-	}
-}
-
-func NormalizeStatusPosition(v string) string {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case StatusPositionBelowInput, "below", "bottom":
-		return StatusPositionBelowInput
-	default:
-		return StatusPositionAboveInput
-	}
-}
-
-func NormalizeWorkingPosition(v string) string {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case WorkingPositionBelowInput, "below", "bottom":
-		return WorkingPositionBelowInput
-	default:
-		return WorkingPositionAboveInput
-	}
-}
-
-// NormalizeSubagentPosition returns the placement for live subagent activity.
-// A missing value keeps activity immediately below the input by default.
-func NormalizeSubagentPosition(v string) string {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case SubagentPositionAboveInput, "above", "top":
-		return SubagentPositionAboveInput
-	default:
-		return SubagentPositionBelowInput
 	}
 }
 

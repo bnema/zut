@@ -98,6 +98,12 @@ func (i *Interactive) handleKey(ctx context.Context, k tui.Key) (done bool) {
 	// or a second close while persistence and child cleanup finish.
 	i.mu.Lock()
 	closing := i.quitClosing
+	// A muted error has been seen; the next key dismisses it before dispatch
+	// so an error raised by this key stays visible. Mouse and unrecognised
+	// events are not keys.
+	if isNoticeDismissKey(k) && i.dismissFadedErrorLocked(i.noticeNow()) {
+		i.invalidate()
+	}
 	i.mu.Unlock()
 	if closing {
 		return false

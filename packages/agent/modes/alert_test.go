@@ -25,6 +25,8 @@ import (
 type alertTestTerminal struct {
 	mu   sync.Mutex
 	data []byte
+	// cols and rows override the default 80×24 size when set.
+	cols, rows int
 }
 
 func (t *alertTestTerminal) Write(p []byte) (int, error) {
@@ -45,8 +47,13 @@ func (t *alertTestTerminal) String() string {
 	return string(t.data)
 }
 
-func (*alertTestTerminal) Size() (int, int) { return 80, 24 }
-func (*alertTestTerminal) OnResize(func())  {}
+func (t *alertTestTerminal) Size() (int, int) {
+	if t.cols > 0 && t.rows > 0 {
+		return t.cols, t.rows
+	}
+	return 80, 24
+}
+func (*alertTestTerminal) OnResize(func()) {}
 func (*alertTestTerminal) EnterRaw() (func() error, error) {
 	return func() error { return nil }, nil
 }

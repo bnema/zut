@@ -190,8 +190,6 @@ func (i *Interactive) openSettingsDialog() {
 	respectGitignore := i.cfg.RespectGitignore == nil || *i.cfg.RespectGitignore
 	showInstructions := i.cfg.ShowInstructionsAtStartup != nil && *i.cfg.ShowInstructionsAtStartup
 	inputStyle := tui.NormalizeInputStyle(i.cfg.TUIInputStyle)
-	statusPosition := tui.NormalizeStatusPosition(i.cfg.TUIStatusPosition)
-	workingPosition := tui.NormalizeWorkingPosition(i.cfg.TUIWorkingPosition)
 	quickItems := i.quickModelSettingItems()
 
 	autoCompactOptions := []settingsOption{
@@ -247,29 +245,6 @@ func (i *Interactive) openSettingsDialog() {
 	for idx, opt := range inputStyleOptions {
 		if opt.value == inputStyle {
 			inputStyleChoice = idx
-			break
-		}
-	}
-	statusPositionOptions := []settingsOption{
-		{value: tui.StatusPositionAboveInput, label: "above input", desc: "show model, usage, and working directory above the input"},
-		{value: tui.StatusPositionBelowInput, label: "below input", desc: "show model, usage, and working directory below the input"},
-	}
-	statusPositionChoice := 0
-	for idx, opt := range statusPositionOptions {
-		if opt.value == statusPosition {
-			statusPositionChoice = idx
-			break
-		}
-	}
-
-	workingPositionOptions := []settingsOption{
-		{value: tui.WorkingPositionAboveInput, label: "above input", desc: "show the working spinner above the input"},
-		{value: tui.WorkingPositionBelowInput, label: "below input", desc: "show the working spinner below the input"},
-	}
-	workingPositionChoice := 0
-	for idx, opt := range workingPositionOptions {
-		if opt.value == workingPosition {
-			workingPositionChoice = idx
 			break
 		}
 	}
@@ -378,22 +353,8 @@ func (i *Interactive) openSettingsDialog() {
 		{
 			key:   "tui_settings",
 			label: "tui settings",
-			desc:  "choose input chrome in its order around the prompt",
+			desc:  "choose how the input area looks",
 			children: []settingsItem{
-				{
-					key:     "tui_status_position",
-					label:   "status position",
-					desc:    "place model, usage, and working directory above or below the input",
-					options: statusPositionOptions,
-					choice:  statusPositionChoice,
-				},
-				{
-					key:     "tui_working_position",
-					label:   "working spinner position",
-					desc:    "place the working spinner above or below the input",
-					options: workingPositionOptions,
-					choice:  workingPositionChoice,
-				},
 				{
 					key:     "tui_input_style",
 					label:   "input style",
@@ -434,10 +395,6 @@ func (i *Interactive) applySettingChange(act settingsAction) {
 		i.applyAutoCompactThresholdSetting(act.StringValue)
 	case act.Key == "tui_input_style":
 		i.applyTUIInputStyleSetting(act.StringValue)
-	case act.Key == "tui_status_position":
-		i.applyTUIStatusPositionSetting(act.StringValue)
-	case act.Key == "tui_working_position":
-		i.applyTUIWorkingPositionSetting(act.StringValue)
 	default:
 		i.applySettingToggle(act.Key, act.Value)
 	}
@@ -821,54 +778,6 @@ func (i *Interactive) applyTUIInputStyleSetting(style string) {
 	}
 	i.mu.Lock()
 	i.statusOK = "input style " + style
-	i.statusErr = ""
-	i.mu.Unlock()
-}
-func (i *Interactive) applyTUIStatusPositionSetting(position string) {
-	defer func() {
-		i.requestRendererClear()
-		i.invalidate()
-	}()
-	position = tui.NormalizeStatusPosition(position)
-	i.cfg.TUIStatusPosition = position
-	if i.cfg.SettingsStore != nil {
-		if err := i.cfg.SettingsStore.SetTUIStatusPosition(position); err != nil {
-			i.mu.Lock()
-			i.statusErr = "settings: " + err.Error()
-			i.mu.Unlock()
-			return
-		}
-	}
-	i.mu.Lock()
-	label := "above input"
-	if position == tui.StatusPositionBelowInput {
-		label = "below input"
-	}
-	i.statusOK = "status position " + label
-	i.statusErr = ""
-	i.mu.Unlock()
-}
-func (i *Interactive) applyTUIWorkingPositionSetting(position string) {
-	defer func() {
-		i.requestRendererClear()
-		i.invalidate()
-	}()
-	position = tui.NormalizeWorkingPosition(position)
-	i.cfg.TUIWorkingPosition = position
-	if i.cfg.SettingsStore != nil {
-		if err := i.cfg.SettingsStore.SetTUIWorkingPosition(position); err != nil {
-			i.mu.Lock()
-			i.statusErr = "settings: " + err.Error()
-			i.mu.Unlock()
-			return
-		}
-	}
-	i.mu.Lock()
-	label := "above input"
-	if position == tui.WorkingPositionBelowInput {
-		label = "below input"
-	}
-	i.statusOK = "working spinner position " + label
 	i.statusErr = ""
 	i.mu.Unlock()
 }

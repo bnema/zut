@@ -187,14 +187,6 @@ type InteractiveConfig struct {
 	// TUIInputStyle controls the main input rendering: plain or lines.
 	TUIInputStyle string
 
-	// TUIStatusPosition controls whether the status block renders above
-	// or below the main input.
-	TUIStatusPosition string
-
-	// TUIWorkingPosition controls whether the busy/working spinner renders
-	// above or below the main input.
-	TUIWorkingPosition string
-
 	// QuickModelShortcuts mirrors the daemon's model profile slots (Ctrl+1..9;
 	// Cmd+1..9 may also work when the terminal forwards Super) and
 	// ActiveModelProfile the session's active slot (0 none). Both are
@@ -321,8 +313,6 @@ type SettingsStore interface {
 	SetRecursiveFileSuggest(enabled bool) error
 	SetRespectGitignore(enabled bool) error
 	SetTUIInputStyle(style string) error
-	SetTUIStatusPosition(position string) error
-	SetTUIWorkingPosition(position string) error
 	SetReasoning(level string) error
 	SetTheme(name string) error
 }
@@ -458,11 +448,14 @@ type Interactive struct {
 	goalDetail      *core.SessionGoal
 	goalDetailKnown bool
 	goalHistory     []core.SessionGoal
-	// Transient OK status (see status_flash.go).
+	// Transient OK and error notices (see status_flash.go).
 	statusFlashSeq    uint64
 	statusFlashMsg    string
 	statusFlashAt     time.Time
 	statusFlashHeld   bool // held visible by a prompt awaiting input
+	statusErrMsg      string
+	statusErrAt       time.Time // first unobscured paint; zero until shown
+	statusErrOverflow bool      // the error notice was capped when shown
 	extStatuses       map[string]map[string]extensionStatus
 	extWidgets        map[string]map[string]extensionWidget
 	liveBlock         []string // live streaming/tool progress rendered outside scrollback
@@ -529,7 +522,7 @@ type Interactive struct {
 	// finder is the fuzzy session/message finder; nil until first opened.
 	finder *finderModel
 	// finderSources builds the finder tabs on open; nil or empty disables it.
-	finderSources func() []finderSource
+	finderSources func() ([]finderSource, error)
 	// finderCancel cancels the in-flight finder search, if any.
 	finderCancel context.CancelFunc
 	// finderDelay debounces searches triggered by query edits.
@@ -638,6 +631,10 @@ type Interactive struct {
 	// reloadErrors are host-only extension reload failures. They stay in
 	// the scrolling chat until /clear without entering the agent transcript.
 	reloadErrors []string
+
+	// retainedErrors are long errors whose capped notice was dismissed. Their
+	// full text stays in the scrolling chat until /clear or a session switch.
+	retainedErrors []string
 
 	// The overlay stays active until the subscription applies its context message.
 	shellRunning bool

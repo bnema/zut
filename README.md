@@ -125,19 +125,24 @@ Run `zut`, type `/login`, and choose:
 
 > Subscription login reuses published OAuth client IDs from Claude Code CLI, Codex CLI, Kimi Code CLI, xAI's device flow, and GitHub Copilot's device-code flow. Third-party use may violate their terms or be revoked anytime. Use at your own risk; API keys are the safe default.
 
-### Compact status bar
+### Status around the input
 
-Combines model/reasoning level; rounds cache/context percentages and costs:
+Session information is split around the input. Rows keep their right side flush with the terminal edge and wrap item by item on narrow terminals. A 92-column frame while the agent works:
 
 ```text
-gpt-6-astra:medium  ↑261k ↓34k R12M C98% $8.52 plan:2/3 ctx31%/500k
+  ⠋ Waiting for claude-opus-5-5 to respond · 2m31s       ctx 9%/500k · weekly 90% · plan 2/3
+  ✖ model refresh: connection refused
+
+▌ your message
+
+  [1] anthropic/claude-opus-5-5:medium · fast mode         ↑36 ↓5.1k R557k C94% W35k · $1.08
+  /work/projects                                                                      jailed
 ```
 
-- `↑` / `↓`: session input/output tokens; `R`: cache-read tokens; `C`: measured cache-hit rate.
-- `plan`: current/total steps, only with an active plan. `ctx`: context used/model capacity.
-- `weekly`: remaining seven-day subscription allowance, read from the rate-limit data that Anthropic (Claude OAuth) and ChatGPT Codex send with model responses. Requests rejected before the response stream opens, and compaction, do not update it. `weekly:?` means the reported window has reset.
-- Values have stronger contrast than labels in dark/light terminals. Provider prefix and `(sub)` are omitted; `/session info` shows the provider.
-- Subscription dollars estimate API-equivalent cost, **not an additional charge**. Detailed session/subagent views retain precision and billing labels.
+- **Above the input:** current activity and elapsed time, then live meters. `ctx`: context used/model capacity, with `(auto)` during automatic compaction. `weekly`: remaining seven-day subscription allowance, read from the rate-limit data that Anthropic (Claude OAuth) and ChatGPT Codex send with model responses; requests rejected before the response stream opens, and compaction, do not update it, and `weekly ?` means the reported window has reset. `goal` shows the autonomous goal state (`active`, `paused`, …) and `plan` the in-progress step (current/total) when a plan exists.
+- **Notices:** confirmations (`✓`) fade and clear after a few seconds; progress messages and prompts waiting for an answer stay until replaced. Errors (`✖`) stay red for 8 seconds once visible (the clock starts only once they are painted uncovered), then turn muted and clear on your next key. A notice shows at most four rows; a longer error also appears in full in the chat, where it stays until `/clear` or a session switch.
+- **Below the input:** `[n]` active model profile, `provider/model:reasoning`, `fast mode`; then `↑` / `↓` session input/output tokens, `R` cache-read tokens, `C` measured cache-hit rate, `W` cache-write tokens, and cost. The last row shows the working directory and the `yolo mode disabled` and `jailed` tags. On a terminal too short for every row, rows below the input are dropped first so the input stays visible.
+- Values have stronger contrast than labels in dark/light terminals. Subscription dollars estimate API-equivalent cost, **not an additional charge**. Detailed session/subagent views retain precision and billing labels.
 
 ### Token refresh
 
@@ -145,7 +150,7 @@ OAuth access tokens expire (Anthropic ~8h, OpenAI ~30d). Kimi, xAI, and GitHub C
 
 - Each credential lookup checks stored `expiry` with a 60s safety margin. When due, calls the provider's `oauth/token` with `refresh_token`, saves new `access_token`, `refresh_token`, and `expiry` to `auth.json`, and supplies the fresh token.
 - Telegram also refreshes each turn for long-running bots.
-- Refresh failures (revoked `refresh_token`, account logged out everywhere) appear in the TUI status line or bot DM. Run `/login` for fresh tokens.
+- Refresh failures (revoked `refresh_token`, account logged out everywhere) appear as a TUI error notice or bot DM. Run `/login` for fresh tokens.
 
 All data lives under `$ZUT_HOME`:
 
@@ -535,7 +540,7 @@ The main agent can use `update_goal` to:
 - Pause for a decision, resume once settled, settle the goal, or set a bounded next goal.
 - Atomically mark an invalid objective `superseded` and replace it within the same mission, never to broaden scope or avoid hard work.
 
-`mission_id` defaults to the current mission and must match if supplied. Subagents cannot start/update missions. Status-bar state and `/goal history` persist with the session.
+`mission_id` defaults to the current mission and must match if supplied. Subagents cannot start/update missions. Goal state and `/goal history` persist with the session.
 
 Token use is recorded but unlimited unless `config.json` sets a budget:
 
@@ -711,7 +716,7 @@ Without spawn permission, metadata is omitted; the proactive interactive primary
 - **auto-compact threshold:** `off`, `70%`, `80%`, `85%` (default), `90%`, or `95%` of advertised model context; `auto_compact_threshold`. Controls before/after interactive-turn compaction. Accounting includes uncached input plus provider cache reads/writes, so cached turns still qualify. See `/compact` for recovery, handoff, and cancellation rules; `off` disables only percentage triggers.
 - **jail new sessions by default:** off by default; `jail_by_default` confines new interactive, print, JSON, RPC, and background agents to their cwd and updates the current interactive session immediately. `/jail` and `/unjail` apply to the current session and the sessions that follow it (`/clear`, fork, resume), not to the default.
 - **show loaded resources at startup:** off by default; immediate; `show_instructions_at_startup`. Compact sections above the transcript list the active Zutfile agent (`zut run`), loaded `AGENTS.md` paths, extensions, and user-installed skills, excluding built-ins.
-- **TUI settings:** sub-view ordered status, working spinner, input, subagent operations. **Input style:** `plain` (default prompt line), `lines` (separators above/below), or `block` (user-bubble style). **Status position:** model/usage/cwd above or below input. **Working spinner position:** busy spinner above or below input. Immediate; keys `tui_input_style`, `tui_status_position`, `tui_working_position`.
+- **TUI settings:** the status layout around the input is fixed; older `tui_status_position` and `tui_working_position` keys are ignored. **Input style:** `plain` (default prompt line), `lines` (separators above/below), or `block` (user-bubble style). Immediate; key `tui_input_style`.
 - **reasoning level:** off, minimum, low, medium, high, xhigh, max; saved in `config.json`, effective next call. Selector shows only distinct supported levels; non-reasoning models offer only `off`. Opt-in `max` is native on GPT-5.6 and adaptive-thinking Claude; other backends clamp to highest accepted effort. `/reasoning` opens it; `Ctrl+R` cycles supported levels.
 - **color theme:** `auto` follows terminal foreground/background, ANSI palette, color depth, and supported live appearance changes. Fixed dark/light palettes and JSON overlays from `$ZUT_HOME/themes` or loaded extensions are available. Active custom files safely reload; invalid edits retain the last valid appearance, persistent deletion resets to auto. See [docs/themes.md](docs/themes.md).
 - **model profiles:** nine shared provider/model/reasoning/fast-mode favorites. `enter` opens a slot's `/model` picker; `left`/`right` selects reasoning without changing the live model; `enter` saves; `backspace` clears. Active-slot edits apply/save model and reasoning immediately; `/fast` applies/saves its fast preference. Other-slot assignments leave the live model unchanged, even during a turn. Clearing the active slot detaches it without changing the live model. See [Model profiles](#model-profiles).
@@ -762,7 +767,7 @@ A structured model summary replaces the transcript with one synthetic user messa
 
 The chat marks the compaction with `── compacted · ~182k tokens · older messages not in model context · ctrl+o ──` (`ctrl+o` shows the summary). Earlier messages stay visible: when a compacted session is resumed or switched to, the end of its archived history appears dimmed above that line, within the usual resume tail of 80 messages, with a `N older messages` line when more exist. Archived messages are display-only; the model context is unchanged. The `/find` reader shows the full archived history.
 
-Automatic compaction runs in the background at the `/settings` threshold (`off`, `70%`, `80%`, `85%` default, `90%`, `95%`). `condensing history, esc to cancel` appears above the status bar, with `(auto)` beside context percentage. `esc` aborts without changing the transcript. `off` keeps manual compaction and automatic compaction/retry for context-window or payload-too-large responses.
+Automatic compaction runs in the background at the `/settings` threshold (`off`, `70%`, `80%`, `85%` default, `90%`, `95%`). `Compacting conversation history` appears as the activity above the input, with `(auto)` beside the context percentage. `esc` aborts without changing the transcript. `off` keeps manual compaction and automatic compaction/retry for context-window or payload-too-large responses.
 
 Structural unfinished tails and model-token-limit output continue as before; truncated-output continuation is a separate priority rule. After successful after-turn threshold compaction:
 - Visible assistant text promising future work may get at most two hidden, bounded recovery continuations. Completed text settles; newer queued user input wins.
@@ -773,12 +778,12 @@ Requests/compaction retain at most 32 KiB per tool result, 128 KiB total tool te
 
 ### `/jail`
 
-Roots an accident-prevention sandbox at the status-bar cwd:
+Roots an accident-prevention sandbox at the session working directory:
 - `read`, `write`, `edit`, `grep`: resolve paths, including symlinks, and reject outside targets.
 - `worktree`: repository root, Git metadata, and resolved destination must all stay inside.
 - `bash`: rejects obvious escapes (`sudo`, `rm -rf /`, leading `cd /`, `cd ..`, `cd ~`, `chmod -R`, `dd of=/`, and similar), plus outside-pointing shell arguments/redirections.
 
-Status shows `jailed, ~/your/cwd`. Persist across launches with `/settings` → **jail new sessions by default**; `/unjail` unlocks the current session and the sessions that follow it (`/clear`, fork, resume), but does not change that setting.
+The location row below the input shows the `jailed` tag next to the working directory. Persist across launches with `/settings` → **jail new sessions by default**; `/unjail` unlocks the current session and the sessions that follow it (`/clear`, fork, resume), but does not change that setting.
 
 This is not a hard security boundary. For real isolation, run zut in docker or a proper sandbox.
 
@@ -1308,7 +1313,7 @@ ZUT_COMPACT_INPUT=1 zut   # compact, just this run
 
 ## Queued messages
 
-While the agent works, `enter` steers text and screenshots into its active turn. Pending messages appear above the status bar as `sliding in: <text> [image]` until delivered, in order, before the next model call.
+While the agent works, `enter` steers text and screenshots into its active turn. Pending messages appear above the input as `sliding in: <text> [image]` until delivered, in order, before the next model call.
 
 - The running tool finishes; remaining calls in its batch get skipped with error results so the agent can reconsider. Sub-agent reports/host events do not skip tools.
 - Submit any number. Unread accepted messages continue in a follow-up turn; compaction delays delivery until it finishes.
@@ -1445,7 +1450,6 @@ When connected:
 - Paired-user DMs prompt the same session; switch between phone and terminal.
 - TUI messages mirror as `you: ...`, replies as `zut: ...`.
 - Telegram messages remain their own bubbles (no mirror); replies have no prefix.
-- Status bar shows `- tg -`.
 
 The daemon bridge survives `/detach`. It refuses to poll a bot already used by the bot service: competing long polls lose messages.
 
