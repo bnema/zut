@@ -1218,7 +1218,8 @@ func (v *View) renderMessage(m provider.Message, width int, turnOpen bool) []str
 				if tr.IsError {
 					lines = append(lines, toolBodyLine(v.Theme.FGColor(color, "  error")))
 				}
-				for _, line := range append(v.renderNestedActivity(recap, width-8), v.renderToolResultContent(tr.Content, width, color, path, startLine, mode)...) {
+				call := toolIdentity{name: v.toolCallNames[tr.CallID], args: v.toolCallArgs[tr.CallID]}
+				for _, line := range append(v.renderNestedActivity(recap, width-8), v.renderToolResultContent(call, tr.Content, width, color, path, startLine, mode)...) {
 					lines = append(lines, toolBodyRow(line, width))
 				}
 			}
@@ -1469,11 +1470,12 @@ func (v *View) renderToolCall(tc ToolCallView, width int) []string {
 // and syntax highlighting as its final tool result. Code changes (non-default
 // modes) render in full like their finalized form; live rows sit in the
 // scrollable chat buffer and are cached per call revision.
-func (v *View) renderLiveToolResult(text string, width int, color TerminalColor, sourcePath string, mode toolRenderMode) []string {
+func (v *View) renderLiveToolResult(call toolIdentity, text string, width int, color TerminalColor, sourcePath string, mode toolRenderMode) []string {
 	if mode != modeDefault {
 		return v.renderCodeChange(text, mode, width, color, sourcePath, 1)
 	}
-	full := v.renderToolText(text, width, color, sourcePath, 1)
+	text, hasEcho := v.dropBashEcho(call, text)
+	full := v.renderToolTextFor(call.name, text, hasEcho, width, color, sourcePath, 1)
 	if v.ExpandAll || len(full) <= ToolCollapseLines {
 		return full
 	}
@@ -1813,7 +1815,7 @@ func trimLeadingSpaces(s string, n int) string {
 //
 // Code-change modes (edit/write/mutating ast) render every row and never
 // collapse; the default mode collapses long output behind ctrl+o.
-func (v *View) renderToolResultContent(blocks []provider.Content, width int, color TerminalColor, sourcePath string, startLine int, mode toolRenderMode) []string {
+func (v *View) renderToolResultContent(call toolIdentity, blocks []provider.Content, width int, color TerminalColor, sourcePath string, startLine int, mode toolRenderMode) []string {
 	var body []string
 	hasImage := false
 	for _, b := range blocks {
@@ -1823,6 +1825,8 @@ func (v *View) renderToolResultContent(blocks []provider.Content, width int, col
 		}
 	}
 	total := 0
+	isBash := isBashTool(call.name)
+	firstText := true
 	for _, b := range blocks {
 		switch bb := b.(type) {
 		case provider.TextBlock:
@@ -1831,17 +1835,25 @@ func (v *View) renderToolResultContent(blocks []provider.Content, width int, col
 				body = append(body, v.renderCodeChange(bb.Text, mode, bodyWidth, color, sourcePath, startLine)...)
 				continue
 			}
-			estimateWidth := effectiveToolTextWidth(bb.Text, bodyWidth)
-			estimated := estimateToolTextLines(bb.Text, estimateWidth)
+			text, hasEcho := bb.Text, false
+			if firstText {
+				// Only the first text block carries the echo.
+				text, hasEcho = v.dropBashEcho(call, text)
+				firstText = false
+			}
+			estimateWidth := bodyWidth - 4
+			if !isBash {
+				estimateWidth = effectiveToolTextWidth(text, bodyWidth)
+			}
+			estimated := estimateToolTextLines(text, max(estimateWidth, 1))
 			total += estimated
-			text := bb.Text
 			// A collapsed result only exposes its first ten rendered rows.
 			// Render a bounded source preview in that case; syntax
 			// highlighting and wrapping the omitted tail is wasted work.
 			if !v.ExpandAll && !hasImage && estimated > ToolCollapseLines {
 				text = previewToolText(text, estimateWidth)
 			}
-			body = append(body, v.renderToolText(text, bodyWidth, color, sourcePath, startLine)...)
+			body = append(body, v.renderToolTextFor(call.name, text, hasEcho, bodyWidth, color, sourcePath, startLine)...)
 		case provider.ImageBlock:
 			body = append(body, v.renderImageBlock(bb, width)...)
 		}
@@ -2126,7 +2138,7 @@ func (v *View) renderToolText(text string, width int, defaultColor TerminalColor
 	// line in muted type so the command + timing read at a glance.
 	// Everything between is left on the default tool-output color.
 	if len(lines) > 0 && strings.HasPrefix(lines[0], "$ ") {
-		return v.renderBashResult(lines, width, defaultColor)
+		return v.renderBashResult(lines, width, defaultColor, true)
 	}
 
 	inDiff := false
@@ -2495,8 +2507,9 @@ func (v *View) renderNumberedFile(text, sourcePath string) []string {
 // renderBashResult styles a bash tool result: the "$ command" first
 // line in the accent color, the trailing "[exit N]  Took X.Ys" line
 // in muted type, everything else on the default tool-output color.
-// Called from renderToolText when the first line starts with "$ ".
-func (v *View) renderBashResult(lines []string, width int, defaultColor TerminalColor) []string {
+// hasEcho says whether the first line is the tool's command echo; when the
+// echo was stripped, a "$ " first line is ordinary output.
+func (v *View) renderBashResult(lines []string, width int, defaultColor TerminalColor, hasEcho bool) []string {
 	for i, l := range lines {
 		lines[i] = sanitizeLine(l, terminalTabStop)
 	}
@@ -2517,7 +2530,7 @@ func (v *View) renderBashResult(lines []string, width int, defaultColor Terminal
 	var out []string
 	for i, l := range lines {
 		switch {
-		case i == 0 && strings.HasPrefix(l, "$ "):
+		case i == 0 && hasEcho && strings.HasPrefix(l, "$ "):
 			// Style the $ and the command text in accent. No
 			// further processing / wrapping so the shell-style
 			// prompt reads at a glance.
@@ -2535,6 +2548,66 @@ func (v *View) renderBashResult(lines []string, width int, defaultColor Terminal
 		}
 	}
 	return out
+}
+
+// dropBashEcho removes the "$ command" echo the bash tool puts at the top of
+// its result, plus the blank line after it, unless ctrl+o expands the view.
+// The tool header already shows the command. The command is decoded from
+// the call arguments, the same way the bash tool reads it, so multi-line
+// commands (heredocs) are cut exactly. It reports whether the echo is still
+// present; anything unexpected leaves the text untouched.
+func (v *View) dropBashEcho(call toolIdentity, text string) (string, bool) {
+	if !isBashTool(call.name) || !strings.HasPrefix(text, "$ ") {
+		return text, false
+	}
+	if !endsWithBashFooter(text) {
+		// Not a bash run (e.g. a guard denial); leave it as plain text.
+		return text, false
+	}
+	if v.ExpandAll {
+		return text, true
+	}
+	var args struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(call.args, &args) != nil || args.Command == "" {
+		return text, true
+	}
+	rest, found := strings.CutPrefix(text, "$ "+args.Command+"\n")
+	if !found {
+		return text, true
+	}
+	return strings.TrimPrefix(rest, "\n"), false
+}
+
+// bashFooter matches the footer the bash tool writes after every run, with
+// the optional suffix it adds when output was truncated.
+var bashFooter = regexp.MustCompile(`^\[(exit -?\d+|timed out after \d+ seconds?)\]( \(full output: .+\))?$`)
+
+// endsWithBashFooter reports whether text ends with a bash run footer.
+func endsWithBashFooter(text string) bool {
+	text = strings.TrimRight(text, "\n")
+	return bashFooter.MatchString(strings.TrimSpace(text[strings.LastIndexByte(text, '\n')+1:]))
+}
+
+// renderToolTextFor renders a default-mode text block. Bash output always
+// goes through renderBashResult so bare output is never sniffed as a diff
+// or a numbered file; hasEcho (from dropBashEcho) styles the command row.
+func (v *View) renderToolTextFor(toolName, text string, hasEcho bool, width int, color TerminalColor, sourcePath string, startLine int) []string {
+	if !isBashTool(toolName) {
+		return v.renderToolText(text, width, color, sourcePath, startLine)
+	}
+	return v.renderBashResult(splitLines(text), width, color, hasEcho)
+}
+
+// toolIdentity names the call a tool result belongs to.
+type toolIdentity struct {
+	name string
+	args json.RawMessage
+}
+
+func isBashTool(name string) bool {
+	return strings.EqualFold(name, "bash")
 }
 
 // mutatedFilesSuffix labels a tool result that changed several files, so a
@@ -3139,7 +3212,7 @@ func (v *View) toolBodyWithActivity(tc ToolCallView, text string, width int, col
 	if !tc.Done && tc.NestedActivity {
 		return v.renderNestedActivity(text, width)
 	}
-	return append(v.renderNestedActivity(tc.Recap, width), v.renderLiveToolResult(text, width, color, tc.LivePath, mode)...)
+	return append(v.renderNestedActivity(tc.Recap, width), v.renderLiveToolResult(toolIdentity{name: tc.Name, args: json.RawMessage(tc.RawJSONBuf)}, text, width, color, tc.LivePath, mode)...)
 }
 
 func (v *View) renderNestedActivity(text string, width int) []string {

@@ -2,6 +2,7 @@ package modes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -608,7 +609,7 @@ func (d *btwDialog) handleAgentEvent(turnIdx int, generation uint64, ev core.Age
 		}
 		tool.Name = e.Name
 		tool.Args = tui.ShortArgs(e.Name, e.Args)
-		if tool.RawJSONBuf == "" {
+		if tool.RawJSONBuf == "" || !json.Valid([]byte(tool.RawJSONBuf)) {
 			tool.RawJSONBuf = string(e.Args)
 		}
 		tool.Streaming = false
