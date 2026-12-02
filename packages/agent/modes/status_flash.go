@@ -116,6 +116,11 @@ func (i *Interactive) dismissFadedErrorLocked(now time.Time) bool {
 	if !i.statusErrorFadedLocked(now) {
 		return false
 	}
+	// The notice slot only showed the start of a long error; keep the full
+	// text in the notes area (cleared like other notes) once it leaves.
+	if tui.NoticeOverflows(tui.Notice{Kind: tui.NoticeError, Text: i.statusErr}, i.lastCols()) {
+		i.extNotes = append(i.extNotes, renderReloadErrors(i.cfg.Theme, []string{tui.SanitizePlainText(i.statusErr)}, i.lastCols())...)
+	}
 	i.statusErr, i.statusErrMsg = "", ""
 	return true
 }

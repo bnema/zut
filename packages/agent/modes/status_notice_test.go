@@ -69,12 +69,32 @@ func TestLongErrorKeepsFullTextInChat(t *testing.T) {
 	require.NotContains(t, strings.Join(i.buildChatLocked(80), "\n"), "short failure", "short errors stay in the notice slot only")
 }
 
+func TestDismissedLongErrorStaysReadable(t *testing.T) {
+	now := time.Unix(1_000, 0)
+	i, _ := newNoticeInteractive(&now)
+	tail := "request id req_0123456789 closing detail"
+	i.mu.Lock()
+	i.statusErr = strings.Repeat("provider returned 400 invalid_request_error ", 12) + tail
+	i.observeStatusLocked(now)
+	i.mu.Unlock()
+
+	now = now.Add(statusErrorSolid)
+	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyRune, Rune: 'x'})
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	require.Empty(t, i.statusErr, "the key dismissed the faded notice")
+	chat := strings.Join(strings.Fields(stripANSIBytes(strings.Join(i.buildChatLocked(80), " "))), " ")
+	require.Contains(t, chat, tail, "the full long error stays in the chat after dismissal")
+}
+
 func TestNoticesRenderAboveInputNotInChat(t *testing.T) {
 	now := time.Unix(1_000, 0)
 	i, term := newNoticeInteractive(&now)
 	i.mu.Lock()
 	i.statusOK = "saved settings"
 	i.statusErr = "theme reload: bad json"
+	i.busy = true
+	i.lastCtxInput = 9_000
 	chat := strings.Join(i.buildChatLocked(80), "\n")
 	i.mu.Unlock()
 	require.NotContains(t, chat, "saved settings", "OK notices left the chat")
@@ -91,8 +111,10 @@ func TestNoticesRenderAboveInputNotInChat(t *testing.T) {
 		t.Fatalf("screen lacks %q:\n%s", substr, strings.Join(screen, "\n"))
 		return -1
 	}
-	ok, errRow := row("✓ saved settings"), row("✖ theme reload: bad json")
+	activity, ok, errRow := row("Preparing request"), row("✓ saved settings"), row("✖ theme reload: bad json")
 	session, location := row("anthropic/claude-test"), row("/tmp/project")
+	require.Contains(t, screen[activity], "ctx 9.0k", "meters share the activity row")
+	require.Less(t, activity, ok, "activity leads the slot above the input")
 	require.Less(t, ok, errRow, "the error sits closest to the input")
 	require.Less(t, errRow, session, "notices render above the input, session info below")
 	require.Less(t, session, location)
