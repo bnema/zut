@@ -537,6 +537,10 @@ func (i *Interactive) redraw() {
 
 	cols, rows := i.cfg.Terminal.Size()
 	mainCols := cols
+	// Observe status changes before building the chat: a replaced capped
+	// error moves to retainedErrors in this frame.
+	now := i.noticeNow()
+	i.observeStatusLocked(now)
 	i.renderOutsideLock = true
 	chat := i.cachedChatLocked(mainCols)
 	i.renderOutsideLock = false
@@ -747,8 +751,6 @@ func (i *Interactive) redraw() {
 		ctxMax = m.ContextWindow
 	}
 	goalStatus := string(i.goalStatus)
-	now := i.noticeNow()
-	i.observeStatusLocked(now)
 	status := tui.StatusBar(tui.StatusBarParams{
 		Theme:          i.cfg.Theme,
 		Provider:       i.cfg.Provider,
@@ -884,10 +886,14 @@ func (i *Interactive) redraw() {
 		}
 	}
 	// On a short terminal the rows under the editor go first, so the input
-	// and its caret always stay on screen.
+	// stays on screen. A draft taller than the terminal is not windowed: the
+	// renderer shows the bottom rows and the caret may sit above them.
 	if excess := len(bottom) - max(maxBottomRows, inputStartRow+len(edLines)); excess > 0 {
 		bottom = bottom[:len(bottom)-excess]
 	}
+	// The renderer clips a band taller than maxBottomRows from the top, where
+	// the notice sits; only a band that fits proves the notice was visible.
+	noticeVisible := len(noticeLines) > 0 && len(bottom) <= maxBottomRows
 
 	chatRows := rows - len(bottom)
 	if chatRows < 1 {
@@ -1122,10 +1128,10 @@ func (i *Interactive) redraw() {
 		i.rend.DrawLog(chat, bottom, cursorRow, cursorCol)
 	}
 	i.mu.Lock()
-	if !modalBackdrop && len(noticeLines) > 0 {
+	if !modalBackdrop && noticeVisible {
 		// A floating pane covers the notice slot; only an unobscured paint
 		// starts the error's visible lifetime.
-		i.markErrorShownLocked(now, noticeOverflow)
+		i.markErrorShownLocked(i.noticeNow(), noticeOverflow)
 	}
 	if i.pendingAlert != nil && !i.busy && !i.stream.Active() {
 		alert := *i.pendingAlert

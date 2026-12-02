@@ -1,9 +1,6 @@
 package tui
 
-import (
-	"strings"
-	"unicode/utf8"
-)
+import "strings"
 
 // NoticeKind distinguishes confirmations from errors in the notice slot.
 type NoticeKind int
@@ -68,11 +65,16 @@ func colorRows(th Theme, color TerminalColor, plain []string) []string {
 // stops after limit rows, appends " …" to the last one, and reports overflow;
 // layout work stays bounded by the visible rows, not the payload size.
 func markedRows(text, inset, marker string, cols, limit int) (rows []string, overflow bool) {
-	lead := visibleWidth(inset + marker)
-	wrapWidth := cols - lead
+	reserve := 0
 	if limit > 0 {
-		wrapWidth -= 2 // room for the overflow ellipsis
+		reserve = 2 // room for the overflow ellipsis
 	}
+	if cols > 0 && cols-visibleWidth(inset+marker)-reserve < 2 {
+		// Too narrow for the prefix and a wide rune: drop the prefix so
+		// the text keeps the space.
+		inset, marker = "", ""
+	}
+	wrapWidth := cols - visibleWidth(inset+marker) - reserve
 	if cols <= 0 {
 		wrapWidth = 0 // no width known: one row per paragraph
 	} else if wrapWidth < 1 {
@@ -83,9 +85,13 @@ func markedRows(text, inset, marker string, cols, limit int) (rows []string, ove
 		// this prefix always yields more than limit rows when the full text
 		// does. Cutting it may report overflow for space-padded text that
 		// would have fit; callers then show the full text once more.
-		budget := (limit + 1) * (max(wrapWidth, cols) + 1) * 2
-		if utf8.RuneCountInString(text) > budget {
-			text, overflow = string([]rune(text)[:budget]), true
+		budget, seen := (limit+1)*(max(wrapWidth, cols)+1)*2, 0
+		for idx := range text {
+			if seen == budget {
+				text, overflow = text[:idx], true
+				break
+			}
+			seen++
 		}
 	}
 	indent := inset + strings.Repeat(" ", visibleWidth(marker))
@@ -104,20 +110,26 @@ func markedRows(text, inset, marker string, cols, limit int) (rows []string, ove
 			rows = append(rows, row)
 			if limit > 0 && len(rows) > limit {
 				rows = rows[:limit]
-				rows[limit-1] = strings.TrimRight(rows[limit-1], " ") + " …"
-				if cols > 0 && visibleWidth(rows[limit-1]) > cols {
-					rows[limit-1] = truncateToWidth(rows[limit-1], cols-2) + " …"
-				}
+				rows[limit-1] = withEllipsis(rows[limit-1], cols)
 				return rows, true
 			}
 		}
 	}
 	if overflow && len(rows) > 0 {
-		last := len(rows) - 1
-		rows[last] = strings.TrimRight(rows[last], " ") + " …"
-		if cols > 0 && visibleWidth(rows[last]) > cols {
-			rows[last] = truncateToWidth(rows[last], cols-2) + " …"
-		}
+		rows[len(rows)-1] = withEllipsis(rows[len(rows)-1], cols)
 	}
 	return rows, overflow
+}
+
+// withEllipsis ends row with " …", clipping the row so the result fits in
+// cols cells (no limit when cols <= 0). Below three cells only "…" fits.
+func withEllipsis(row string, cols int) string {
+	row = strings.TrimRight(row, " ") + " …"
+	if cols <= 0 || visibleWidth(row) <= cols {
+		return row
+	}
+	if cols < 3 {
+		return "…"
+	}
+	return truncateToWidth(strings.TrimSuffix(row, " …"), cols-2) + " …"
 }

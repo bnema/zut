@@ -233,3 +233,48 @@ func TestShortTerminalKeepsInputVisible(t *testing.T) {
 	rows, cursorRow, _ := screenRows(t, term)
 	require.Equal(t, rowOf(t, rows, "draftsentinel"), cursorRow, "the caret stays on the visible input:\n%s", strings.Join(rows, "\n"))
 }
+
+// TestReplacedLongErrorStaysInChat keeps a capped error's full text when a
+// newer status replaces it before it fades, and drops it on a session switch.
+func TestReplacedLongErrorStaysInChat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		i, _ := newNoticeInteractive(t, 80, 24, nil)
+		long := "BEGIN " + strings.Repeat("provider returned 400 invalid_request_error ", 12) + "END"
+		i.mu.Lock()
+		i.statusErr = long
+		i.mu.Unlock()
+		i.redraw()
+
+		i.mu.Lock()
+		i.statusErr = "short failure"
+		i.mu.Unlock()
+		i.redraw()
+		i.mu.Lock()
+		require.Contains(t, stripANSIBytes(strings.Join(i.buildChatLocked(80), "\n")), "END", "a replaced capped error stays in the chat")
+		i.mu.Unlock()
+
+		require.NoError(t, i.SwitchSession(context.Background(), "next", targetPort(t, "next")))
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		require.Empty(t, i.retainedErrors)
+		require.Empty(t, i.statusErrMsg)
+		require.False(t, i.statusErrOverflow)
+	})
+}
+
+// TestOffscreenNoticeDoesNotStartClock keeps the error clock stopped while a
+// tall draft pushes the notice above the viewport.
+func TestOffscreenNoticeDoesNotStartClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		i, _ := newNoticeInteractive(t, 40, 6, func(cfg *InteractiveConfig) { cfg.TUIInputStyle = tui.InputStyleBlock })
+		i.mu.Lock()
+		i.statusErr = "model refresh: offline"
+		i.ed.SetValue("one\ntwo\nthree")
+		i.mu.Unlock()
+		i.redraw()
+		time.Sleep(time.Hour)
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		require.False(t, i.statusErrorFadedLocked(i.noticeNow()), "an off-screen error does not fade")
+	})
+}

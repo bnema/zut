@@ -76,10 +76,15 @@ func (i *Interactive) observeStatusLocked(now time.Time) {
 }
 
 // observeErrorLocked resets the error clock when the error text changes.
-// The clock itself starts in markErrorShownLocked. Caller holds i.mu.
+// A replaced or cleared error whose notice was capped keeps its full text in
+// the chat. The clock itself starts in markErrorShownLocked. Caller holds
+// i.mu.
 func (i *Interactive) observeErrorLocked(time.Time) {
 	if i.statusErr == i.statusErrMsg {
 		return
+	}
+	if i.statusErrMsg != "" && i.statusErrOverflow {
+		i.retainedErrors = append(i.retainedErrors, i.statusErrMsg)
 	}
 	i.statusErrMsg = i.statusErr
 	i.statusErrAt = time.Time{}
@@ -140,6 +145,16 @@ func (i *Interactive) dismissFadedErrorLocked(now time.Time) bool {
 	i.statusErr, i.statusErrMsg, i.statusErrOverflow = "", "", false
 	i.statusErrAt = time.Time{}
 	return true
+}
+
+// resetSessionNoticesLocked drops every notice and chat note that belongs to
+// the previous session, so none of them is archived into the next one.
+// Caller holds i.mu.
+func (i *Interactive) resetSessionNoticesLocked() {
+	i.extNotes, i.retainedErrors = nil, nil
+	i.statusErr, i.statusOK = "", ""
+	i.statusErrMsg, i.statusErrOverflow = "", false
+	i.statusErrAt = time.Time{}
 }
 
 // isNoticeDismissKey reports whether k is a user key that dismisses a faded

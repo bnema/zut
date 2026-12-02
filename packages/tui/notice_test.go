@@ -91,3 +91,18 @@ func TestErrorRowsKeepsEveryLine(t *testing.T) {
 		}
 	}
 }
+
+func TestNoticeRowsFitNarrowTerminals(t *testing.T) {
+	for _, cols := range []int{1, 2, 3, 4} {
+		full := ErrorRows(Dark, "日本", cols)
+		if got := strings.Join(plainRows(full), ""); !strings.Contains(got, "日") && cols >= 2 {
+			t.Fatalf("cols %d: full error lost its text: %q", cols, plainRows(full))
+		}
+		capped, _ := LayoutNotice(Dark, Notice{Kind: NoticeError, Text: strings.Repeat("日本 ", 40)}, cols)
+		for _, row := range append(full, capped...) {
+			if visibleWidth(row) > cols {
+				t.Fatalf("cols %d: row overflows: %q", cols, stripANSI(row))
+			}
+		}
+	}
+}
