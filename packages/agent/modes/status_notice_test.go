@@ -278,3 +278,21 @@ func TestOffscreenNoticeDoesNotStartClock(t *testing.T) {
 		require.False(t, i.statusErrorFadedLocked(i.noticeNow()), "an off-screen error does not fade")
 	})
 }
+
+// TestVisibleNoticeOnFullBandStartsClock starts the clock when the notice is
+// on screen even though the band uses every row.
+func TestVisibleNoticeOnFullBandStartsClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		i, term := newNoticeInteractive(t, 40, 5, nil)
+		i.mu.Lock()
+		i.statusErr = "model refresh: offline"
+		i.mu.Unlock()
+		i.redraw()
+		rows, _, _ := screenRows(t, term)
+		rowOf(t, rows, "model refresh: offline")
+		time.Sleep(statusErrorSolid)
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		require.True(t, i.statusErrorFadedLocked(i.noticeNow()), "a visible error starts its clock")
+	})
+}

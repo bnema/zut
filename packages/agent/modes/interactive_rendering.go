@@ -537,10 +537,10 @@ func (i *Interactive) redraw() {
 
 	cols, rows := i.cfg.Terminal.Size()
 	mainCols := cols
-	// Observe status changes before building the chat: a replaced capped
-	// error moves to retainedErrors in this frame.
-	now := i.noticeNow()
-	i.observeStatusLocked(now)
+	// Observe error changes before building the chat: a replaced capped
+	// error moves to retainedErrors in this frame. OK notices are stamped
+	// after the build, which can release i.mu.
+	i.observeErrorLocked(i.noticeNow())
 	i.renderOutsideLock = true
 	chat := i.cachedChatLocked(mainCols)
 	i.renderOutsideLock = false
@@ -751,6 +751,8 @@ func (i *Interactive) redraw() {
 		ctxMax = m.ContextWindow
 	}
 	goalStatus := string(i.goalStatus)
+	now := i.noticeNow()
+	i.observeStatusLocked(now)
 	status := tui.StatusBar(tui.StatusBarParams{
 		Theme:          i.cfg.Theme,
 		Provider:       i.cfg.Provider,
@@ -891,9 +893,12 @@ func (i *Interactive) redraw() {
 	if excess := len(bottom) - max(maxBottomRows, inputStartRow+len(edLines)); excess > 0 {
 		bottom = bottom[:len(bottom)-excess]
 	}
-	// The renderer clips a band taller than maxBottomRows from the top, where
-	// the notice sits; only a band that fits proves the notice was visible.
-	noticeVisible := len(noticeLines) > 0 && len(bottom) <= maxBottomRows
+	// The renderer shows the last rows of the frame (bottom band plus its
+	// margin row). The notice was visible only if its first row is among
+	// them; ComposeChrome puts it after the overlays, a blank row, the
+	// extension rows, and the activity rows.
+	noticeStart := len(suggest) + len(queue) + len(pinnedSkillLines) + 1 + len(extensionLines) + len(status.Above)
+	noticeVisible := len(noticeLines) > 0 && len(bottom)-noticeStart+rendererBottomMarginRows <= rows
 
 	chatRows := rows - len(bottom)
 	if chatRows < 1 {
