@@ -114,7 +114,6 @@ type View struct {
 	StartupContextPaths   []string
 	StartupExtensionNames []string
 	StartupSkillNames     []string
-	StatusLine            string
 
 	// liveBodyHigh tracks the tallest live-preview body height seen
 	// per tool-call id so a streaming bash preview never shrinks

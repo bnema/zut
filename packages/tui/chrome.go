@@ -99,18 +99,35 @@ func joinChromeTokens(th Theme, tokens []chromeToken) string {
 
 func wrapChromeTokens(th Theme, lines []string, tokens []chromeToken, cols int) []string {
 	avail := cols - visibleWidth(chromePad)
+	sepWidth := visibleWidth(chromeSeparator(th)) + 1
 	var current []chromeToken
+	width := 0
 	flush := func() {
-		if len(current) > 0 {
-			lines = append(lines, truncateToWidth(chromePad+joinChromeTokens(th, current), cols))
-			current = current[:0]
+		if len(current) == 0 {
+			return
 		}
+		row := chromePad + joinChromeTokens(th, current)
+		if visibleWidth(row) > cols {
+			row = truncateToWidth(row, cols)
+		}
+		lines = append(lines, row)
+		current, width = current[:0], 0
 	}
 	for _, token := range tokens {
-		if len(current) > 0 && visibleWidth(joinChromeTokens(th, append(current, token))) > avail {
+		tokenWidth := visibleWidth(token.text)
+		next := width + tokenWidth
+		if len(current) > 0 {
+			next++ // joining space
+			if current[len(current)-1].sep {
+				next += sepWidth
+			}
+		}
+		if len(current) > 0 && next > avail {
 			flush()
+			next = tokenWidth
 		}
 		current = append(current, token)
+		width = next
 	}
 	flush()
 	return lines

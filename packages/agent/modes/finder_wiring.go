@@ -37,20 +37,16 @@ func (i *Interactive) openFinder(ctx context.Context) {
 		return
 	}
 	var sources []finderSource
+	var err error
 	if i.finderSources != nil {
-		sources = i.finderSources()
+		sources, err = i.finderSources()
+	}
+	if err != nil {
+		i.setFinderStatusErr("finder: " + err.Error())
+		return
 	}
 	if len(sources) == 0 {
-		// A source factory records its failure reason instead of the
-		// status line, so a key that dismissed a faded error cannot erase it.
-		i.mu.Lock()
-		reason := i.finderSourceErr
-		i.finderSourceErr = ""
-		i.mu.Unlock()
-		if reason == "" {
-			reason = "finder unavailable"
-		}
-		i.setFinderStatusErr(reason)
+		i.setFinderStatusErr("finder unavailable")
 		return
 	}
 	i.mu.Lock()
@@ -190,19 +186,16 @@ func (i *Interactive) handleFinderResumeKey(k tui.Key) {
 }
 
 // defaultFinderSources opens the session index on first use and returns
-// the Sessions and Messages tabs, or nil when the index cannot be opened.
-func (i *Interactive) defaultFinderSources() []finderSource {
+// the Sessions and Messages tabs.
+func (i *Interactive) defaultFinderSources() ([]finderSource, error) {
 	index, err := i.ensureFinderIndex()
 	if err != nil {
-		i.mu.Lock()
-		i.finderSourceErr = "finder: " + err.Error()
-		i.mu.Unlock()
-		return nil
+		return nil, err
 	}
 	return []finderSource{
 		&finderSessionSource{index: index, now: time.Now},
 		&finderMessageSource{index: index},
-	}
+	}, nil
 }
 
 // ensureFinderIndex returns the session index, opening it on first use.

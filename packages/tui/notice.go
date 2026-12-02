@@ -1,5 +1,10 @@
 package tui
 
+import (
+	"strings"
+	"unicode/utf8"
+)
+
 // NoticeKind distinguishes confirmations from errors in the notice slot.
 type NoticeKind int
 
@@ -9,8 +14,8 @@ const (
 )
 
 // MaxNoticeRows caps the notice slot so a long provider error cannot push the
-// input off screen. A capped notice ends with an ellipsis; callers keep the
-// full text reachable elsewhere (see NoticeOverflows).
+// input off screen. A capped notice ends with an ellipsis and reports the
+// overflow so the caller can keep the full text readable elsewhere.
 const MaxNoticeRows = 4
 
 // Notice is a transient message rendered directly above the input.
@@ -20,56 +25,99 @@ type Notice struct {
 	Faded bool // past its solid phase: drawn muted
 }
 
-// NoticeOverflows reports whether RenderNotice would hide rows of n at cols.
-func NoticeOverflows(n Notice, cols int) bool {
-	return len(noticeRows(n, cols)) > MaxNoticeRows
-}
+const (
+	okMarker    = "✓ "
+	errorMarker = "✖ "
+)
 
-// RenderNotice word-wraps the notice under a "✓ " or "✖ " marker, sanitizes
-// it for the terminal, and caps it at MaxNoticeRows.
-func RenderNotice(th Theme, n Notice, cols int) []string {
+// LayoutNotice word-wraps the notice under a "✓ " or "✖ " marker, sanitizes
+// it for the terminal, and caps it at MaxNoticeRows. overflow reports that
+// rows were hidden.
+func LayoutNotice(th Theme, n Notice, cols int) (rows []string, overflow bool) {
 	if n.Text == "" {
-		return nil
+		return nil, false
 	}
-	color := th.Tool
+	marker, color := okMarker, th.Tool
 	if n.Kind == NoticeError {
-		color = th.Error
+		marker, color = errorMarker, th.Error
 	}
 	if n.Faded {
 		color = th.Muted
 	}
-	plain := noticeRows(n, cols)
-	if len(plain) > MaxNoticeRows {
-		plain = plain[:MaxNoticeRows]
-		plain[MaxNoticeRows-1] += " …"
-	}
+	plain, overflow := markedRows(n.Text, chromePad, marker, cols, MaxNoticeRows)
+	return colorRows(th, color, plain), overflow
+}
+
+// ErrorRows renders a complete error under a "✖ " marker, wrapped to cols,
+// for surfaces that must show every line (the scrolling chat).
+func ErrorRows(th Theme, text string, cols int) []string {
+	plain, _ := markedRows(text, "", errorMarker, cols, 0)
+	return colorRows(th, th.Error, plain)
+}
+
+func colorRows(th Theme, color TerminalColor, plain []string) []string {
 	out := make([]string, len(plain))
 	for idx, line := range plain {
-		out[idx] = th.FGColor(color, truncateToWidth(line, cols))
+		out[idx] = th.FGColor(color, line)
 	}
 	return out
 }
 
-func noticeRows(n Notice, cols int) []string {
-	marker := "✓ "
-	if n.Kind == NoticeError {
-		marker = "✖ "
+// markedRows wraps sanitized text to cols cells: the first row starts with
+// inset+marker, continuation rows align under the text. With limit > 0 it
+// stops after limit rows, appends " …" to the last one, and reports overflow;
+// layout work stays bounded by the visible rows, not the payload size.
+func markedRows(text, inset, marker string, cols, limit int) (rows []string, overflow bool) {
+	lead := visibleWidth(inset + marker)
+	wrapWidth := cols - lead
+	if limit > 0 {
+		wrapWidth -= 2 // room for the overflow ellipsis
 	}
-	const indent = "  "
-	// Reserve two cells so the overflow ellipsis always fits.
-	wrapWidth := cols - visibleWidth(chromePad+marker) - 2
-	if wrapWidth < 8 {
-		wrapWidth = 8
+	if cols <= 0 {
+		wrapWidth = 0 // no width known: one row per paragraph
+	} else if wrapWidth < 1 {
+		wrapWidth = 1
 	}
-	var plain []string
-	for _, paragraph := range splitLines(sanitizeText(n.Text, terminalTabStop)) {
-		for _, line := range wrapLine(paragraph, wrapWidth, "") {
-			prefix := indent
-			if len(plain) == 0 {
-				prefix = marker
-			}
-			plain = append(plain, chromePad+prefix+line)
+	if limit > 0 {
+		// A row never holds fewer than one rune once wrapping is greedy, so
+		// this prefix always yields more than limit rows when the full text
+		// does. Cutting it may report overflow for space-padded text that
+		// would have fit; callers then show the full text once more.
+		budget := (limit + 1) * (max(wrapWidth, cols) + 1) * 2
+		if utf8.RuneCountInString(text) > budget {
+			text, overflow = string([]rune(text)[:budget]), true
 		}
 	}
-	return plain
+	indent := inset + strings.Repeat(" ", visibleWidth(marker))
+	for _, paragraph := range splitLines(sanitizeText(text, terminalTabStop)) {
+		for _, line := range wrapLine(paragraph, wrapWidth, "") {
+			prefix := indent
+			if len(rows) == 0 {
+				prefix = inset + marker
+			}
+			row := prefix + line
+			if cols > 0 && visibleWidth(row) > cols {
+				// Only a terminal narrower than the marker gets here; the
+				// clipped text must still count as hidden.
+				row, overflow = truncateToWidth(row, cols), overflow || limit > 0
+			}
+			rows = append(rows, row)
+			if limit > 0 && len(rows) > limit {
+				rows = rows[:limit]
+				rows[limit-1] = strings.TrimRight(rows[limit-1], " ") + " …"
+				if cols > 0 && visibleWidth(rows[limit-1]) > cols {
+					rows[limit-1] = truncateToWidth(rows[limit-1], cols-2) + " …"
+				}
+				return rows, true
+			}
+		}
+	}
+	if overflow && len(rows) > 0 {
+		last := len(rows) - 1
+		rows[last] = strings.TrimRight(rows[last], " ") + " …"
+		if cols > 0 && visibleWidth(rows[last]) > cols {
+			rows[last] = truncateToWidth(rows[last], cols-2) + " …"
+		}
+	}
+	return rows, overflow
 }

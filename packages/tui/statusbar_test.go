@@ -16,6 +16,16 @@ func plainRows(rows []string) []string {
 	return out
 }
 
+// isolateHome points the home directory at an empty temp dir so cwd
+// shortening does not depend on the developer's environment.
+func isolateHome(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	prev := osUserHome
+	osUserHome = func() string { return home }
+	t.Cleanup(func() { osUserHome = prev })
+}
+
 func fullStatusParams(cols int) StatusBarParams {
 	return StatusBarParams{
 		Theme: Dark, Provider: "openai-codex", Model: "gpt-6-astra", Reasoning: "medium", ModelProfile: 1, Cols: cols,
@@ -27,6 +37,7 @@ func fullStatusParams(cols int) StatusBarParams {
 }
 
 func TestStatusBarLayout(t *testing.T) {
+	isolateHome(t)
 	sb := StatusBar(fullStatusParams(100))
 	above, below := plainRows(sb.Above), plainRows(sb.Below)
 	if len(above) != 1 || !strings.HasPrefix(above[0], "  ⠋ Working · 3s   ") || !strings.HasSuffix(above[0], "   ctx 31%/500k · weekly 69%") || visibleWidth(above[0]) != 100 {
@@ -35,7 +46,7 @@ func TestStatusBarLayout(t *testing.T) {
 	if len(below) != 2 {
 		t.Fatalf("below = %q, want session and location rows", below)
 	}
-	if !strings.HasPrefix(below[0], "  [1] openai-codex/gpt-6-astra:medium ") || !strings.HasSuffix(below[0], "↑261k ↓34k R12M C98% · $8.52") {
+	if !strings.HasPrefix(below[0], "  [1] openai-codex/gpt-6-astra:medium ") || !strings.HasSuffix(below[0], "↑261k ↓34k R12M C98% · $8.52") || !strings.Contains(below[0], "C98%") {
 		t.Fatalf("session row = %q", below[0])
 	}
 	if below[1] != "  /tmp/x" {
@@ -69,6 +80,7 @@ func TestStatusBarIdleKeepsMetersAbove(t *testing.T) {
 }
 
 func TestStatusBarNarrowKeepsEveryValue(t *testing.T) {
+	isolateHome(t)
 	for _, cols := range []int{20, 24, 30, 40, 64, 80} {
 		for _, busy := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%d/busy=%t", cols, busy), func(t *testing.T) {
@@ -148,17 +160,6 @@ func TestStatusBarReasoningSuffix(t *testing.T) {
 	}
 }
 
-func TestStatusBarShowsCacheHitRatio(t *testing.T) {
-	sb := StatusBar(StatusBarParams{
-		Theme: Dark, Provider: "openai-codex", Model: "gpt-test", Cols: 200,
-		Usage: provider.Usage{InputTokens: 84_000, OutputTokens: 1_500, CacheReadTokens: 123_000,
-			CacheMeasuredPromptTokens: 207_000, CacheMeasuredReadTokens: 123_000},
-	})
-	if plain := stripANSI(strings.Join(sb.Below, "\n")); !strings.Contains(plain, "↑84k ↓1.5k R123k C59%") {
-		t.Fatalf("status bar = %q, want compact cache hit ratio", plain)
-	}
-}
-
 func TestStatusBarOmitsCacheRatioWhenCacheDetailsAreUnavailable(t *testing.T) {
 	sb := StatusBar(StatusBarParams{
 		Theme: Dark, Provider: "compatible", Model: "model", Cols: 200,
@@ -183,16 +184,37 @@ func TestStatusBarHighlightsValuesForDarkAndLightThemes(t *testing.T) {
 			GoalStatus: "paused", PlanCurrent: 2, PlanTotal: 3, ContextUsed: 33, ContextMax: 100, Cols: 200,
 		})
 		status := strings.Join(append(sb.Above, sb.Below...), "\n")
+		muted, value := func(s string) string { return th.FGColor(th.Muted, s) }, func(s string) string { return th.FGColor(th.FG, s) }
 		for _, want := range []string{
-			statusLabelValue(th, ":", "low", th.FG),
-			statusLabelValue(th, "weekly ", "16%", th.FG),
-			statusLabelValue(th, "goal ", "paused", th.FG),
-			statusLabelValue(th, "plan ", "2/3", th.FG),
-			statusLabelValueSuffix(th, "ctx ", "33%", "/100", th.FG),
+			muted(":") + value("low"),
+			muted("weekly ") + value("16%"),
+			muted("goal ") + value("paused"),
+			muted("plan ") + value("2/3"),
+			muted("ctx ") + value("33%") + muted("/100"),
 		} {
 			if !strings.Contains(status, want) {
 				t.Fatalf("status bar omitted highlighted value %q: %q", want, status)
 			}
+		}
+	}
+}
+
+func TestStatusBarWeeklyStates(t *testing.T) {
+	for _, tc := range []struct{ weekly, want string }{{"weekly:?", "weekly ?"}, {"", ""}} {
+		sb := StatusBar(StatusBarParams{Theme: Dark, Model: "m", WeeklyUsage: tc.weekly, ContextUsed: 1, ContextMax: 100, Cols: 80})
+		plain := stripANSI(strings.Join(sb.Above, "\n"))
+		if tc.want != "" && !strings.Contains(plain, tc.want) || tc.want == "" && strings.Contains(plain, "weekly") {
+			t.Fatalf("weekly %q rendered %q", tc.weekly, plain)
+		}
+	}
+}
+
+func TestStatusBarSanitizesRawValues(t *testing.T) {
+	sb := StatusBar(StatusBarParams{Theme: Dark, Provider: "evil\x1b[2J", Model: "m\nx", CWD: "/work/a\tb", Cols: 80})
+	for _, row := range sb.Below {
+		plain := stripANSI(row)
+		if strings.ContainsAny(plain, "\n\t\x1b") || strings.Contains(row, "\x1b[2J") {
+			t.Fatalf("raw control reached the status row: %q", row)
 		}
 	}
 }
@@ -233,6 +255,7 @@ func TestStatusBarContextWarningsAndCompaction(t *testing.T) {
 }
 
 func TestStatusBarTagsSitRightOfCWD(t *testing.T) {
+	isolateHome(t)
 	sb := StatusBar(StatusBarParams{Theme: Dark, Model: "gpt-5.5", CWD: "/tmp/x", NoYolo: true, Locked: true, Cols: 60})
 	location := stripANSI(sb.Below[len(sb.Below)-1])
 	if !strings.HasPrefix(location, "  /tmp/x ") || !strings.HasSuffix(location, "yolo mode disabled jailed") || visibleWidth(location) != 60 {

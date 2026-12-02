@@ -8,15 +8,16 @@ import (
 )
 
 // Status notices render in the slot directly above the input. Both kinds
-// are transient, observed by the renderer the first time it sees a new
-// message:
+// are transient:
 //
-//   - An OK status draws solid for statusFlashSolid, muted until
-//     statusFlashTotal, then clears. Progress messages (statusIsSticky) and
-//     prompts awaiting input stay until their owner replaces them.
-//   - An error draws solid for statusErrorSolid, then muted until the next
-//     user key clears it, so an error is never lost while the user looks
-//     away.
+//   - An OK status, stamped the first time the renderer observes it, draws
+//     solid for statusFlashSolid, muted until statusFlashTotal, then clears.
+//     Progress messages (statusIsSticky) and prompts awaiting input stay
+//     until their owner replaces them.
+//   - An error starts its clock the first time it is painted unobscured
+//     (a floating pane can cover the slot). It draws solid for
+//     statusErrorSolid, then muted until the next key clears it, so an error
+//     is never dismissed before the user could see it.
 //
 // A newer message restarts its cycle; timers only touch the message they
 // stamped.
@@ -74,15 +75,30 @@ func (i *Interactive) observeStatusLocked(now time.Time) {
 	})
 }
 
-func (i *Interactive) observeErrorLocked(now time.Time) {
+// observeErrorLocked resets the error clock when the error text changes.
+// The clock itself starts in markErrorShownLocked. Caller holds i.mu.
+func (i *Interactive) observeErrorLocked(time.Time) {
 	if i.statusErr == i.statusErrMsg {
 		return
 	}
 	i.statusErrMsg = i.statusErr
-	i.statusErrAt = now
-	if i.statusErr != "" {
-		time.AfterFunc(statusErrorSolid, i.invalidate)
+	i.statusErrAt = time.Time{}
+	i.statusErrOverflow = false
+}
+
+// markErrorShownLocked records that the current error was painted in the
+// notice slot, unobscured, at now. The first paint starts the solid phase
+// and schedules the repaint that mutes it. Caller holds i.mu.
+func (i *Interactive) markErrorShownLocked(now time.Time, overflow bool) {
+	if i.statusErr == "" || i.statusErr != i.statusErrMsg {
+		return
 	}
+	i.statusErrOverflow = i.statusErrOverflow || overflow
+	if !i.statusErrAt.IsZero() {
+		return
+	}
+	i.statusErrAt = now
+	time.AfterFunc(statusErrorSolid, i.invalidate)
 }
 
 // clearFlashStatus clears the status if it is still the one stamped as seq.
@@ -103,38 +119,66 @@ func (i *Interactive) statusFlashFadedLocked(now time.Time) bool {
 		!statusIsSticky(i.statusOK) && now.Sub(i.statusFlashAt) >= statusFlashSolid
 }
 
-// statusErrorFadedLocked reports whether the current error is past its solid
-// phase. Caller holds i.mu.
+// statusErrorFadedLocked reports whether the current error has been shown
+// for its whole solid phase. Caller holds i.mu.
 func (i *Interactive) statusErrorFadedLocked(now time.Time) bool {
-	return i.statusErr != "" && i.statusErr == i.statusErrMsg && now.Sub(i.statusErrAt) >= statusErrorSolid
+	return i.statusErr != "" && i.statusErr == i.statusErrMsg && !i.statusErrAt.IsZero() &&
+		now.Sub(i.statusErrAt) >= statusErrorSolid
 }
 
 // dismissFadedErrorLocked clears a muted error. Key handling calls it before
-// dispatch, so an error raised by the key itself stays visible. Caller holds
+// dispatch, so an error raised by the key itself stays visible. An error
+// whose notice was capped keeps its full text in the chat. Caller holds
 // i.mu.
 func (i *Interactive) dismissFadedErrorLocked(now time.Time) bool {
 	if !i.statusErrorFadedLocked(now) {
 		return false
 	}
-	// The notice slot only showed the start of a long error; keep the full
-	// text in the notes area (cleared like other notes) once it leaves.
-	if tui.NoticeOverflows(tui.Notice{Kind: tui.NoticeError, Text: i.statusErr}, i.lastCols()) {
-		i.extNotes = append(i.extNotes, renderReloadErrors(i.cfg.Theme, []string{tui.SanitizePlainText(i.statusErr)}, i.lastCols())...)
+	if i.statusErrOverflow {
+		i.retainedErrors = append(i.retainedErrors, i.statusErr)
 	}
-	i.statusErr, i.statusErrMsg = "", ""
+	i.statusErr, i.statusErrMsg, i.statusErrOverflow = "", "", false
+	i.statusErrAt = time.Time{}
 	return true
 }
 
-// noticeLinesLocked renders the notice slot: the OK status, then the error
-// closest to the input. Caller holds i.mu.
-func (i *Interactive) noticeLinesLocked(now time.Time, cols int) []string {
+// isNoticeDismissKey reports whether k is a user key that dismisses a faded
+// error notice.
+func isNoticeDismissKey(k tui.Key) bool {
+	switch k.Kind {
+	case tui.KeyMouseWheelUp, tui.KeyMouseWheelDown, tui.KeyUnknown:
+		return false
+	}
+	return true
+}
+
+// noticeLinesLocked lays out the notice slot: the OK status, then the error
+// closest to the input. errOverflow reports a capped error. Caller holds
+// i.mu.
+func (i *Interactive) noticeLinesLocked(now time.Time, cols int) (lines []string, errOverflow bool) {
 	th := i.cfg.Theme
-	var out []string
 	if i.statusOK != "" {
-		out = append(out, tui.RenderNotice(th, tui.Notice{Kind: tui.NoticeOK, Text: i.statusOK, Faded: i.statusFlashFadedLocked(now)}, cols)...)
+		rows, _ := tui.LayoutNotice(th, tui.Notice{Kind: tui.NoticeOK, Text: i.statusOK, Faded: i.statusFlashFadedLocked(now)}, cols)
+		lines = append(lines, rows...)
 	}
 	if i.statusErr != "" {
-		out = append(out, tui.RenderNotice(th, tui.Notice{Kind: tui.NoticeError, Text: i.statusErr, Faded: i.statusErrorFadedLocked(now)}, cols)...)
+		var rows []string
+		rows, errOverflow = tui.LayoutNotice(th, tui.Notice{Kind: tui.NoticeError, Text: i.statusErr, Faded: i.statusErrorFadedLocked(now)}, cols)
+		lines = append(lines, rows...)
 	}
-	return out
+	return lines, errOverflow
+}
+
+// errorOverflowsLocked reports whether the current error needs its full text
+// in the chat: it was capped when shown, or would be at cols. Caller holds
+// i.mu.
+func (i *Interactive) errorOverflowsLocked(cols int) bool {
+	if i.statusErr == "" {
+		return false
+	}
+	if i.statusErr == i.statusErrMsg && i.statusErrOverflow {
+		return true
+	}
+	_, overflow := tui.LayoutNotice(i.cfg.Theme, tui.Notice{Kind: tui.NoticeError, Text: i.statusErr}, cols)
+	return overflow
 }

@@ -454,8 +454,8 @@ type Interactive struct {
 	statusFlashAt     time.Time
 	statusFlashHeld   bool // held visible by a prompt awaiting input
 	statusErrMsg      string
-	statusErrAt       time.Time
-	finderSourceErr   string // reason the last finder source build failed
+	statusErrAt       time.Time // first unobscured paint; zero until shown
+	statusErrOverflow bool      // the error notice was capped when shown
 	extStatuses       map[string]map[string]extensionStatus
 	extWidgets        map[string]map[string]extensionWidget
 	liveBlock         []string // live streaming/tool progress rendered outside scrollback
@@ -522,7 +522,7 @@ type Interactive struct {
 	// finder is the fuzzy session/message finder; nil until first opened.
 	finder *finderModel
 	// finderSources builds the finder tabs on open; nil or empty disables it.
-	finderSources func() []finderSource
+	finderSources func() ([]finderSource, error)
 	// finderCancel cancels the in-flight finder search, if any.
 	finderCancel context.CancelFunc
 	// finderDelay debounces searches triggered by query edits.
@@ -631,6 +631,10 @@ type Interactive struct {
 	// reloadErrors are host-only extension reload failures. They stay in
 	// the scrolling chat until /clear without entering the agent transcript.
 	reloadErrors []string
+
+	// retainedErrors are long errors whose capped notice was dismissed. Their
+	// full text stays in the scrolling chat until /clear or a session switch.
+	retainedErrors []string
 
 	// The overlay stays active until the subscription applies its context message.
 	shellRunning bool

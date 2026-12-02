@@ -81,7 +81,7 @@ func StatusBar(p StatusBarParams) StatusChrome {
 		Right: statusUsage(p),
 	}
 	location := ChromeRow{
-		Left:  []ChromeGroup{{mutedOrEmpty(th, shortenHome(p.CWD))}},
+		Left:  []ChromeGroup{{mutedOrEmpty(th, statusText(shortenHome(p.CWD)))}},
 		Right: []ChromeGroup{statusTags(p)},
 	}
 	var below []string
@@ -107,13 +107,14 @@ func activityRows(p StatusBarParams) []string {
 		return meters.Render(th, cols)
 	}
 	sep := " " + chromeSeparator(th) + " "
-	spinner := th.FGColor(th.Assistant, p.Spinner) + " "
+	spinner := th.FGColor(th.Assistant, statusText(p.Spinner)) + " "
 	elapsed := ""
 	if p.Elapsed != "" {
-		elapsed = sep + th.FGColor(th.Muted, p.Elapsed)
+		elapsed = sep + th.FGColor(th.Muted, statusText(p.Elapsed))
 	}
+	activity := statusText(p.Activity)
 	busy := func(labelWidth int) string {
-		label := p.Activity
+		label := activity
 		if labelWidth >= 0 && runewidth.StringWidth(label) > labelWidth {
 			label = runewidth.Truncate(label, labelWidth, "…")
 		}
@@ -132,9 +133,18 @@ func activityRows(p StatusBarParams) []string {
 	if rest := avail - fixed - gap - visibleWidth(right); right == "" || rest >= minActivityLabel {
 		return ChromeRow{Left: []ChromeGroup{{busy(max(rest, 1))}}, Right: meters.Right}.Render(th, cols)
 	}
-	rows := []string{truncateToWidth(chromePad+busy(max(avail-fixed, 1)), cols)}
+	row := chromePad + busy(max(avail-fixed, 1))
+	if visibleWidth(row) > cols {
+		row = truncateToWidth(row, cols)
+	}
+	rows := []string{row}
 	return append(rows, meters.Render(th, cols)...)
 }
+
+// statusText makes a raw status value (path, provider, model, label) safe to
+// measure and draw on one row: escapes and controls are dropped and line
+// breaks become spaces.
+func statusText(s string) string { return sanitizeLine(s, terminalTabStop) }
 
 func mutedOrEmpty(th Theme, s string) string {
 	if s == "" {
@@ -152,10 +162,10 @@ func statusModel(p StatusBarParams) ChromeGroup {
 	if p.ModelProfile >= 1 && p.ModelProfile <= 9 {
 		prefix = fmt.Sprintf("[%d] ", p.ModelProfile)
 	}
-	if p.Provider != "" {
-		prefix += p.Provider + "/"
+	if provider := statusText(p.Provider); provider != "" {
+		prefix += provider + "/"
 	}
-	model := renderStatusModel(th, p.Model, reasoningLevelLabel(p.Reasoning))
+	model := renderStatusModel(th, statusText(p.Model), statusText(reasoningLevelLabel(p.Reasoning)))
 	if prefix == "" {
 		return ChromeGroup{model}
 	}
@@ -193,15 +203,15 @@ func statusMeters(p StatusBarParams) []ChromeGroup {
 		}
 		groups = append(groups, group)
 	}
-	if p.WeeklyUsage != "" {
-		if label, value, ok := strings.Cut(p.WeeklyUsage, ":"); ok {
+	if weekly := statusText(p.WeeklyUsage); weekly != "" {
+		if label, value, ok := strings.Cut(weekly, ":"); ok {
 			groups = append(groups, ChromeGroup{statusLabelValue(th, label+" ", value, th.FG)})
 		} else {
-			groups = append(groups, ChromeGroup{th.FGColor(th.Muted, p.WeeklyUsage)})
+			groups = append(groups, ChromeGroup{th.FGColor(th.Muted, weekly)})
 		}
 	}
-	if p.GoalStatus != "" {
-		groups = append(groups, ChromeGroup{statusLabelValue(th, "goal ", p.GoalStatus, th.FG)})
+	if goal := statusText(p.GoalStatus); goal != "" {
+		groups = append(groups, ChromeGroup{statusLabelValue(th, "goal ", goal, th.FG)})
 	}
 	if p.PlanCurrent > 0 && p.PlanTotal > 0 {
 		groups = append(groups, ChromeGroup{statusLabelValue(th, "plan ", fmt.Sprintf("%d/%d", p.PlanCurrent, p.PlanTotal), th.FG)})

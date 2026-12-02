@@ -31,7 +31,11 @@ func FuzzViewRowsStayTerminalSafe(f *testing.F) {
 	f.Fuzz(func(t *testing.T, text string) {
 		for _, width := range []int{40, 100} {
 			assertTerminalSafeRows(t, transcriptView(text).Build(width), width)
-			assertTerminalSafeRows(t, RenderNotice(Dark, Notice{Kind: NoticeError, Text: text}, width), width)
+			notice, _ := LayoutNotice(Dark, Notice{Kind: NoticeError, Text: text}, width)
+			assertTerminalSafeRows(t, notice, width)
+			assertTerminalSafeRows(t, ErrorRows(Dark, text, width), width)
+			sb := StatusBar(StatusBarParams{Theme: Dark, Provider: text, Model: text, CWD: text, Busy: true, Spinner: "⠋", Activity: text, GoalStatus: text, Cols: width})
+			assertTerminalSafeRows(t, append(sb.Above, sb.Below...), width)
 			for _, v := range liveViews(text) {
 				assertTerminalSafeRows(t, v.BuildLive(width), width)
 			}

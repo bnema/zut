@@ -1058,7 +1058,7 @@ func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult)
 		}
 		i.port, i.sessionID = res.port, res.id
 		i.subCancel, i.events = res.cancel, res.events
-		i.extNotes = nil
+		i.extNotes, i.retainedErrors = nil, nil
 		i.statusErr, i.statusOK = "", ""
 		i.hydrateLocked(res.snap)
 	case sessionResultKeepCurrent:
@@ -1088,7 +1088,7 @@ func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult)
 		}
 		i.port, i.sessionID = res.port, res.id
 		i.subCancel, i.events = res.cancel, res.events
-		i.extNotes = nil
+		i.extNotes, i.retainedErrors = nil, nil
 		i.statusErr, i.statusOK = "", "switched to session "+string(res.id)
 		i.hydrateLocked(res.snap)
 		if selection := res.treeSelection; selection != nil {
@@ -1140,7 +1140,7 @@ func (i *Interactive) SwitchSession(ctx context.Context, id session.ID, port ses
 	i.closeSearchReaderLocked()
 	i.port = port
 	i.sessionID = id
-	i.extNotes = nil
+	i.extNotes, i.retainedErrors = nil, nil
 	i.statusErr, i.statusOK = "", ""
 	i.mu.Unlock()
 	return i.attachPort(ctx)

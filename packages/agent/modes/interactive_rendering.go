@@ -60,7 +60,9 @@ func (i *Interactive) chatCacheKeyLocked(cols int) chatCacheKey {
 		cols:                 cols,
 		agentRev:             rev,
 		archiveRev:           i.chatArchive.rev,
-		statusErr:            i.statusErr, // reload-error dedupe, full long errors
+		statusErr:            i.statusErr, // reload-error dedupe
+		statusErrFull:        i.errorOverflowsLocked(cols),
+		retainedErrors:       strings.Join(i.retainedErrors, "\x00"),
 		help:                 strings.Join(i.helpBlock, "\n"),
 		sessionInfo:          sessionInfoBlocksKey(i.sessionInfoBlocks),
 		extNotes:             strings.Join(i.extNotes, "\n"),
@@ -370,10 +372,15 @@ func (i *Interactive) buildChatLocked(cols int) []string {
 		chat = append(chat, "")
 	}
 
-	// The notice slot caps long errors; keep the complete text in the
-	// scrolling chat while that error is current.
-	if i.statusErr != "" && tui.NoticeOverflows(tui.Notice{Kind: tui.NoticeError, Text: i.statusErr}, cols) {
-		chat = append(chat, renderReloadErrors(i.cfg.Theme, []string{tui.SanitizePlainText(i.statusErr)}, cols)...)
+	// The notice slot caps long errors; their complete text stays in the
+	// scrolling chat, reflowed at the current width, while the error is
+	// current and after the user dismisses it.
+	for _, text := range i.retainedErrors {
+		chat = append(chat, tui.ErrorRows(i.cfg.Theme, text, cols)...)
+		chat = append(chat, "")
+	}
+	if i.errorOverflowsLocked(cols) {
+		chat = append(chat, tui.ErrorRows(i.cfg.Theme, i.statusErr, cols)...)
 		chat = append(chat, "")
 	}
 
@@ -834,7 +841,7 @@ func (i *Interactive) redraw() {
 	if len(dialog) == 0 && len(suggest) == 0 {
 		pinnedSkillLines = skillPinsNotice(i.portInfo.SkillPins, i.cfg.Theme, mainCols)
 	}
-	noticeLines := i.noticeLinesLocked(now, mainCols)
+	noticeLines, noticeOverflow := i.noticeLinesLocked(now, mainCols)
 	dictationLines := i.dictationIndicatorLocked(mainCols)
 	composeBottom := func(residentSubagentLines []string) (bottom []string, inputStartRow int) {
 		overlays := make([]string, 0, len(suggest)+len(queue)+len(pinnedSkillLines))
@@ -861,32 +868,26 @@ func (i *Interactive) redraw() {
 
 	const rendererBottomMarginRows = 1
 	maxBottomRows := rows - rendererBottomMarginRows - 1
-	var residentSubagentLines []string
-	var bottom []string
-	var inputStartRow int
+	bottom, inputStartRow := composeBottom(nil)
 	if !residentViewActive && len(i.portInfo.Residents) > 0 {
-		residentCapacity := 0
-		for candidateRows := maxBottomRows; candidateRows > 0; candidateRows-- {
-			candidateBottom, _ := composeBottom(make([]string, candidateRows))
-			if len(candidateBottom) <= maxBottomRows {
-				residentCapacity = candidateRows
-				break
-			}
-		}
-		if residentCapacity > 0 {
-			var residentLines []string
-			var hiddenResidents int
+		// Every attached row adds exactly one row to the band.
+		baseRows := len(bottom)
+		if residentCapacity := maxBottomRows - baseRows; residentCapacity > 0 {
 			snapshots, total := residentSnapshotsFromInfo(i.portInfo.Residents, residentCapacity)
-			residentLines, hiddenResidents = renderResidentSubagentActivityLines(i.cfg.Theme, i.spin.FrameAt(i.clock()), snapshots, mainCols, i.clock()), total-len(snapshots)
+			residentLines, hiddenResidents := renderResidentSubagentActivityLines(i.cfg.Theme, i.spin.FrameAt(i.clock()), snapshots, mainCols, i.clock()), total-len(snapshots)
 			if len(residentLines) > 0 || hiddenResidents > 0 {
-				residentSubagentLines = fitResidentSubagentActivityLines(i.cfg.Theme, residentLines, hiddenResidents, maxBottomRows, mainCols, func(candidate []string) int {
-					candidateBottom, _ := composeBottom(candidate)
-					return len(candidateBottom)
+				residentSubagentLines := fitResidentSubagentActivityLines(i.cfg.Theme, residentLines, hiddenResidents, maxBottomRows, mainCols, func(candidate []string) int {
+					return baseRows + len(candidate)
 				})
+				bottom, inputStartRow = composeBottom(residentSubagentLines)
 			}
 		}
 	}
-	bottom, inputStartRow = composeBottom(residentSubagentLines)
+	// On a short terminal the rows under the editor go first, so the input
+	// and its caret always stay on screen.
+	if excess := len(bottom) - max(maxBottomRows, inputStartRow+len(edLines)); excess > 0 {
+		bottom = bottom[:len(bottom)-excess]
+	}
 
 	chatRows := rows - len(bottom)
 	if chatRows < 1 {
@@ -1121,6 +1122,11 @@ func (i *Interactive) redraw() {
 		i.rend.DrawLog(chat, bottom, cursorRow, cursorCol)
 	}
 	i.mu.Lock()
+	if !modalBackdrop && len(noticeLines) > 0 {
+		// A floating pane covers the notice slot; only an unobscured paint
+		// starts the error's visible lifetime.
+		i.markErrorShownLocked(now, noticeOverflow)
+	}
 	if i.pendingAlert != nil && !i.busy && !i.stream.Active() {
 		alert := *i.pendingAlert
 		i.pendingAlert = nil
