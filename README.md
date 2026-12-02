@@ -127,19 +127,21 @@ Run `zut`, type `/login`, and choose:
 
 ### Status around the input
 
-Session information is split around the input. Each row keeps its right side flush with the terminal edge and wraps item by item on narrow terminals:
+Session information is split around the input. Rows keep their right side flush with the terminal edge and wrap item by item on narrow terminals. A 92-column frame while the agent works:
 
 ```text
-  ⠹ Waiting for claude-opus-5-5 to respond · 2m31s      ctx 9%/500k · weekly 90% · plan 2/3
+  ⠋ Waiting for claude-opus-5-5 to respond · 2m31s       ctx 9%/500k · weekly 90% · plan 2/3
   ✖ model refresh: connection refused
-> your message
+
+▌ your message
+
   [1] anthropic/claude-opus-5-5:medium · fast mode         ↑36 ↓5.1k R557k C94% W35k · $1.08
-  ~/dev/projects                                                                    jailed
+  /work/projects                                                                      jailed
 ```
 
-- **Above the input:** current activity and elapsed time, then live meters. `ctx`: context used/model capacity, `(auto)` during automatic compaction. `weekly`: remaining seven-day subscription allowance, read from the rate-limit data that Anthropic (Claude OAuth) and ChatGPT Codex send with model responses; requests rejected before the response stream opens, and compaction, do not update it, and `weekly ?` means the reported window has reset. `goal` and `plan` (current/total steps) appear only while active.
-- **Notices:** confirmations (`✓`) fade and clear after a few seconds. Errors (`✖`) stay red for 8 seconds, then turn muted and clear on your next key. A notice shows at most four rows; the full text of a longer error stays in the chat.
-- **Below the input:** `[n]` active model profile, `provider/model:reasoning`, `fast mode`; then `↑` / `↓` session input/output tokens, `R` cache-read tokens, `C` measured cache-hit rate, `W` cache-write tokens, and cost. The last row shows the working directory and the `yolo mode disabled` and `jailed` tags.
+- **Above the input:** current activity and elapsed time, then live meters. `ctx`: context used/model capacity, with `(auto)` during automatic compaction. `weekly`: remaining seven-day subscription allowance, read from the rate-limit data that Anthropic (Claude OAuth) and ChatGPT Codex send with model responses; requests rejected before the response stream opens, and compaction, do not update it, and `weekly ?` means the reported window has reset. `goal` shows the autonomous goal state (`active`, `paused`, …) and `plan` the in-progress step (current/total) when a plan exists.
+- **Notices:** confirmations (`✓`) fade and clear after a few seconds; progress messages and prompts waiting for an answer stay until replaced. Errors (`✖`) stay red for 8 seconds once visible (a dialog covering them pauses the clock), then turn muted and clear on your next key. A notice shows at most four rows; a longer error also appears in full in the chat, where it stays until `/clear` or a session switch.
+- **Below the input:** `[n]` active model profile, `provider/model:reasoning`, `fast mode`; then `↑` / `↓` session input/output tokens, `R` cache-read tokens, `C` measured cache-hit rate, `W` cache-write tokens, and cost. The last row shows the working directory and the `yolo mode disabled` and `jailed` tags. On a terminal too short for every row, rows below the input are dropped first so the input stays visible.
 - Values have stronger contrast than labels in dark/light terminals. Subscription dollars estimate API-equivalent cost, **not an additional charge**. Detailed session/subagent views retain precision and billing labels.
 
 ### Token refresh
@@ -538,7 +540,7 @@ The main agent can use `update_goal` to:
 - Pause for a decision, resume once settled, settle the goal, or set a bounded next goal.
 - Atomically mark an invalid objective `superseded` and replace it within the same mission, never to broaden scope or avoid hard work.
 
-`mission_id` defaults to the current mission and must match if supplied. Subagents cannot start/update missions. Status-bar state and `/goal history` persist with the session.
+`mission_id` defaults to the current mission and must match if supplied. Subagents cannot start/update missions. Goal state and `/goal history` persist with the session.
 
 Token use is recorded but unlimited unless `config.json` sets a budget:
 
@@ -765,7 +767,7 @@ A structured model summary replaces the transcript with one synthetic user messa
 
 The chat marks the compaction with `── compacted · ~182k tokens · older messages not in model context · ctrl+o ──` (`ctrl+o` shows the summary). Earlier messages stay visible: when a compacted session is resumed or switched to, the end of its archived history appears dimmed above that line, within the usual resume tail of 80 messages, with a `N older messages` line when more exist. Archived messages are display-only; the model context is unchanged. The `/find` reader shows the full archived history.
 
-Automatic compaction runs in the background at the `/settings` threshold (`off`, `70%`, `80%`, `85%` default, `90%`, `95%`). `Condensing conversation history` appears as the activity above the input, with `(auto)` beside the context percentage. `esc` aborts without changing the transcript. `off` keeps manual compaction and automatic compaction/retry for context-window or payload-too-large responses.
+Automatic compaction runs in the background at the `/settings` threshold (`off`, `70%`, `80%`, `85%` default, `90%`, `95%`). `Compacting conversation history` appears as the activity above the input, with `(auto)` beside the context percentage. `esc` aborts without changing the transcript. `off` keeps manual compaction and automatic compaction/retry for context-window or payload-too-large responses.
 
 Structural unfinished tails and model-token-limit output continue as before; truncated-output continuation is a separate priority rule. After successful after-turn threshold compaction:
 - Visible assistant text promising future work may get at most two hidden, bounded recovery continuations. Completed text settles; newer queued user input wins.
@@ -776,12 +778,12 @@ Requests/compaction retain at most 32 KiB per tool result, 128 KiB total tool te
 
 ### `/jail`
 
-Roots an accident-prevention sandbox at the status-bar cwd:
+Roots an accident-prevention sandbox at the session working directory:
 - `read`, `write`, `edit`, `grep`: resolve paths, including symlinks, and reject outside targets.
 - `worktree`: repository root, Git metadata, and resolved destination must all stay inside.
 - `bash`: rejects obvious escapes (`sudo`, `rm -rf /`, leading `cd /`, `cd ..`, `cd ~`, `chmod -R`, `dd of=/`, and similar), plus outside-pointing shell arguments/redirections.
 
-Status shows `jailed, ~/your/cwd`. Persist across launches with `/settings` → **jail new sessions by default**; `/unjail` unlocks the current session and the sessions that follow it (`/clear`, fork, resume), but does not change that setting.
+The location row below the input shows the `jailed` tag next to the working directory. Persist across launches with `/settings` → **jail new sessions by default**; `/unjail` unlocks the current session and the sessions that follow it (`/clear`, fork, resume), but does not change that setting.
 
 This is not a hard security boundary. For real isolation, run zut in docker or a proper sandbox.
 
