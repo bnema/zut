@@ -48,6 +48,16 @@ func TestFinderAltEnterPreviews(t *testing.T) {
 	require.Equal(t, finderActionOpen, m.HandleKey(tui.Key{Kind: tui.KeyEnter}).Kind)
 }
 
+func TestFinderRenameIgnoresAltEnter(t *testing.T) {
+	m := openFinderWithItems(t, finderItem{Key: "a", Title: "old"})
+	m.HandleKey(tui.Key{Kind: tui.KeyCtrlR})
+	for _, k := range []tui.Key{{Kind: tui.KeyEnter, Alt: true}, {Kind: tui.KeyRune, Rune: '\r', Alt: true}} {
+		require.Equal(t, finderActionNone, m.HandleKey(k).Kind, "%+v", k)
+		require.Equal(t, finderModeRename, m.mode)
+		require.Equal(t, "old", string(m.rename))
+	}
+}
+
 func TestFinderOpenRequestsSearch(t *testing.T) {
 	m := newFinderModel("/work", newTestFinderSource(t, "sessions"))
 	act := m.Open(0)

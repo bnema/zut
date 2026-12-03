@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -162,6 +163,11 @@ func (r *searchReader) load() {
 		r.loadErr = err
 		return
 	}
+	// A live pick opens by daemon id: the file must be that session's.
+	if r.item.Live && r.item.LiveID != "" && !slices.Contains(snap.Meta.DaemonIDs, r.item.LiveID) {
+		r.loadErr = errors.New("file does not belong to the running session")
+		return
+	}
 	r.view.Messages = filterHiddenTranscriptMessages(snap.Messages)
 	r.view.PlanUpdates = core.PlanUpdateSnapshots(snap.Messages)
 	if !hasCompactionSummary(r.view.Messages) {
@@ -230,6 +236,9 @@ func resolveHitInArchive(rows []core.ArchivedRow, fp uint64, msgSeq int) (int, b
 // publishes them on the Run loop if r is still the open reader.
 func (i *Interactive) buildSearchReader(r *searchReader, width int, first bool) {
 	ctx := r.loadCtx
+	if ctx.Err() != nil {
+		return
+	}
 	if first {
 		r.load()
 	}
@@ -252,6 +261,9 @@ func (i *Interactive) buildSearchReader(r *searchReader, width int, first bool) 
 	if first && r.loadErr == nil {
 		arch := r.archive.Rows
 		for k, row := range arch {
+			if ctx.Err() != nil {
+				return
+			}
 			if !empty[k] && searchReaderMatches(searchReaderMessageText(row.Message), r.terms) {
 				matches = append(matches, k)
 			}
@@ -259,6 +271,9 @@ func (i *Interactive) buildSearchReader(r *searchReader, width int, first bool) 
 		base := len(arch)
 		msgs := r.view.Messages
 		for idx, m := range msgs {
+			if ctx.Err() != nil {
+				return
+			}
 			// Messages that render no rows cannot be shown or tinted, and a
 			// compaction summary renders as a separator without its text.
 			if m.Meta["compaction"] == "true" || !searchReaderMatches(searchReaderMessageText(m), r.terms) || empty[base+idx] {
@@ -300,6 +315,10 @@ func (i *Interactive) buildSearchReader(r *searchReader, width int, first bool) 
 			note = "no match in this session; showing the end"
 		}
 	}
+	matched := make(map[int]bool, len(matches))
+	for _, idx := range matches {
+		matched[idx] = true
+	}
 	apply := func() {
 		i.mu.Lock()
 		defer i.invalidate()
@@ -317,11 +336,7 @@ func (i *Interactive) buildSearchReader(r *searchReader, width int, first bool) 
 			return
 		}
 		r.ready = true
-		r.matches, r.cur, r.focus, r.note = matches, cur, focus, note
-		r.matched = make(map[int]bool, len(matches))
-		for _, idx := range matches {
-			r.matched[idx] = true
-		}
+		r.matches, r.matched, r.cur, r.focus, r.note = matches, matched, cur, focus, note
 	}
 	select {
 	case i.loopCalls <- apply:

@@ -274,6 +274,38 @@ func TestSearchReaderRejectsUnmanagedPath(t *testing.T) {
 	require.Contains(t, i.statusErr, "preview: cannot read session")
 }
 
+func TestSearchReaderLivePickMustOwnFile(t *testing.T) {
+	i, _ := readerFixture(t)
+	dir := t.TempDir() // outside the sessions root, like a daemon --session file
+	sess, err := core.NewSession(dir, "/elsewhere", "test", "model", "test")
+	require.NoError(t, err)
+	require.NoError(t, sess.AppendMessage(jumpTextMsg(provider.RoleUser, "live needle")))
+	require.NoError(t, sess.AddDaemonID("live-1"))
+	require.NoError(t, sess.Close())
+
+	open := func(id string) {
+		i.openSearchReader(finderItem{Key: sess.Path, Live: true, LiveID: id}, searchReaderTarget{terms: []string{"needle"}, focus: -1})
+		waitReader(t, i)
+	}
+	open("live-1")
+	requireReaderReady(t, i)
+	require.True(t, readerVisible(i, "live needle"))
+
+	i.mu.Lock()
+	i.closeSearchReaderLocked()
+	i.mu.Unlock()
+	open("other")
+	require.Nil(t, i.searchReader, "a file of another session is not previewed")
+	require.Contains(t, i.statusErr, "does not belong to the running session")
+
+	// A live pick must still be a regular file.
+	i.statusErr = ""
+	i.openSearchReader(finderItem{Key: dir, Live: true}, searchReaderTarget{focus: -1})
+	waitReader(t, i)
+	require.Nil(t, i.searchReader)
+	require.Contains(t, i.statusErr, "not a regular file")
+}
+
 func TestSearchReaderRepeatedAltEnterDoesNotOpen(t *testing.T) {
 	i, _ := readerFixture(t)
 	openReader(t, i, []string{"refacto"}, 20)
