@@ -59,6 +59,7 @@ const (
 	finderActionNone finderActionKind = iota
 	finderActionSearch
 	finderActionOpen
+	finderActionPreview
 	finderActionRename
 	finderActionDelete
 	finderActionClose
@@ -343,7 +344,11 @@ func (m *finderModel) HandleKey(k tui.Key) finderAction {
 		return finderAction{Kind: finderActionClose}
 	case tui.KeyEnter:
 		if item, ok := m.selected(); ok {
-			return finderAction{Kind: finderActionOpen, Item: item, Hit: m.hitIndex(item)}
+			kind := finderActionOpen
+			if k.Alt {
+				kind = finderActionPreview
+			}
+			return finderAction{Kind: kind, Item: item, Hit: m.hitIndex(item)}
 		}
 	case tui.KeyCtrlR:
 		m.startRename()
@@ -364,6 +369,13 @@ func (m *finderModel) HandleKey(k tui.Key) finderAction {
 	case tui.KeyShiftTab:
 		return m.switchTab(-1)
 	default:
+		// Legacy terminals send alt+enter as ESC CR, read as an Alt rune.
+		if k.Kind == tui.KeyRune && k.Alt && (k.Rune == '\r' || k.Rune == '\n') {
+			if item, ok := m.selected(); ok {
+				return finderAction{Kind: finderActionPreview, Item: item, Hit: m.hitIndex(item)}
+			}
+			return finderAction{}
+		}
 		if m.query.Edit(k) {
 			return m.search()
 		}

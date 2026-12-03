@@ -438,8 +438,6 @@ func (i *Interactive) hydrateLocked(snap session.Snapshot) {
 	}
 	i.resetTranscriptRenderLocked()
 	i.chatCache.stable.invalidate()
-	// Search matches are view indexes into the replaced transcript.
-	i.closeSearchReaderLocked()
 	i.stream.Reset()
 	prevTitle := i.sessionTitle
 	i.applyInfoLocked(snap.Info)

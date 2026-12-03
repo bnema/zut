@@ -95,7 +95,9 @@ func (i *Interactive) handleFinderKey(ctx context.Context, k tui.Key) {
 	case finderActionClose:
 		i.closeFinder()
 	case finderActionOpen:
-		i.finderOpenItem(act.Item, act.Hit)
+		i.finderOpenItem(act.Item)
+	case finderActionPreview:
+		i.finderPreviewItem(act.Item, act.Hit)
 	case finderActionRename:
 		i.finderRename(ctx, act.Item, act.Title)
 	case finderActionDelete:
@@ -104,6 +106,24 @@ func (i *Interactive) handleFinderKey(ctx context.Context, k tui.Key) {
 	i.requestFinderSnippets(ctx)
 	i.requestFinderCard(ctx)
 	i.invalidate()
+}
+
+// finderPreviewItem opens the read-only preview of item on its hit (an
+// index into item.Hits, -1 for none) without switching sessions. The Finder
+// stays open under it: esc returns to the list.
+func (i *Interactive) finderPreviewItem(item finderItem, hit int) {
+	target := searchReaderTarget{focus: -1}
+	i.mu.Lock()
+	if i.finder != nil {
+		target.terms, _ = sessionindex.ParseQuery(i.finder.Query())
+	}
+	i.mu.Unlock()
+	if hit >= 0 && hit < len(item.Hits) {
+		if ref, ok := item.Hits[hit].Ref.(sessionindex.HitRef); ok {
+			target.hit = &ref
+		}
+	}
+	i.openSearchReader(item, target)
 }
 
 // dispatchFinderSearch cancels the previous search and runs act after

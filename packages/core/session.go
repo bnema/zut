@@ -401,6 +401,12 @@ func ReadSessionSnapshot(path string) (SessionSnapshot, error) {
 	return readSessionSnapshot(context.Background(), path)
 }
 
+// ReadSessionSnapshotContext is ReadSessionSnapshot with cancellation, for
+// background readers such as the Finder preview.
+func ReadSessionSnapshotContext(ctx context.Context, path string) (SessionSnapshot, error) {
+	return readSessionSnapshot(ctx, path)
+}
+
 func readSessionSnapshot(ctx context.Context, path string) (SessionSnapshot, error) {
 	if err := contextErr(ctx); err != nil {
 		return SessionSnapshot{}, err

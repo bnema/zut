@@ -31,6 +31,23 @@ func openFinderWithItems(t *testing.T, items ...finderItem) *finderModel {
 	return m
 }
 
+func TestFinderAltEnterPreviews(t *testing.T) {
+	m := openFinderWithItems(t, finderItem{Key: "a", Hits: []finderHit{{Ref: 1}, {Ref: 2}}})
+	m.HandleKey(tui.Key{Kind: tui.KeyCtrlN})
+	for _, k := range []tui.Key{
+		{Kind: tui.KeyEnter, Alt: true},            // CSI u / modifyOtherKeys
+		{Kind: tui.KeyRune, Rune: '\r', Alt: true}, // legacy ESC CR
+		{Kind: tui.KeyRune, Rune: '\n', Alt: true},
+	} {
+		act := m.HandleKey(k)
+		require.Equal(t, finderActionPreview, act.Kind, "%+v", k)
+		require.Equal(t, "a", act.Item.Key)
+		require.Equal(t, 1, act.Hit)
+		require.Empty(t, m.Query(), "alt+enter is not query text")
+	}
+	require.Equal(t, finderActionOpen, m.HandleKey(tui.Key{Kind: tui.KeyEnter}).Kind)
+}
+
 func TestFinderOpenRequestsSearch(t *testing.T) {
 	m := newFinderModel("/work", newTestFinderSource(t, "sessions"))
 	act := m.Open(0)

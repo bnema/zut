@@ -3,6 +3,7 @@ package modes
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,9 +19,17 @@ import (
 	"github.com/bnema/zut/packages/tui"
 )
 
-// readerFixture is a port-mode Interactive whose transcript has matches at
-// messages 0, 20 and 41 among long filler, so windowing is observable.
+// readerFixture is a port-mode Interactive attached to a session file whose
+// transcript has matches at messages 0, 20 and 41 among long filler, so
+// windowing is observable. The preview opens that file.
 func readerFixture(t *testing.T) (*Interactive, *alertTestTerminal) {
+	t.Helper()
+	return readerFixtureWith(t, nil)
+}
+
+// readerFixtureWith is readerFixture with edit applied to the stored
+// transcript.
+func readerFixtureWith(t *testing.T, edit func([]provider.Message) []provider.Message) (*Interactive, *alertTestTerminal) {
 	t.Helper()
 	var msgs []provider.Message
 	for n := range 42 {
@@ -41,6 +50,9 @@ func readerFixture(t *testing.T) (*Interactive, *alertTestTerminal) {
 		}
 		msgs = append(msgs, jumpTextMsg(role, text))
 	}
+	if edit != nil {
+		msgs = edit(msgs)
+	}
 	i, _, _, _ := newTreePortInteractive(t, t.TempDir(), "/workspace/reader", msgs)
 	term := &alertTestTerminal{}
 	i.cfg.Theme, i.cfg.Terminal = tui.Dark, term
@@ -52,17 +64,23 @@ func readerFixture(t *testing.T) (*Interactive, *alertTestTerminal) {
 	return i, term
 }
 
-// openReader opens the reader and applies its background build.
+// readerItem is the Finder pick for i's attached session file.
+func readerItem(i *Interactive) finderItem {
+	return finderItem{Key: i.currentSessionPath(), Label: "reader · test"}
+}
+
+// openReader opens the preview of i's session file and applies its
+// background build.
 func openReader(t *testing.T, i *Interactive, terms []string, focus int) {
 	t.Helper()
-	i.openSearchReader(searchReaderTarget{terms: terms, focus: focus})
-	runLoopCall(t, i)
+	i.openSearchReader(readerItem(i), searchReaderTarget{terms: terms, focus: focus})
+	waitReader(t, i)
 }
 
 func readerCur(i *Interactive) (int, bool) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.searchReader == nil || !i.searchReader.ready {
+	if i.searchReader == nil || !i.searchReader.ready || len(i.searchReader.matches) == 0 {
 		return -1, false
 	}
 	return i.searchReader.matches[i.searchReader.cur], true
@@ -97,8 +115,8 @@ func TestSearchReaderOpensOnHitWithHighlights(t *testing.T) {
 	frame := readerFrame(i)
 	pane := tui.FloatingPaneMaxRect(80, 24)
 	require.Len(t, frame, pane.ContentHeight(), "never exceeds the pane")
-	require.Contains(t, stripANSIBytes(frame[0]), "refacto watch · 2/3")
-	require.Contains(t, stripANSIBytes(frame[len(frame)-1]), "^n/^p match")
+	require.Contains(t, stripANSIBytes(frame[0]), "preview · reader · test · refacto watch · 2/3")
+	require.Contains(t, stripANSIBytes(frame[len(frame)-1]), "enter open")
 
 	sel := tui.Dark.SelectionStyle()
 	lineBG := strings.TrimSuffix(tui.HighlightLine("x", tui.Dark), "x\x1b[0m")
@@ -119,6 +137,7 @@ func TestSearchReaderOpensOnHitWithHighlights(t *testing.T) {
 	require.Contains(t, out, sel+"refacto")
 	require.Contains(t, out, lineBG)
 	require.Contains(t, stripANSIBytes(out), "refacto watch · 2/3")
+	require.Empty(t, i.statusErr)
 }
 
 func TestSearchReaderNextPrevWrapAndRewindow(t *testing.T) {
@@ -193,29 +212,45 @@ func TestSearchReaderEscClosesWithoutArmingOrCancelling(t *testing.T) {
 	require.False(t, ok)
 }
 
-func TestSearchReaderClosedOnSessionReplace(t *testing.T) {
+func TestSearchReaderKeptOnResnapshot(t *testing.T) {
 	i, _ := readerFixture(t)
 	openReader(t, i, []string{"watcher"}, 0)
 	i.mu.Lock()
 	i.hydrateLocked(session.Snapshot{Messages: []provider.Message{jumpTextMsg(provider.RoleUser, "x")}})
 	i.mu.Unlock()
 	_, ok := readerCur(i)
-	require.False(t, ok)
+	require.True(t, ok, "the preview reads its own file, not the live transcript")
 }
 
-func TestSearchReaderNoMatch(t *testing.T) {
+func TestSearchReaderNoMatchOpensOnLastMessage(t *testing.T) {
 	i, _ := readerFixture(t)
-	openReader(t, i, []string{"zzzmissing"}, 0)
-	_, ok := readerCur(i)
-	require.False(t, ok)
-	require.Contains(t, i.statusErr, "no match")
+	i.openSearchReader(readerItem(i), searchReaderTarget{terms: []string{"zzzmissing"}, focus: -1})
+	waitReader(t, i)
+	i.mu.Lock()
+	ready, matches := i.searchReader != nil && i.searchReader.ready, i.searchReader.matches
+	i.mu.Unlock()
+	require.True(t, ready, "a session without a match still previews")
+	require.Empty(t, matches)
+	require.Contains(t, i.statusOK, "no match")
+	require.Empty(t, i.statusErr)
+	require.True(t, readerVisible(i, "watcher refactored at last"), "opens on the last message")
+	frame := readerFrame(i)
+	require.NotContains(t, stripANSIBytes(frame[0]), "/")
+}
+
+func TestSearchReaderUnreadableFileReportsError(t *testing.T) {
+	i, _ := readerFixture(t)
+	item := finderItem{Key: filepath.Join(t.TempDir(), "missing.jsonl")}
+	i.openSearchReader(item, searchReaderTarget{terms: []string{"x"}, focus: -1})
+	waitReader(t, i)
+	require.Nil(t, i.searchReader)
+	require.Contains(t, i.statusErr, "preview: cannot read session")
 }
 
 func TestSearchReaderNarrowPaneFitsHeight(t *testing.T) {
-	i, _ := readerFixture(t)
-	i.mu.Lock()
-	i.view.Messages = append(i.view.Messages, jumpTextMsg(provider.RoleUser, "refactor 日本語のテキスト 🎉🎉 wide"))
-	i.mu.Unlock()
+	i, _ := readerFixtureWith(t, func(msgs []provider.Message) []provider.Message {
+		return append(msgs, jumpTextMsg(provider.RoleUser, "refactor 日本語のテキスト 🎉🎉 wide"))
+	})
 	openReader(t, i, []string{"refacto"}, 42)
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -229,10 +264,9 @@ func TestSearchReaderNarrowPaneFitsHeight(t *testing.T) {
 }
 
 func TestSearchReaderHighlightsOnlyWordPrefixes(t *testing.T) {
-	i, _ := readerFixture(t)
-	i.mu.Lock()
-	i.view.Messages = append(i.view.Messages, jumpTextMsg(provider.RoleUser, "refactor it but keep unrefactored parts"))
-	i.mu.Unlock()
+	i, _ := readerFixtureWith(t, func(msgs []provider.Message) []provider.Message {
+		return append(msgs, jumpTextMsg(provider.RoleUser, "refactor it but keep unrefactored parts"))
+	})
 	openReader(t, i, []string{"refacto"}, 42)
 	sel := tui.Dark.SelectionStyle()
 	found := false
@@ -271,20 +305,19 @@ func TestSearchReaderRebuildsOnWidthChange(t *testing.T) {
 
 func TestSearchReaderShowsLoadingUntilBuilt(t *testing.T) {
 	i, _ := readerFixture(t)
-	i.openSearchReader(searchReaderTarget{terms: []string{"refacto"}, focus: 20})
+	i.openSearchReader(readerItem(i), searchReaderTarget{terms: []string{"refacto"}, focus: 20})
 	frame := readerFrame(i)
-	require.Contains(t, stripANSIBytes(strings.Join(frame, "\n")), "searching…")
-	runLoopCall(t, i)
+	require.Contains(t, stripANSIBytes(strings.Join(frame, "\n")), "loading…")
+	waitReader(t, i)
 	require.True(t, readerVisible(i, "more refactoring"))
 }
 
 func TestSearchReaderSkipsCompactionSummaryMatches(t *testing.T) {
-	i, _ := readerFixture(t)
 	summary := jumpTextMsg(provider.RoleUser, "summary: refactoring the watcher")
 	summary.Meta = map[string]string{"compaction": "true"}
-	i.mu.Lock()
-	i.view.Messages = append([]provider.Message{summary}, i.view.Messages...)
-	i.mu.Unlock()
+	i, _ := readerFixtureWith(t, func(msgs []provider.Message) []provider.Message {
+		return append([]provider.Message{summary}, msgs...)
+	})
 	openReader(t, i, []string{"refacto"}, 0)
 	i.mu.Lock()
 	r := i.searchReader
@@ -297,14 +330,15 @@ func TestSearchReaderSkipsCompactionSummaryMatches(t *testing.T) {
 }
 
 func TestSearchReaderStripsInlineImages(t *testing.T) {
-	i, _ := readerFixture(t)
 	png := []byte("\x89PNG\r\n\x1a\n")
+	i, _ := readerFixtureWith(t, func(msgs []provider.Message) []provider.Message {
+		return append(msgs, provider.Message{Role: provider.RoleUser, Content: []provider.Content{
+			provider.TextBlock{Text: "refactor this screenshot"},
+			provider.ImageBlock{MimeType: "image/png", Data: png},
+		}})
+	})
 	i.mu.Lock()
 	i.view.ImageProto = tui.ImageProtocolKitty
-	i.view.Messages = append(i.view.Messages, provider.Message{Role: provider.RoleUser, Content: []provider.Content{
-		provider.TextBlock{Text: "refactor this screenshot"},
-		provider.ImageBlock{MimeType: "image/png", Data: png},
-	}})
 	i.mu.Unlock()
 	openReader(t, i, []string{"refacto"}, 42)
 	i.mu.Lock()
@@ -320,14 +354,13 @@ func TestSearchReaderStripsInlineImages(t *testing.T) {
 func TestSearchReaderCompactedHitWithoutOtherMatch(t *testing.T) {
 	i, _ := readerFixture(t)
 	hit := &sessionindex.HitRef{Fingerprint: 12345, MsgSeq: 1, TotalMsgs: 100}
-	i.openSearchReader(searchReaderTarget{terms: []string{"zzznomatch"}, hit: hit, note: "forked into ~/x (new session)"})
-	runLoopCall(t, i)
+	i.openSearchReader(readerItem(i), searchReaderTarget{terms: []string{"zzznomatch"}, hit: hit})
+	waitReader(t, i)
 	_, ok := readerCur(i)
 	require.False(t, ok)
+	require.NotNil(t, i.searchReader, "still previews the session")
 	require.Empty(t, i.statusErr)
-	require.Contains(t, i.statusOK, "forked into ~/x")
 	require.Contains(t, i.statusOK, "match is no longer in the session history")
-	require.Contains(t, i.statusOK, "no match in this session")
 }
 
 func TestSearchReaderConfirmationTakesOverKeysAndScreen(t *testing.T) {
@@ -389,15 +422,4 @@ func TestSearchReaderClosedBySessionChanges(t *testing.T) {
 		require.False(t, ok)
 	})
 
-}
-
-// drainReader applies a pending reader build, if one is in flight.
-func drainReader(t *testing.T, i *Interactive) {
-	t.Helper()
-	i.mu.Lock()
-	pending := i.searchReader != nil && i.searchReader.building
-	i.mu.Unlock()
-	if pending {
-		runLoopCall(t, i)
-	}
 }

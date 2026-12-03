@@ -5,24 +5,23 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/bnema/zut/packages/agent/internal/sessionindex"
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/core"
 )
 
-// pendingFinderJump is the in-chat jump to run once the session opened from
-// the finder becomes current. Guarded by Interactive.mu.
+// pendingFinderJump tracks a session opened from the finder until it becomes
+// current. Guarded by Interactive.mu.
 type pendingFinderJump struct {
 	path     string // session expected to become current
-	hit      *sessionindex.HitRef
-	terms    []string
-	note     string // status shown once the jump ran (e.g. after a fork)
+	note     string // status shown once it is current (e.g. after a fork)
 	forkPath string // fork written for this open; removed if the resume fails
 }
 
 // finderOpenItem resolves the picked session off the input loop, then
-// resumes it or asks how to. Picking the current session jumps in place.
-func (i *Interactive) finderOpenItem(item finderItem, hit int) {
+// resumes it or asks how to. Picking the current session just closes the
+// finder. The session opens at its end: the main chat is terminal
+// scrollback that zut cannot scroll to a hit (alt+enter previews the hit).
+func (i *Interactive) finderOpenItem(item finderItem) {
 	jump := &pendingFinderJump{path: item.Key}
 	i.mu.Lock()
 	if i.sessionLoading {
@@ -31,15 +30,7 @@ func (i *Interactive) finderOpenItem(item finderItem, hit int) {
 		i.setFinderStatusErr(finderSessionLoadingMsg)
 		return
 	}
-	if i.finder != nil {
-		jump.terms, _ = sessionindex.ParseQuery(i.finder.Query())
-	}
 	i.mu.Unlock()
-	if hit >= 0 && hit < len(item.Hits) {
-		if ref, ok := item.Hits[hit].Ref.(sessionindex.HitRef); ok {
-			jump.hit = &ref
-		}
-	}
 	if i.isCurrentFinderSession(item.Key) || (item.Live && item.LiveID != "" && session.ID(item.LiveID) == i.SessionID()) {
 		i.closeFinder()
 		i.finderJumpHere(jump)
@@ -117,7 +108,7 @@ func (i *Interactive) isCurrentFinderSession(path string) bool {
 	return cur != "" && path != "" && normalizedSessionPath(cur) == normalizedSessionPath(path)
 }
 
-// finderJumpHere runs jump in the current session without reloading it.
+// finderJumpHere completes jump in the current session without reloading it.
 func (i *Interactive) finderJumpHere(jump *pendingFinderJump) {
 	cur := i.currentSessionPath()
 	jump.path = cur
@@ -188,7 +179,6 @@ func (i *Interactive) finderFork(plan resumePlan) {
 			}
 		}
 		return func() {
-			// Same messages in the fork, so the hit fingerprint still resolves.
 			i.mu.Lock()
 			if i.pendingFinderJump == nil {
 				i.pendingFinderJump = &pendingFinderJump{}
@@ -226,9 +216,8 @@ func (i *Interactive) dropPendingFinderJump() {
 	i.mu.Unlock()
 }
 
-// runPendingFinderJump opens the search reader on the pending jump's hit
-// when current is the session it was waiting for. The pending jump is
-// always consumed.
+// runPendingFinderJump shows the pending jump's note when current is the
+// session it was waiting for. The pending jump is always consumed.
 func (i *Interactive) runPendingFinderJump(current string) {
 	i.mu.Lock()
 	jump := i.pendingFinderJump
@@ -242,13 +231,6 @@ func (i *Interactive) runPendingFinderJump(current string) {
 		normalizedSessionPath(current) != normalizedSessionPath(jump.path) {
 		return
 	}
-	// Only a message hit locates a message; title or session-level matches
-	// open no reader. The reader resolves the hit against its own snapshot
-	// and shows the note (fork, hit no longer in the history) once it resolved.
-	if jump.hit != nil && len(jump.terms) > 0 {
-		i.openSearchReader(searchReaderTarget{terms: jump.terms, hit: jump.hit, note: jump.note})
-		return
-	}
 	if jump.note == "" {
 		return
 	}
@@ -256,16 +238,6 @@ func (i *Interactive) runPendingFinderJump(current string) {
 	i.statusErr, i.statusOK = "", jump.note
 	i.mu.Unlock()
 	i.invalidate()
-}
-
-func joinStatus(a, b string) string {
-	switch {
-	case a == "":
-		return b
-	case b == "":
-		return a
-	}
-	return a + " · " + b
 }
 
 const finderSessionLoadingMsg = "already switching sessions"

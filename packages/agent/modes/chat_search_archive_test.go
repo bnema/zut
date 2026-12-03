@@ -38,6 +38,11 @@ func archiveReaderFixture(t *testing.T) (*Interactive, string, []provider.Messag
 	return i, sess.Path, live
 }
 
+// archiveItem is the Finder pick for i's hydrated session file.
+func archiveItem(i *Interactive) finderItem {
+	return finderItem{Key: i.currentSessionPath()}
+}
+
 func waitReader(t *testing.T, i *Interactive) {
 	t.Helper()
 	driveFinderLoop(t, i, func() bool {
@@ -58,7 +63,7 @@ func TestSearchReaderShowsArchivedRowsAndMatches(t *testing.T) {
 	i.mu.Lock()
 	beforeView := len(i.view.Messages)
 	i.mu.Unlock()
-	i.openSearchReader(searchReaderTarget{terms: []string{"needle"}, focus: 1})
+	i.openSearchReader(archiveItem(i), searchReaderTarget{terms: []string{"needle"}, focus: 1})
 	waitReader(t, i)
 
 	text := readerText(i)
@@ -99,7 +104,7 @@ func TestSearchReaderOpensFinderHitInArchivedEra(t *testing.T) {
 	require.NoError(t, err)
 	target := hist.Rows[0]
 	hit := &sessionindex.HitRef{Fingerprint: core.MessageTextFingerprint(target.Message), MsgSeq: target.MsgSeq, TotalMsgs: 10}
-	i.openSearchReader(searchReaderTarget{terms: []string{"needle"}, hit: hit})
+	i.openSearchReader(archiveItem(i), searchReaderTarget{terms: []string{"needle"}, hit: hit})
 	waitReader(t, i)
 	cur, ok := readerCur(i)
 	require.True(t, ok)
@@ -111,7 +116,7 @@ func TestSearchReaderOpensFinderHitInArchivedEra(t *testing.T) {
 	i.searchReader = nil
 	i.mu.Unlock()
 	hit = &sessionindex.HitRef{Fingerprint: 999, MsgSeq: target.MsgSeq, TotalMsgs: 10}
-	i.openSearchReader(searchReaderTarget{terms: []string{"needle"}, hit: hit})
+	i.openSearchReader(archiveItem(i), searchReaderTarget{terms: []string{"needle"}, hit: hit})
 	waitReader(t, i)
 	require.Contains(t, i.statusOK, "no longer in the session history")
 }
@@ -121,7 +126,6 @@ func TestSearchReaderNoArchiveWithoutCompaction(t *testing.T) {
 	openReader(t, i, []string{"refacto"}, 20)
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	require.Empty(t, i.searchReader.archivePath)
 	require.Empty(t, i.searchReader.archive.Rows)
 }
 
@@ -141,7 +145,7 @@ func TestSearchReaderFinderHitPrefersExactArchivedRow(t *testing.T) {
 
 	open := func(seq int) int {
 		hit := &sessionindex.HitRef{Fingerprint: core.MessageTextFingerprint(ok), MsgSeq: seq, TotalMsgs: 3}
-		i.openSearchReader(searchReaderTarget{terms: []string{"needle"}, hit: hit})
+		i.openSearchReader(archiveItem(i), searchReaderTarget{terms: []string{"needle"}, hit: hit})
 		waitReader(t, i)
 		i.mu.Lock()
 		defer i.mu.Unlock()
@@ -156,9 +160,9 @@ func TestSearchReaderFinderHitPrefersExactArchivedRow(t *testing.T) {
 
 func TestSearchReaderCloseCancelsArchiveLoad(t *testing.T) {
 	i, _, _ := archiveReaderFixture(t)
-	i.openSearchReader(searchReaderTarget{terms: []string{"needle"}, focus: 1})
+	i.openSearchReader(archiveItem(i), searchReaderTarget{terms: []string{"needle"}, focus: 1})
 	i.mu.Lock()
-	ctx := i.searchReader.archiveCtx
+	ctx := i.searchReader.loadCtx
 	i.mu.Unlock()
 	require.NotNil(t, ctx)
 	i.handleSearchReaderKey(tui.Key{Kind: tui.KeyEsc})
@@ -182,9 +186,9 @@ func TestArchiveSkipsForkedCompactionSummary(t *testing.T) {
 	require.Contains(t, chat, "forked needle")
 	require.NotContains(t, chat, "~50k", chat)
 
-	i.openSearchReader(searchReaderTarget{terms: []string{"summary"}, focus: 1})
+	i.openSearchReader(archiveItem(i), searchReaderTarget{terms: []string{"summary"}, focus: 1})
 	waitReader(t, i)
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	require.Nil(t, i.searchReader, "the copied summary never matches")
+	require.Empty(t, i.searchReader.matches, "the copied summary never matches")
 }
