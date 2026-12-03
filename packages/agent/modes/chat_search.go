@@ -2,7 +2,9 @@ package modes
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -29,12 +31,18 @@ type searchReader struct {
 	// Enter opens it.
 	item    finderItem
 	loadErr error // first build could not read the session file
-	// focusRow is the row the first build focused on; used to place the
-	// view when there is no match to center on.
-	focusRow int
-	matches  []int // display message indexes (see archive), ascending
-	cur      int   // position in matches
-	ready    bool  // first build published
+	// root is the sessions root a non-live pick must belong to.
+	root string
+	// focus is the display message the first build focused on; the view
+	// opens there when there is no match to center on.
+	focus   int
+	matches []int        // display message indexes (see archive), ascending
+	matched map[int]bool // matches as a set, for rendering
+	cur     int          // position in matches
+	ready   bool         // first build published
+	// note explains the preview position (no match, stale hit, empty
+	// session); shown inside the preview, never in the chat status.
+	note string
 
 	// The first build loads the session and, when it was compacted, its
 	// full archived (pre-compaction) history, shown dimmed above the live
@@ -126,7 +134,7 @@ func (i *Interactive) openSearchReader(item finderItem, target searchReaderTarge
 	// Image escapes are not text: measuring or clipping them corrupts the
 	// terminal. The preview shows the text fallback.
 	view := &tui.View{Theme: i.view.Theme, CompactUser: i.view.CompactUser, ImageProto: tui.ImageProtocolNone}
-	r := &searchReader{terms: terms, view: view, target: target, item: item, width: width, building: true}
+	r := &searchReader{terms: terms, view: view, target: target, item: item, root: i.sessionsRoot(), width: width, building: true}
 	parent := i.runCtx
 	if parent == nil {
 		parent = context.Background()
@@ -141,8 +149,14 @@ func (i *Interactive) openSearchReader(item finderItem, target searchReaderTarge
 
 // loadSearchReader reads r's session file into its private view, and the
 // full archived history when the session was compacted (first build only).
+// Indexed picks must be managed session files of this namespace, as for
+// resume; live daemon picks may live elsewhere but must be regular files.
 // An archive failure leaves the preview with live rows only.
-func (i *Interactive) loadSearchReader(r *searchReader) {
+func (r *searchReader) load() {
+	if err := checkPreviewPath(r.loadCtx, r.root, r.item); err != nil {
+		r.loadErr = err
+		return
+	}
 	snap, err := core.ReadSessionSnapshotContext(r.loadCtx, r.item.Key)
 	if err != nil {
 		r.loadErr = err
@@ -158,6 +172,22 @@ func (i *Interactive) loadSearchReader(r *searchReader) {
 		return
 	}
 	r.archive = hist
+}
+
+// checkPreviewPath validates a Finder pick before the preview reads it.
+func checkPreviewPath(ctx context.Context, root string, item finderItem) error {
+	if item.Live {
+		info, err := os.Lstat(item.Key)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("not a regular file")
+		}
+		return nil
+	}
+	_, err := core.ManagedSessionMeta(ctx, root, item.Key)
+	return err
 }
 
 // buildSearchReaderRows renders the archived rows (dimmed, with a
@@ -199,14 +229,21 @@ func resolveHitInArchive(rows []core.ArchivedRow, fp uint64, msgSeq int) (int, b
 // rows for width on the private view (plus the archived history), then
 // publishes them on the Run loop if r is still the open reader.
 func (i *Interactive) buildSearchReader(r *searchReader, width int, first bool) {
+	ctx := r.loadCtx
 	if first {
-		i.loadSearchReader(r)
+		r.load()
+	}
+	if ctx.Err() != nil {
+		return // closed: drop the work
 	}
 	var rows []string
 	var anchors []tui.MessageAnchor
 	var seps, empty map[int]bool
 	if r.loadErr == nil {
 		rows, anchors, seps, empty = r.buildSearchReaderRows(width)
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	var matches []int
 	cur := 0
@@ -242,8 +279,10 @@ func (i *Interactive) buildSearchReader(r *searchReader, width int, first bool) 
 				focus = base + idx
 			} else {
 				// The hit is gone: open on the next other match at or after
-				// where it was, else the last one.
-				focus = base + max(0, len(msgs)-(h.TotalMsgs-h.MsgSeq))
+				// where it was, else the last one; without any, the tail.
+				if len(matches) > 0 {
+					focus = base + max(0, len(msgs)-(h.TotalMsgs-h.MsgSeq))
+				}
 				note = "match is no longer in the session history"
 			}
 		}
@@ -254,8 +293,11 @@ func (i *Interactive) buildSearchReader(r *searchReader, width int, first bool) 
 				break
 			}
 		}
-		if len(matches) == 0 && note == "" && len(r.terms) > 0 {
-			note = fmt.Sprintf("search %q: no match in this session", strings.Join(r.terms, " "))
+		switch {
+		case len(arch)+len(msgs) == 0:
+			note = "empty session"
+		case len(matches) == 0 && note == "" && len(r.terms) > 0:
+			note = "no match in this session; showing the end"
 		}
 	}
 	apply := func() {
@@ -275,19 +317,11 @@ func (i *Interactive) buildSearchReader(r *searchReader, width int, first bool) 
 			return
 		}
 		r.ready = true
-		r.matches, r.cur = matches, cur
-		r.focusRow = messageRow(anchors, focus)
-		if note != "" {
-			i.statusErr, i.statusOK = "", note
+		r.matches, r.cur, r.focus, r.note = matches, cur, focus, note
+		r.matched = make(map[int]bool, len(matches))
+		for _, idx := range matches {
+			r.matched[idx] = true
 		}
-	}
-	ctx := i.runCtx
-	if ctx == nil {
-		select {
-		case i.loopCalls <- apply:
-		default:
-		}
-		return
 	}
 	select {
 	case i.loopCalls <- apply:
@@ -316,7 +350,7 @@ func anchorRows(anchors []tui.MessageAnchor, total, idx int) int {
 	return end - anchors[idx].Row
 }
 
-// closeSearchReaderLocked closes the reader and cancels its archive load.
+// closeSearchReaderLocked closes the preview and cancels its background work.
 func (i *Interactive) closeSearchReaderLocked() {
 	if r := i.searchReader; r != nil && r.cancel != nil {
 		r.cancel()
@@ -337,6 +371,9 @@ func (i *Interactive) handleSearchReaderKey(k tui.Key) {
 	page := max(1, r.page)
 	switch k.Kind {
 	case tui.KeyEnter:
+		if k.Alt {
+			break // a repeated alt+enter must not open the session
+		}
 		item := r.item
 		i.closeSearchReaderLocked()
 		i.mu.Unlock()
@@ -406,10 +443,11 @@ func (r *searchReader) messageAt(row int) int {
 	return r.anchors[k].MessageIdx
 }
 
-// matchRow is the first row of the current match, or focusRow without one.
+// matchRow is the first row of the current match, or of the focused
+// message without one.
 func (r *searchReader) matchRow() int {
 	if len(r.matches) == 0 {
-		return r.focusRow
+		return messageRow(r.anchors, r.focus)
 	}
 	return messageRow(r.anchors, r.matches[r.cur])
 }
@@ -437,7 +475,12 @@ func (r *searchReader) Render(th tui.Theme, width, height int) []string {
 	if runewidth.StringWidth(title) > width-4 {
 		title = runewidth.Truncate(title, max(1, width-5), "…")
 	}
-	lines := []string{frameHeader(th, title, width), strings.Repeat(" ", width)}
+	lines := []string{frameHeader(th, title, width)}
+	if r.note != "" {
+		lines = append(lines, th.FGColor(th.Muted, pickerFit(" "+sanitizeSessionTreeText(r.note), width)))
+	} else {
+		lines = append(lines, strings.Repeat(" ", width))
+	}
 	if !r.ready {
 		lines = append(lines, th.FGColor(th.Muted, pickerFit(" loading…", width)))
 		for len(lines) < height-1 {
@@ -449,10 +492,6 @@ func (r *searchReader) Render(th tui.Theme, width, height int) []string {
 			r.recenter = false
 		}
 		r.clampTop(body)
-		matched := make(map[int]bool, len(r.matches))
-		for _, idx := range r.matches {
-			matched[idx] = true
-		}
 		current := -1
 		if len(r.matches) > 0 {
 			current = r.matches[r.cur]
@@ -468,7 +507,7 @@ func (r *searchReader) Render(th tui.Theme, width, height int) []string {
 			} else if w < width {
 				line += strings.Repeat(" ", width-w)
 			}
-			if msg := r.messageAt(row); matched[msg] {
+			if msg := r.messageAt(row); r.matched[msg] {
 				line, _ = tui.HighlightTerms(line, r.terms, th)
 				if msg == current {
 					line = tui.HighlightLine(line, th)

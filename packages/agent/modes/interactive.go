@@ -499,10 +499,11 @@ type Interactive struct {
 	// (render_cache.go). Guarded by mu.
 	chatCache chatRenderCache
 
-	// searchReader is the read-only search-hit reader (chat_search.go).
+	// searchReader is the Finder's read-only session preview (chat_search.go).
 	searchReader *searchReader
 
-	// pendingFinderJump runs after a finder resume (finder_resume_exec.go).
+	// pendingFinderJump completes a finder open once the session is current
+	// (finder_resume_exec.go).
 	pendingFinderJump *pendingFinderJump
 
 	// runCtx is the top-level context passed to Run(). Asynchronous

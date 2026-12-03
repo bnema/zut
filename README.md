@@ -588,7 +588,7 @@ Searching:
 
 Keys:
 - `↑`/`↓`: pick a session; `ctrl+n`/`ctrl+p`: next/previous match in it.
-- `enter`: open the session; it opens at its end, ready for input.
+- `enter`: open the session (resume, switch, fork, or attach, as below). The chat shows it from its end; picking the session that is already open closes the Finder.
 - `alt+enter`: preview the session without opening it.
 - `ctrl+r`: rename; `ctrl+d` then `y`: delete.
 - `esc`: close.
@@ -602,13 +602,13 @@ Opening a session from another directory asks first:
 
 Sessions running in the daemon can only be attached. Sessions from the current directory open directly. Opening, switching, and forking are refused while work is active; attaching a running daemon session follows the daemon's own rule.
 
-The preview (`alt+enter`) is a read-only view of the picked session file over the Finder. It does not switch sessions. It opens on the selected match with the search words highlighted and the matched message tinted, or on the last message when nothing matches. For a compacted session, it also shows the archived history (messages from before each compaction) dimmed above the live transcript, and hits in it open there. If a hit is no longer in the session file, the status says so and the preview opens on the next other match, if any.
+The preview (`alt+enter`) is a read-only view of the picked session file over the Finder. It does not switch sessions. It opens on the selected match with the search words highlighted and the matched message tinted, or on the last message when nothing matches. For a compacted session, it also shows the archived user and assistant text (from before each compaction) dimmed above the live transcript, and hits in it open there. If a hit is no longer in the session file, a line under the title says so and the preview opens on the next other match, or on the last message.
 - `enter`: open the session, as from the list.
 - `ctrl+n`/`ctrl+p`: next/previous matching message.
 - `↑`/`↓`, `pgup`/`pgdn`, `home`/`end`: scroll.
 - `esc`: return to the Finder.
 
-Some terminals send `alt+enter` as a plain `enter` or capture it, for example for fullscreen. In that case `enter` opens the session instead.
+Some terminals send `alt+enter` as a plain `enter`, which opens the session. Others capture it, for example for fullscreen, and zut never receives it.
 
 Resume switches the workspace to the recorded cwd before replay, updating tools, instructions, sandbox, and file suggestions. It restores provider/model, rebuilding the agent if needed. Failed staged switches leave the current session unchanged.
 
@@ -770,7 +770,7 @@ Lists discovered SKILL.md names, sources, descriptions; built-ins hidden. `enter
 
 A structured model summary replaces the transcript with one synthetic user message, preserving recent exchanges verbatim and resetting context. Use around 80%. Manual `/compact` never silently starts work.
 
-The chat marks the compaction with `── compacted · ~182k tokens · older messages not in model context · ctrl+o ──` (`ctrl+o` shows the summary). Earlier messages stay visible: when a compacted session is resumed or switched to, the end of its archived history appears dimmed above that line, within the usual resume tail of 80 messages, with a `N older messages` line when more exist. Archived messages are display-only; the model context is unchanged. The `/find` preview (`alt+enter`) shows the full archived history.
+The chat marks the compaction with `── compacted · ~182k tokens · older messages not in model context · ctrl+o ──` (`ctrl+o` shows the summary). Earlier messages stay visible: when a compacted session is resumed or switched to, the end of its archived history appears dimmed above that line, within the usual resume tail of 80 messages, with a `N older messages` line when more exist. Archived messages are display-only; the model context is unchanged. The `/find` preview (`alt+enter`) shows all archived user and assistant text.
 
 Automatic compaction runs in the background at the `/settings` threshold (`off`, `70%`, `80%`, `85%` default, `90%`, `95%`). `Compacting conversation history` appears as the activity above the input, with `(auto)` beside the context percentage. `esc` aborts without changing the transcript. `off` keeps manual compaction and automatic compaction/retry for context-window or payload-too-large responses.
 

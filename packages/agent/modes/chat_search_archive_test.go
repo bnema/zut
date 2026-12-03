@@ -38,9 +38,10 @@ func archiveReaderFixture(t *testing.T) (*Interactive, string, []provider.Messag
 	return i, sess.Path, live
 }
 
-// archiveItem is the Finder pick for i's hydrated session file.
+// archiveItem is the Finder pick for i's hydrated session file. These
+// fixtures live outside any sessions root, like a daemon-listed session.
 func archiveItem(i *Interactive) finderItem {
-	return finderItem{Key: i.currentSessionPath()}
+	return finderItem{Key: i.currentSessionPath(), Live: true}
 }
 
 func waitReader(t *testing.T, i *Interactive) {
@@ -50,6 +51,16 @@ func waitReader(t *testing.T, i *Interactive) {
 		defer i.mu.Unlock()
 		return i.searchReader == nil || i.searchReader.ready
 	})
+}
+
+// readerNote is the open preview's note, or "".
+func readerNote(i *Interactive) string {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.searchReader == nil {
+		return ""
+	}
+	return i.searchReader.note
 }
 
 func readerText(i *Interactive) string {
@@ -109,24 +120,20 @@ func TestSearchReaderOpensFinderHitInArchivedEra(t *testing.T) {
 	cur, ok := readerCur(i)
 	require.True(t, ok)
 	require.Equal(t, 0, cur)
-	require.NotContains(t, i.statusOK, "compacted history")
+	require.Empty(t, readerNote(i))
 
-	// Wrong fingerprint: neither resolves, a note is shown.
+	// Wrong fingerprint: neither resolves; the preview says so and falls
+	// back to the next other match at or after the hit's position.
 	i.mu.Lock()
-	i.searchReader = nil
+	i.closeSearchReaderLocked()
 	i.mu.Unlock()
 	hit = &sessionindex.HitRef{Fingerprint: 999, MsgSeq: target.MsgSeq, TotalMsgs: 10}
 	i.openSearchReader(archiveItem(i), searchReaderTarget{terms: []string{"needle"}, hit: hit})
 	waitReader(t, i)
-	require.Contains(t, i.statusOK, "no longer in the session history")
-}
-
-func TestSearchReaderNoArchiveWithoutCompaction(t *testing.T) {
-	i, _ := readerFixture(t)
-	openReader(t, i, []string{"refacto"}, 20)
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	require.Empty(t, i.searchReader.archive.Rows)
+	require.Contains(t, readerNote(i), "no longer in the session history")
+	cur, ok = readerCur(i)
+	require.True(t, ok)
+	require.Equal(t, 4, cur, "falls back to the live match")
 }
 
 func TestSearchReaderFinderHitPrefersExactArchivedRow(t *testing.T) {
@@ -188,6 +195,7 @@ func TestArchiveSkipsForkedCompactionSummary(t *testing.T) {
 
 	i.openSearchReader(archiveItem(i), searchReaderTarget{terms: []string{"summary"}, focus: 1})
 	waitReader(t, i)
+	require.Contains(t, readerText(i), "forked needle", "the fork's archive is loaded")
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	require.Empty(t, i.searchReader.matches, "the copied summary never matches")

@@ -226,16 +226,64 @@ func TestSearchReaderNoMatchOpensOnLastMessage(t *testing.T) {
 	i, _ := readerFixture(t)
 	i.openSearchReader(readerItem(i), searchReaderTarget{terms: []string{"zzzmissing"}, focus: -1})
 	waitReader(t, i)
+	requireReaderReady(t, i)
 	i.mu.Lock()
-	ready, matches := i.searchReader != nil && i.searchReader.ready, i.searchReader.matches
+	matches := i.searchReader.matches
 	i.mu.Unlock()
-	require.True(t, ready, "a session without a match still previews")
 	require.Empty(t, matches)
-	require.Contains(t, i.statusOK, "no match")
-	require.Empty(t, i.statusErr)
+	require.Contains(t, readerNote(i), "no match")
+	require.Empty(t, i.statusErr, "preview notes stay in the preview")
+	require.Empty(t, i.statusOK)
 	require.True(t, readerVisible(i, "watcher refactored at last"), "opens on the last message")
 	frame := readerFrame(i)
 	require.NotContains(t, stripANSIBytes(frame[0]), "/")
+	require.Contains(t, stripANSIBytes(frame[1]), "no match")
+
+	// A resize keeps the view on the last message.
+	i.mu.Lock()
+	i.searchReader.top = 0
+	i.renderSearchReaderLocked(tui.Dark, 40, 20)
+	i.mu.Unlock()
+	driveFinderLoop(t, i, func() bool {
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		return i.searchReader.width == 40 && !i.searchReader.building
+	})
+	i.mu.Lock()
+	lines := i.renderSearchReaderLocked(tui.Dark, 40, 20)
+	i.mu.Unlock()
+	require.Contains(t, stripANSIBytes(strings.Join(lines, "\n")), "at last")
+}
+
+// requireReaderReady fails unless a preview finished its first build.
+func requireReaderReady(t *testing.T, i *Interactive) {
+	t.Helper()
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	require.NotNil(t, i.searchReader)
+	require.True(t, i.searchReader.ready)
+}
+
+func TestSearchReaderRejectsUnmanagedPath(t *testing.T) {
+	i, _ := readerFixture(t)
+	// A valid session file outside the sessions root, as from a stale index.
+	stray := newTreeTestSession(t, t.TempDir(), "/elsewhere", []provider.Message{jumpTextMsg(provider.RoleUser, "secret")})
+	i.openSearchReader(finderItem{Key: stray}, searchReaderTarget{terms: []string{"secret"}, focus: -1})
+	waitReader(t, i)
+	require.Nil(t, i.searchReader)
+	require.Contains(t, i.statusErr, "preview: cannot read session")
+}
+
+func TestSearchReaderRepeatedAltEnterDoesNotOpen(t *testing.T) {
+	i, _ := readerFixture(t)
+	openReader(t, i, []string{"refacto"}, 20)
+	before := i.SessionID()
+	// The client mock fails the test on any resume call.
+	for _, k := range []tui.Key{{Kind: tui.KeyEnter, Alt: true}, {Kind: tui.KeyRune, Rune: '\r', Alt: true}} {
+		i.handleSearchReaderKey(k)
+		requireReaderReady(t, i)
+	}
+	require.Equal(t, before, i.SessionID())
 }
 
 func TestSearchReaderUnreadableFileReportsError(t *testing.T) {
@@ -354,13 +402,13 @@ func TestSearchReaderStripsInlineImages(t *testing.T) {
 func TestSearchReaderCompactedHitWithoutOtherMatch(t *testing.T) {
 	i, _ := readerFixture(t)
 	hit := &sessionindex.HitRef{Fingerprint: 12345, MsgSeq: 1, TotalMsgs: 100}
-	i.openSearchReader(readerItem(i), searchReaderTarget{terms: []string{"zzznomatch"}, hit: hit})
+	i.openSearchReader(readerItem(i), searchReaderTarget{terms: []string{"zzznomatch"}, focus: -1, hit: hit})
 	waitReader(t, i)
 	_, ok := readerCur(i)
 	require.False(t, ok)
-	require.NotNil(t, i.searchReader, "still previews the session")
-	require.Empty(t, i.statusErr)
-	require.Contains(t, i.statusOK, "match is no longer in the session history")
+	requireReaderReady(t, i)
+	require.Contains(t, readerNote(i), "match is no longer in the session history")
+	require.True(t, readerVisible(i, "watcher refactored at last"), "without other matches, opens on the end")
 }
 
 func TestSearchReaderConfirmationTakesOverKeysAndScreen(t *testing.T) {

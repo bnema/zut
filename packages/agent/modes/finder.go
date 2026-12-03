@@ -75,7 +75,7 @@ type finderAction struct {
 	Gen    uint64
 	Query  finderQuery
 	Item   finderItem
-	Hit    int    // index into Item.Hits, -1 when the item has no hits
+	Hit    int    // Preview: index into Item.Hits, -1 when the item has no hits
 	Title  string // new title for Rename
 }
 
@@ -333,7 +333,7 @@ func (m *finderModel) HandleKey(k tui.Key) finderAction {
 		m.mode = finderModeList
 		if k.Kind == tui.KeyRune && (k.Rune == 'y' || k.Rune == 'Y') && !k.Ctrl && !k.Alt {
 			if item, ok := m.selected(); ok {
-				return finderAction{Kind: finderActionDelete, Item: item, Hit: m.hitIndex(item)}
+				return finderAction{Kind: finderActionDelete, Item: item}
 			}
 		}
 		return finderAction{}
@@ -344,11 +344,10 @@ func (m *finderModel) HandleKey(k tui.Key) finderAction {
 		return finderAction{Kind: finderActionClose}
 	case tui.KeyEnter:
 		if item, ok := m.selected(); ok {
-			kind := finderActionOpen
 			if k.Alt {
-				kind = finderActionPreview
+				return finderAction{Kind: finderActionPreview, Item: item, Hit: m.hitIndex(item)}
 			}
-			return finderAction{Kind: kind, Item: item, Hit: m.hitIndex(item)}
+			return finderAction{Kind: finderActionOpen, Item: item}
 		}
 	case tui.KeyCtrlR:
 		m.startRename()

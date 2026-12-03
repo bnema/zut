@@ -244,7 +244,7 @@ func TestFinderResumeEscDropsPendingJump(t *testing.T) {
 	require.Nil(t, i.pendingFinderJump)
 }
 
-func TestFinderPortSwitchRunsJumpAfterHydrate(t *testing.T) {
+func TestFinderPortSwitchCompletesAfterHeldAttach(t *testing.T) {
 	cwd, other := t.TempDir(), t.TempDir()
 	i, client, root := newFinderExecPort(t, cwd)
 	path := newTreeTestSession(t, root, other, finderExecMessages())
@@ -345,12 +345,11 @@ func TestFinderOpenCurrentSessionClosesFinder(t *testing.T) {
 func TestFinderOpenCurrentLiveSessionClosesFinder(t *testing.T) {
 	cwd := t.TempDir()
 	root := t.TempDir()
+	// A different file than the attached one: only the live id matches.
 	path := newTreeTestSession(t, root, cwd, finderExecMessages())
 	i, _, _, _ := newTreePortInteractive(t, root, cwd, finderExecMessages())
 	i.cfg.Theme, i.cfg.Terminal, i.cfg.CWD = tui.Dark, &alertTestTerminal{}, cwd
-	i.mu.Lock()
-	i.portInfo.SessionPath = path
-	i.mu.Unlock()
+	require.False(t, i.isCurrentFinderSession(path))
 	i.finder = newFinderModel(cwd)
 	finderSearchQuery(t, i, "refacto")
 
@@ -358,6 +357,8 @@ func TestFinderOpenCurrentLiveSessionClosesFinder(t *testing.T) {
 	item := finderExecItem(path)
 	item.Live, item.LiveID, item.LiveCWD = true, string(i.SessionID()), cwd
 	i.finderOpenItem(item)
+	require.Empty(t, i.loopCalls)
+	require.False(t, i.finderResume.Active())
 	require.Nil(t, i.searchReader)
 	require.Nil(t, i.pendingFinderJump)
 	require.False(t, i.finder.Active())
@@ -497,35 +498,51 @@ func TestFinderPortResumeKeepsLiveJail(t *testing.T) {
 
 func ptrBool(v bool) *bool { return &v }
 
-func TestFinderPreviewDoesNotSwitchThenEnterOpens(t *testing.T) {
+// finderExecTwoHits is finderExecItem with hits on messages 1 and 3.
+func finderExecTwoHits(path string) finderItem {
+	msgs := finderExecMessages()
+	item := finderItem{Key: path, Label: "proj · picked"}
+	for _, seq := range []int{1, 3} {
+		ref := sessionindex.HitRef{Path: path, MsgSeq: seq, TotalMsgs: len(msgs), Fingerprint: core.MessageTextFingerprint(msgs[seq])}
+		item.Hits = append(item.Hits, finderHit{Ref: ref})
+	}
+	return item
+}
+
+func TestFinderPreviewKeysDoNotSwitchThenEnterOpens(t *testing.T) {
 	cwd := t.TempDir()
 	i, client, root := newFinderExecPort(t, cwd)
 	path := newTreeTestSession(t, root, cwd, finderExecMessages())
 	before := i.SessionID()
-	finderSearchQuery(t, i, "refacto")
-	item := finderExecItem(path)
-	item.Label = "proj · picked"
+	i.finder = openFinderWithItems(t, finderExecTwoHits(path))
+	finderRunes(i.finder, "refacto")
+	act := i.finder.Refresh()
+	require.True(t, i.finder.ApplyResults(act.Gen, act.TabID, finderResults{Items: []finderItem{finderExecTwoHits(path)}}, nil))
+	ctx := context.Background()
 
-	// The client mock fails the test on any resume call.
-	i.finderPreviewItem(item, 0)
+	// The first hit (message 1) is selected; the tail is message 4, so the
+	// preview must follow the hit, not the default focus. The client mock
+	// fails the test on any resume call.
+	i.handleKey(ctx, tui.Key{Kind: tui.KeyEnter, Alt: true})
 	waitReader(t, i)
 	cur, ok := readerCur(i)
 	require.True(t, ok)
-	require.Equal(t, 3, cur, "opens on the hit")
+	require.Equal(t, 1, cur, "opens on the selected hit")
 	require.Equal(t, before, i.SessionID(), "preview never switches")
 	require.True(t, i.finder.Active(), "the finder stays open underneath")
-	require.Contains(t, stripANSIBytes(readerFrame(i)[0]), "preview · proj · picked · refacto · 2/2")
+	require.Contains(t, stripANSIBytes(readerFrame(i)[0]), "preview · proj · picked · refacto · 1/2")
 
-	// Esc returns to the finder.
-	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyEsc})
+	// Esc returns to the finder with its query and selection.
+	i.handleKey(ctx, tui.Key{Kind: tui.KeyEsc})
 	require.Nil(t, i.searchReader)
 	require.True(t, i.finder.Active())
+	require.Equal(t, "refacto", i.finder.Query())
 
 	// Enter in the preview opens the session like Enter in the finder.
-	i.finderPreviewItem(item, 0)
+	i.handleKey(ctx, tui.Key{Kind: tui.KeyRune, Rune: '\r', Alt: true})
 	waitReader(t, i)
 	specs := expectFinderPortResume(t, client, cwd)
-	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyEnter})
+	i.handleKey(ctx, tui.Key{Kind: tui.KeyEnter})
 	require.Nil(t, i.searchReader)
 	require.False(t, i.finder.Active())
 	runLoopCall(t, i)
@@ -535,13 +552,17 @@ func TestFinderPreviewDoesNotSwitchThenEnterOpens(t *testing.T) {
 	require.Nil(t, i.searchReader)
 }
 
-func TestFinderAltEnterKeyOpensPreview(t *testing.T) {
+func TestFinderEnterKeyOpensWithoutPreview(t *testing.T) {
 	cwd := t.TempDir()
-	i, _, root := newFinderExecPort(t, cwd)
+	i, client, root := newFinderExecPort(t, cwd)
 	path := newTreeTestSession(t, root, cwd, finderExecMessages())
-	i.finder = openFinderWithItems(t, finderExecItem(path))
-	i.handleFinderKey(context.Background(), tui.Key{Kind: tui.KeyRune, Rune: '\r', Alt: true})
-	waitReader(t, i)
-	require.NotNil(t, i.searchReader)
-	require.True(t, i.finder.Active())
+	i.finder = openFinderWithItems(t, finderExecTwoHits(path))
+	specs := expectFinderPortResume(t, client, cwd)
+	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyEnter})
+	runLoopCall(t, i)
+	require.Equal(t, path, (<-specs).ResumePath)
+	finishPortSwitch(t, i)
+	require.Equal(t, session.ID("target"), i.SessionID())
+	require.Nil(t, i.searchReader)
+	require.False(t, i.finder.Active())
 }

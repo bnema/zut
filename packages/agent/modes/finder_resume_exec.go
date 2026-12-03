@@ -32,8 +32,8 @@ func (i *Interactive) finderOpenItem(item finderItem) {
 	}
 	i.mu.Unlock()
 	if i.isCurrentFinderSession(item.Key) || (item.Live && item.LiveID != "" && session.ID(item.LiveID) == i.SessionID()) {
+		// Already open: nothing to resume.
 		i.closeFinder()
-		i.finderJumpHere(jump)
 		return
 	}
 	if item.Live {
@@ -108,8 +108,8 @@ func (i *Interactive) isCurrentFinderSession(path string) bool {
 	return cur != "" && path != "" && normalizedSessionPath(cur) == normalizedSessionPath(path)
 }
 
-// finderJumpHere completes jump in the current session without reloading it.
-func (i *Interactive) finderJumpHere(jump *pendingFinderJump) {
+// finderOpenHere completes jump in the current session without reloading it.
+func (i *Interactive) finderOpenHere(jump *pendingFinderJump) {
 	cur := i.currentSessionPath()
 	jump.path = cur
 	i.mu.Lock()
@@ -142,7 +142,7 @@ func (i *Interactive) finderExecuteResume(plan resumePlan, choice resumeChoice) 
 		if jump == nil {
 			jump = &pendingFinderJump{}
 		}
-		i.finderJumpHere(jump)
+		i.finderOpenHere(jump)
 		return
 	}
 	attach := choice == resumeChoiceAttach || (choice == resumeChoiceResume && plan.Live && plan.LiveID != "")
@@ -227,11 +227,8 @@ func (i *Interactive) runPendingFinderJump(current string) {
 		return
 	}
 	i.mu.Unlock()
-	if current == "" ||
+	if jump.note == "" || current == "" ||
 		normalizedSessionPath(current) != normalizedSessionPath(jump.path) {
-		return
-	}
-	if jump.note == "" {
 		return
 	}
 	i.mu.Lock()

@@ -1061,7 +1061,7 @@ func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult)
 	case sessionResultKeepCurrent:
 		i.statusErr, i.statusOK = "", ""
 		i.mu.Unlock()
-		// Already in the target session: jump without a switch.
+		// Already in the target session: complete the open without a switch.
 		i.runPendingFinderJump(i.currentSessionPath())
 		i.invalidate()
 		return false

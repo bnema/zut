@@ -15,7 +15,7 @@ import (
 const (
 	finderSplitMinWidth   = 100 // side-by-side list and preview
 	finderPreviewMinWidth = 50  // below this: list plus one preview line
-	finderFooterHelp      = "tab source · ↑↓ pick · ^n/^p hit · enter open · alt+enter preview · ^r rename · ^d delete · @here this dir · esc close"
+	finderFooterHelp      = "enter open · alt+enter preview · tab source · ↑↓ pick · ^n/^p hit · ^r rename · ^d delete · @here this dir · esc close"
 )
 
 // finderLayout is the row budget of one Render call.

@@ -34,11 +34,14 @@ func (m *finderModel) handleRenameKey(k tui.Key) finderAction {
 	case tui.KeyEsc, tui.KeyCtrlC:
 		m.mode, m.rename, m.renameKey = finderModeList, nil, ""
 	case tui.KeyEnter:
+		if k.Alt {
+			break // alt+enter is the preview key, not a save
+		}
 		title, key := string(m.rename), m.renameKey
 		m.mode, m.rename, m.renameKey = finderModeList, nil, ""
 		for _, item := range m.items {
 			if item.Key == key {
-				return finderAction{Kind: finderActionRename, Item: item, Hit: -1, Title: title}
+				return finderAction{Kind: finderActionRename, Item: item, Title: title}
 			}
 		}
 	case tui.KeyBackspace:
@@ -59,7 +62,7 @@ func (m *finderModel) handleRenameKey(k tui.Key) finderAction {
 	case tui.KeyPaste:
 		m.rename = append(m.rename, pickerPasteRunes(k.Paste)...)
 	case tui.KeyRune:
-		if !k.Ctrl && unicode.IsPrint(k.Rune) {
+		if !k.Ctrl && !k.Alt && unicode.IsPrint(k.Rune) {
 			m.rename = append(m.rename, k.Rune)
 		}
 	}

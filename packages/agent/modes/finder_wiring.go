@@ -67,12 +67,14 @@ func (i *Interactive) setFinderStatusErr(message string) {
 	i.invalidate()
 }
 
-// closeFinder closes the finder and cancels its in-flight search.
+// closeFinder closes the finder and its preview, and cancels their
+// in-flight work.
 func (i *Interactive) closeFinder() {
 	i.mu.Lock()
 	if i.finder != nil {
 		i.finder.Close()
 	}
+	i.closeSearchReaderLocked()
 	i.finderSnippets.reset()
 	i.finderCard.reset()
 	cancel := i.finderCancel
