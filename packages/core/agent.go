@@ -1799,11 +1799,17 @@ func (a *Agent) executeToolsWithObservations(ctx context.Context, msg provider.M
 			a.commitRulesUpdate(update)
 		}
 		if res.RetainSkill != nil && !res.IsError {
-			a.RetainSkill(*res.RetainSkill)
+			// Live retention and the persisted record share one timestamp, so
+			// fork replay keeps the same recency order.
+			loaded := *res.RetainSkill
+			if loaded.Used.IsZero() {
+				loaded.Used = time.Now().UTC()
+			}
+			a.RetainSkill(loaded)
 			if loadedSkills == nil {
 				loadedSkills = make(map[string]RetainedSkill)
 			}
-			loadedSkills[tc.ID] = RetainedSkill{Name: res.RetainSkill.Name, Path: res.RetainSkill.Path}
+			loadedSkills[tc.ID] = loaded
 		}
 		sink(EvToolResult{ID: tc.ID, Result: res})
 	}

@@ -283,6 +283,54 @@ func TestSkillsAtBranch(t *testing.T) {
 	}
 }
 
+// A repaired transcript can keep a tool message's loaded-skill record while
+// its result is missing or an error; replay must not retain those skills.
+func TestSkillsAtBranchRequiresSucceededResult(t *testing.T) {
+	at := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	loaded := loadedSkillsMeta(map[string]RetainedSkill{
+		"ok":      {Name: "kept", Used: at},
+		"failed":  {Name: "failed", Used: at},
+		"missing": {Name: "missing", Used: at},
+	})
+	messages := []provider.Message{
+		{Role: provider.RoleAssistant, Time: at, Content: []provider.Content{
+			provider.ToolCallBlock{ID: "ok", Name: "skill"},
+			provider.ToolCallBlock{ID: "failed", Name: "skill"},
+			provider.ToolCallBlock{ID: "missing", Name: "skill"},
+		}},
+		{Role: provider.RoleTool, Time: at, Meta: loaded, Content: []provider.Content{
+			provider.ToolResultBlock{CallID: "ok"},
+			provider.ToolResultBlock{CallID: "failed", IsError: true},
+		}},
+	}
+	if got := skillsAtBranch(SessionMeta{}, messages, 2, true); len(got) != 1 || got[0].Name != "kept" {
+		t.Fatalf("skills = %+v, want only kept", got)
+	}
+}
+
+// Replay dates each load with the time recorded when it ran, not the tool
+// message time, so a skill loaded before a later steering prompt stays older.
+func TestSkillsAtBranchUsesRecordedLoadTime(t *testing.T) {
+	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	steer := provider.Message{Role: provider.RoleUser, Time: base.Add(time.Minute), Meta: WithInvokedSkills(nil, []RetainedSkill{{Name: "steered"}})}
+	messages := []provider.Message{
+		{Role: provider.RoleAssistant, Time: base, Content: []provider.Content{provider.ToolCallBlock{ID: "s", Name: "skill"}}},
+		{Role: provider.RoleTool, Time: base.Add(2 * time.Minute), Content: []provider.Content{provider.ToolResultBlock{CallID: "s"}},
+			Meta: loadedSkillsMeta(map[string]RetainedSkill{"s": {Name: "loaded", Used: base}})},
+		steer,
+	}
+	got := skillsAtBranch(SessionMeta{}, messages, 3, true)
+	var loadedAt time.Time
+	for _, s := range got {
+		if s.Name == "loaded" {
+			loadedAt = s.Used
+		}
+	}
+	if !loadedAt.Equal(base) {
+		t.Fatalf("loaded used = %v, want %v (skills %+v)", loadedAt, base, got)
+	}
+}
+
 func TestRetainSkillKeepsPathAndRejectsLineBreaks(t *testing.T) {
 	agent := NewAgent(&compactLifecycleClient{}, "m", "system", Registry{})
 	first := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)

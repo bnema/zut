@@ -137,11 +137,18 @@ func (c *Controller) inputInvokedSkills(in Input) []core.RetainedSkill {
 }
 
 // appendInvokedSkills adds each skill of more to list unless list already
-// names it.
+// names it; a duplicate only fills a missing path, so a pinned skill's known
+// path survives a name-only /skill: invocation of the same skill.
 func appendInvokedSkills(list []core.RetainedSkill, more ...core.RetainedSkill) []core.RetainedSkill {
 	for _, s := range more {
-		if !slices.ContainsFunc(list, func(existing core.RetainedSkill) bool { return existing.Name == s.Name }) {
+		idx := slices.IndexFunc(list, func(existing core.RetainedSkill) bool { return existing.Name == s.Name })
+		switch {
+		case idx < 0:
 			list = append(list, s)
+		case list[idx].Path == "":
+			// Copy before writing: list may be shared with a queued input.
+			list = slices.Clone(list)
+			list[idx].Path = s.Path
 		}
 	}
 	return list

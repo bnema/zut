@@ -35,8 +35,9 @@ type RetainedSkill struct {
 const InvokedSkillsMetaKey = "zut_invoked_skills"
 
 // loadedSkillsMetaKey records, on a tool message, the skill each successful
-// skill tool call actually loaded, keyed by call ID. Replay uses it instead of
-// the call arguments, which may name an alias or have been rewritten.
+// skill tool call actually loaded, keyed by call ID, with the time it loaded.
+// Replay uses it instead of the call arguments, which may name an alias or
+// have been rewritten, and dates the use like live retention did.
 const loadedSkillsMetaKey = "zut_loaded_skills"
 
 // skillIdentity is the persisted identity of a used skill.
@@ -49,21 +50,17 @@ func loadedSkillsMeta(loaded map[string]RetainedSkill) map[string]string {
 	if len(loaded) == 0 {
 		return nil
 	}
-	ids := make(map[string]skillIdentity, len(loaded))
-	for id, s := range loaded {
-		ids[id] = skillIdentity{Name: s.Name, Path: s.Path}
-	}
-	raw, _ := json.Marshal(ids)
+	raw, _ := json.Marshal(loaded)
 	return map[string]string{loadedSkillsMetaKey: string(raw)}
 }
 
 // loadedSkills returns the skills a tool message records as loaded.
-func loadedSkills(message provider.Message) map[string]skillIdentity {
+func loadedSkills(message provider.Message) map[string]RetainedSkill {
 	raw := message.Meta[loadedSkillsMetaKey]
 	if message.Role != provider.RoleTool || raw == "" {
 		return nil
 	}
-	var ids map[string]skillIdentity
+	var ids map[string]RetainedSkill
 	if json.Unmarshal([]byte(raw), &ids) != nil {
 		return nil
 	}
@@ -320,11 +317,18 @@ func skillsAtBranch(parent SessionMeta, messages []provider.Message, limit int, 
 			continue
 		}
 		loaded := loadedSkills(segment[idx+1])
+		succeeded := succeededCalls(segment, idx)
 		for _, content := range message.Content {
-			if call, ok := content.(provider.ToolCallBlock); ok {
-				if s, found := loaded[call.ID]; found {
-					add(s, segment[idx+1].Time)
+			call, ok := content.(provider.ToolCallBlock)
+			if !ok || !succeeded[call.ID] {
+				continue
+			}
+			if s, found := loaded[call.ID]; found {
+				used := s.Used
+				if used.IsZero() {
+					used = segment[idx+1].Time
 				}
+				add(skillIdentity{Name: s.Name, Path: s.Path}, used)
 			}
 		}
 	}

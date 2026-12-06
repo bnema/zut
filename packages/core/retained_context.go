@@ -19,18 +19,18 @@ const retainedContextMarker = "retained_context"
 // retainedRulesMetaKey holds the rules registry as JSON ("null" when empty)
 // and retainedSkillsMetaKey the retained skills. The checkpoint already
 // includes the kept tail, so compaction marks each tail row with
-// retainedCoveredMetaKey and replay skips marked rows. The mark travels with
+// RetainedCoveredMetaKey and replay skips marked rows. The mark travels with
 // the row, so it stays exact when a branch copies only part of the tail.
 const (
 	retainedRulesMetaKey   = "retained_rules"
 	retainedSkillsMetaKey  = "retained_skills"
-	retainedCoveredMetaKey = "retained_covered"
+	RetainedCoveredMetaKey = "retained_covered"
 )
 
 // reservedStateMetaKeys are written only by core. Hosts strip them from
 // caller-supplied metadata so a message cannot forge a checkpoint or retain a
 // skill.
-var reservedStateMetaKeys = []string{retainedContextMarker, retainedRulesMetaKey, retainedSkillsMetaKey, retainedCoveredMetaKey, InvokedSkillsMetaKey, loadedSkillsMetaKey}
+var reservedStateMetaKeys = []string{retainedContextMarker, retainedRulesMetaKey, retainedSkillsMetaKey, RetainedCoveredMetaKey, InvokedSkillsMetaKey, loadedSkillsMetaKey}
 
 // StripReservedStateMeta returns meta without the keys core reserves for
 // retained state, copying it only when a key is present.
@@ -124,7 +124,7 @@ func checkpointState(meta map[string]string, rules []Rule, skills []RetainedSkil
 		for k, v := range message.Meta {
 			next[k] = v
 		}
-		next[retainedCoveredMetaKey] = "true"
+		next[RetainedCoveredMetaKey] = "true"
 		message.Meta = next
 		marked[idx] = message
 	}
@@ -134,7 +134,7 @@ func checkpointState(meta map[string]string, rules []Rule, skills []RetainedSkil
 // coveredByCheckpoint reports whether a compaction checkpoint already
 // includes message's effect on retained state.
 func coveredByCheckpoint(message provider.Message) bool {
-	return message.Meta[retainedCoveredMetaKey] == "true"
+	return message.Meta[RetainedCoveredMetaKey] == "true"
 }
 
 // succeededCalls returns the IDs of tool calls in segment[idx] that the
