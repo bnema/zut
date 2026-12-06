@@ -40,7 +40,7 @@ When asked to review code, ...
 | `name` | optional | skill identifier; defaults to the directory name |
 | `description` | required | one-line summary shown in the system prompt |
 | `disable-model-invocation` | optional | when `true`, hide the skill from the model's startup manifest; invoke it explicitly with `/skill:<name>` |
-| `rules` | optional | short list of the skill's standing rules; shown verbatim after context compaction (see [Skills after compaction](#skills-after-compaction)) |
+| `rules` | optional | short list of the skill's standing rules; shown verbatim after context compaction (see [Skills after compaction](#skills-after-compaction)). Use the block form (`- item` lines): the inline `[a, b]` form splits on every comma |
 | `allowed-tools` | optional | list of tool names the skill is meant to use; informational |
 | `permissions` | optional | per-tool patterns; informational |
 
@@ -239,15 +239,18 @@ builds from the skill files, newest first:
 - the `rules` frontmatter list when the skill has one;
 - otherwise the first ~6,000 characters of the body, marked as truncated.
 
-The section is limited to 16 skills and about 24,000 characters. Skills past
-the limit, or no longer discoverable, keep only their name and path. Every
-entry tells the model to reload the skill with the `skill` tool before work it
-covers, and not to repeat its one-time actions.
+The section holds the 16 most recently used skills; older ones are dropped.
+Its guidance is limited to about 24,000 characters: skills past that budget,
+or no longer discoverable, keep only their name and path. Every entry tells
+the model to reload the skill with the `skill` tool before work it covers, and
+not to repeat its one-time actions.
 
-The text is rebuilt from the current skill files at each compaction; no model
-rewrites it. Write `rules` as short, imperative lines that must hold for the
-whole session. The list of used skills is stored in the session file, survives
-resume, model swaps, and forks, and starts empty after `/clear`.
+The text comes from the skills zut loaded at startup or at the last tool
+refresh (for example `/reload-ext`); no model rewrites it. Edits to a
+`SKILL.md` apply after the next refresh. Write `rules` as short, imperative
+lines that must hold for the whole session. The list of used skills is stored
+in the session file, survives resume, model swaps, and forks, and starts empty
+after `/clear`.
 
 ## Writing good skills
 
