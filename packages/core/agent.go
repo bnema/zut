@@ -1686,6 +1686,7 @@ func (a *Agent) executeToolsWithObservations(ctx context.Context, msg provider.M
 	skipping := false
 	var results []provider.Content
 	var addedTools []string
+	var loadedSkills map[string]RetainedSkill
 	hadError := false
 	tools := a.ToolsSnapshot()
 
@@ -1799,6 +1800,10 @@ func (a *Agent) executeToolsWithObservations(ctx context.Context, msg provider.M
 		}
 		if res.RetainSkill != nil && !res.IsError {
 			a.RetainSkill(*res.RetainSkill)
+			if loadedSkills == nil {
+				loadedSkills = make(map[string]RetainedSkill)
+			}
+			loadedSkills[tc.ID] = RetainedSkill{Name: res.RetainSkill.Name, Path: res.RetainSkill.Path}
 		}
 		sink(EvToolResult{ID: tc.ID, Result: res})
 	}
@@ -1808,6 +1813,7 @@ func (a *Agent) executeToolsWithObservations(ctx context.Context, msg provider.M
 		Content:        results,
 		Time:           time.Now(),
 		AddedToolNames: addedTools,
+		Meta:           loadedSkillsMeta(loadedSkills),
 	}
 	dispatcher.flush()
 	return toolMessage, hadError, repetitionCallObservations(executed, toolMessage)

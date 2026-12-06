@@ -29,13 +29,46 @@ type RetainedSkill struct {
 }
 
 // InvokedSkillsMetaKey tags a user message with the skills it expands
-// (/skill: invocations and pinned skills), one name per line. Core retains
-// them when it appends the message, and fork replay reads them back.
+// (/skill: invocations and pinned skills) as a JSON list of name and path.
+// Core retains them when it appends the message, and fork replay reads them
+// back.
 const InvokedSkillsMetaKey = "zut_invoked_skills"
 
-// skillToolName is the wire name of the skill loader tool. Core cannot import
-// packages/agent/skills, so it is repeated here for transcript replay.
-const skillToolName = "skill"
+// loadedSkillsMetaKey records, on a tool message, the skill each successful
+// skill tool call actually loaded, keyed by call ID. Replay uses it instead of
+// the call arguments, which may name an alias or have been rewritten.
+const loadedSkillsMetaKey = "zut_loaded_skills"
+
+// skillIdentity is the persisted identity of a used skill.
+type skillIdentity struct {
+	Name string `json:"name"`
+	Path string `json:"path,omitempty"`
+}
+
+func loadedSkillsMeta(loaded map[string]RetainedSkill) map[string]string {
+	if len(loaded) == 0 {
+		return nil
+	}
+	ids := make(map[string]skillIdentity, len(loaded))
+	for id, s := range loaded {
+		ids[id] = skillIdentity{Name: s.Name, Path: s.Path}
+	}
+	raw, _ := json.Marshal(ids)
+	return map[string]string{loadedSkillsMetaKey: string(raw)}
+}
+
+// loadedSkills returns the skills a tool message records as loaded.
+func loadedSkills(message provider.Message) map[string]skillIdentity {
+	raw := message.Meta[loadedSkillsMetaKey]
+	if message.Role != provider.RoleTool || raw == "" {
+		return nil
+	}
+	var ids map[string]skillIdentity
+	if json.Unmarshal([]byte(raw), &ids) != nil {
+		return nil
+	}
+	return ids
+}
 
 // validRetainedSkill reports whether s can be rendered and resolved: a
 // non-empty, single-line name and a single-line path. A line break would let
@@ -199,68 +232,72 @@ func (s *Session) UpdateSkills(skills []RetainedSkill) error {
 	return nil
 }
 
-// WithInvokedSkills returns meta with the invoked-skills tag set to names,
-// copying meta first. Empty names leave meta unchanged. Hosts tag a prompt
-// with it; core retains the skills when it appends the message.
-func WithInvokedSkills(meta map[string]string, names []string) map[string]string {
-	if len(names) == 0 {
+// WithInvokedSkills returns meta with the invoked-skills tag set to skills
+// (name and path; Used is ignored), copying meta first. Empty skills leave
+// meta unchanged. Hosts tag a prompt with it; core retains the skills when it
+// appends the message.
+func WithInvokedSkills(meta map[string]string, skills []RetainedSkill) map[string]string {
+	if len(skills) == 0 {
 		return meta
 	}
+	ids := make([]skillIdentity, 0, len(skills))
+	for _, s := range skills {
+		ids = append(ids, skillIdentity{Name: s.Name, Path: s.Path})
+	}
+	raw, _ := json.Marshal(ids)
 	out := make(map[string]string, len(meta)+1)
 	for k, v := range meta {
 		out[k] = v
 	}
-	out[InvokedSkillsMetaKey] = strings.Join(names, "\n")
+	out[InvokedSkillsMetaKey] = string(raw)
 	return out
 }
 
 // invokedSkills returns the skills a user message expands, from its tag.
-func invokedSkills(message provider.Message) []string {
-	if message.Role != provider.RoleUser {
-		return nil
-	}
+func invokedSkills(message provider.Message) []skillIdentity {
 	raw := message.Meta[InvokedSkillsMetaKey]
-	if raw == "" {
+	if message.Role != provider.RoleUser || raw == "" {
 		return nil
 	}
-	return strings.Split(raw, "\n")
+	var ids []skillIdentity
+	if json.Unmarshal([]byte(raw), &ids) != nil {
+		return nil
+	}
+	return ids
 }
 
 // retainInvokedSkills records the skills an appended user message expands.
 // It runs where the message is appended, before the next provider request,
 // so the record matches the transcript even if the session closes next.
 func (a *Agent) retainInvokedSkills(message provider.Message) {
-	for _, name := range invokedSkills(message) {
-		a.RetainSkill(RetainedSkill{Name: name, Used: message.Time.UTC()})
+	for _, s := range invokedSkills(message) {
+		a.RetainSkill(RetainedSkill{Name: s.Name, Path: s.Path, Used: message.Time.UTC()})
 	}
 }
 
 // skillsAtBranch keeps the parent's retained skills for a fork at the end of
 // the effective transcript. Any other fork, including one from an older
 // historical segment, replays the prefix like rulesAtBranch: it starts from
-// the last compaction checkpoint, then adds tagged user messages and
-// successful skill tool calls in transcript order. Adding a skill is
-// idempotent, so rows the checkpoint already covers are harmless. Paths come
-// from the parent's entry with the same name.
+// the last compaction checkpoint, skips rows that checkpoint covers, then
+// applies tagged user messages and the skills tool messages record as loaded,
+// in transcript order, with the same replace-and-bound rule as RetainSkill.
 func skillsAtBranch(parent SessionMeta, messages []provider.Message, limit int, historical bool) []RetainedSkill {
 	if limit >= len(messages) && !historical {
 		return cloneRetainedSkills(parent.Skills)
 	}
 	segment := messages[:max(0, min(limit, len(messages)))]
-	paths := make(map[string]string, len(parent.Skills))
-	for _, s := range parent.Skills {
-		paths[s.Name] = s.Path
-	}
 	var skills []RetainedSkill
-	add := func(name string, used time.Time) {
-		s := RetainedSkill{Name: name, Path: paths[name], Used: used.UTC()}
+	add := func(id skillIdentity, used time.Time) {
+		s := RetainedSkill{Name: id.Name, Path: id.Path, Used: used.UTC()}
 		if !validRetainedSkill(s) {
 			return
 		}
 		next := make([]RetainedSkill, 0, len(skills)+1)
 		for _, existing := range skills {
-			if existing.Name != name {
+			if existing.Name != s.Name {
 				next = append(next, existing)
+			} else if s.Path == "" {
+				s.Path = existing.Path
 			}
 		}
 		skills = boundRetainedSkills(append(next, s))
@@ -272,21 +309,22 @@ func skillsAtBranch(parent SessionMeta, messages []provider.Message, limit int, 
 			break
 		}
 	}
-	applied := planToolResults(segment)
-	for _, message := range segment {
-		for _, name := range invokedSkills(message) {
-			add(name, message.Time)
+	for idx, message := range segment {
+		if coveredByCheckpoint(message) {
+			continue
 		}
+		for _, s := range invokedSkills(message) {
+			add(s, message.Time)
+		}
+		if message.Role != provider.RoleAssistant || idx+1 >= len(segment) {
+			continue
+		}
+		loaded := loadedSkills(segment[idx+1])
 		for _, content := range message.Content {
-			call, ok := content.(provider.ToolCallBlock)
-			if !ok || call.Name != skillToolName || !applied[call.ID] {
-				continue
-			}
-			var raw struct {
-				Name string `json:"name"`
-			}
-			if json.Unmarshal(call.Arguments, &raw) == nil {
-				add(raw.Name, message.Time)
+			if call, ok := content.(provider.ToolCallBlock); ok {
+				if s, found := loaded[call.ID]; found {
+					add(s, segment[idx+1].Time)
+				}
 			}
 		}
 	}

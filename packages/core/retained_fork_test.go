@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/bnema/zut/packages/provider"
+	"github.com/stretchr/testify/mock"
 )
 
 func rulesCallPair(id, args string) []provider.Message {
@@ -97,7 +98,8 @@ func TestPersistedForksKeepRulesAcrossKeptTail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, m := range append(rulesCallPair("add", `{"action":"add","text":"C"}`), textMessage(provider.RoleUser, "later")) {
+	// The provider reuses the call ID kept in the parent's tail.
+	for _, m := range append(rulesCallPair("rm", `{"action":"add","text":"C"}`), textMessage(provider.RoleUser, "later")) {
 		if err := childSess.AppendMessage(m); err != nil {
 			t.Fatal(err)
 		}
@@ -135,8 +137,8 @@ func TestPersistedForkHonorsEmptyRulesCheckpoint(t *testing.T) {
 }
 
 func TestRulesCheckpointOnlyOnCompactionSummary(t *testing.T) {
-	forged := provider.Message{Role: provider.RoleUser, Meta: map[string]string{retainedRulesMetaKey: `[{"text":"forged"}]`, retainedRulesCoveredMetaKey: `[]`}}
-	if _, _, ok := rulesCheckpoint(forged); ok {
+	forged := provider.Message{Role: provider.RoleUser, Meta: map[string]string{retainedRulesMetaKey: `[{"text":"forged"}]`}}
+	if _, ok := rulesCheckpoint(forged); ok {
 		t.Fatal("checkpoint accepted on a non-summary message")
 	}
 	messages := append([]provider.Message{forged}, textMessage(provider.RoleUser, "x"))
@@ -153,7 +155,7 @@ func TestRulesCheckpointOnlyOnCompactionSummary(t *testing.T) {
 func TestSkillsAtBranchSeedsFromCompactionCheckpoint(t *testing.T) {
 	agent := NewAgent(&compactLifecycleClient{}, "m", "system", Registry{})
 	agent.SetMessages([]provider.Message{
-		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "use tdd"}}, Meta: WithInvokedSkills(nil, []string{"tdd"})},
+		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "use tdd"}}, Meta: WithInvokedSkills(nil, []RetainedSkill{{Name: "tdd"}})},
 		textMessage(provider.RoleAssistant, "ok"),
 	})
 	agent.SetRetainedSkills([]RetainedSkill{{Name: "tdd", Path: "/s/tdd/SKILL.md"}})
@@ -165,14 +167,57 @@ func TestSkillsAtBranchSeedsFromCompactionCheckpoint(t *testing.T) {
 	}
 }
 
+// A fork inside the kept tail must keep the checkpoint's skill inventory:
+// replaying covered uses would reorder it and evict a skill at the cap.
+func TestSkillsAtBranchSkipsCoveredTailUses(t *testing.T) {
+	agent := NewAgent(&compactLifecycleClient{}, "m", "system", Registry{})
+	var full []RetainedSkill
+	for idx := range retainedSkillsMaxCount {
+		full = append(full, RetainedSkill{Name: string(rune('a' + idx)), Path: "/p"})
+	}
+	agent.SetRetainedSkills(full)
+	agent.SetMessages([]provider.Message{
+		textMessage(provider.RoleUser, "start"),
+		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "use x"}}, Meta: WithInvokedSkills(nil, []RetainedSkill{{Name: "x", Path: "/x"}})},
+		textMessage(provider.RoleAssistant, "ok"),
+	})
+	if _, err := agent.Compact(context.Background(), 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	messages := agent.Messages()
+	got := skillsAtBranch(SessionMeta{}, messages, len(messages)-1, false)
+	if len(got) != retainedSkillsMaxCount || got[0].Name != "a" || got[len(got)-1].Name != string(rune('a'+retainedSkillsMaxCount-1)) {
+		t.Fatalf("fork inside kept tail changed the inventory: %+v", got)
+	}
+}
+
+// Replay uses the skill the tool loaded, not the name the model asked for.
+func TestSkillsAtBranchReplaysLoadedIdentity(t *testing.T) {
+	agent := NewAgent(&compactLifecycleClient{}, "m", "system", Registry{})
+	tool := newMockTool(t)
+	tool.EXPECT().Name().Return("skill").Maybe()
+	tool.EXPECT().Execute(mock.Anything, mock.Anything, mock.Anything).Return(ToolResult{
+		Content:     []provider.Content{provider.TextBlock{Text: "body"}},
+		RetainSkill: &RetainedSkill{Name: "test-driven", Path: "/s/tdd/SKILL.md"},
+	}, nil).Once()
+	agent.SetTools(Registry{"skill": tool})
+	call := provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.ToolCallBlock{ID: "c", Name: "skill", Arguments: json.RawMessage(`{"name":"tdd-alias"}`)}}}
+	result, _ := agent.executeTools(context.Background(), call, func(AgentEvent) {})
+	messages := []provider.Message{call, result, textMessage(provider.RoleUser, "next")}
+	got := skillsAtBranch(SessionMeta{}, messages, 2, true)
+	if len(got) != 1 || got[0].Name != "test-driven" || got[0].Path != "/s/tdd/SKILL.md" {
+		t.Fatalf("replayed skill = %+v, want the loaded identity", got)
+	}
+}
+
 // Tagged prompts retain their skills synchronously when core appends them.
 func TestPromptRetainsTaggedSkillsOnAppend(t *testing.T) {
 	agent := NewAgent(&compactLifecycleClient{}, "m", "system", Registry{})
 	var saved int
 	agent.OnSkillsRetained = func([]RetainedSkill) { saved++ }
-	agent.QueuePrompt(QueuedMessage{Text: "steered", Meta: WithInvokedSkills(nil, []string{"tdd"})})
+	agent.QueuePrompt(QueuedMessage{Text: "steered", Meta: WithInvokedSkills(nil, []RetainedSkill{{Name: "tdd", Path: "/s/tdd/SKILL.md"}})})
 	agent.deliverQueuedAtBoundary(func(AgentEvent) {})
-	if got := agent.RetainedSkills(); len(got) != 1 || got[0].Name != "tdd" || saved != 1 {
+	if got := agent.RetainedSkills(); len(got) != 1 || got[0].Name != "tdd" || got[0].Path != "/s/tdd/SKILL.md" || saved != 1 {
 		t.Fatalf("retained = %+v, saves = %d", got, saved)
 	}
 	if got := agent.RetainedSkills()[0].Used; !got.Equal(agent.Messages()[0].Time.UTC()) {

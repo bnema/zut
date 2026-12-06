@@ -176,9 +176,9 @@ func (a *Agent) compact(ctx context.Context, keepTail int, textSink func(delta s
 	tail = repairOrphanedToolResults(tail)
 
 	// One registry snapshot feeds both the visible block and the fork
-	// checkpoint. It already includes rules calls in the kept tail.
+	// checkpoint. It already includes the kept tail, whose rows are marked.
 	rules := a.CurrentRules()
-	checkpointState(synthetic.Meta, rules, a.RetainedSkills(), tail)
+	tail = checkpointState(synthetic.Meta, rules, a.RetainedSkills(), tail)
 
 	// Carry agent-owned state over the compaction boundary verbatim. It is
 	// rebuilt from state rather than summarized, so repeated compactions cannot

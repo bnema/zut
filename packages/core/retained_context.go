@@ -16,20 +16,21 @@ const retainedContextMarker = "retained_context"
 // Compaction checkpoints agent state on the summary message, which every
 // compaction writes. A branch that forks after a compaction seeds its state
 // from it, because the calls that built that state were summarized away.
-// retainedRulesMetaKey holds the rules registry as JSON ("null" when empty);
-// retainedRulesCoveredMetaKey lists, as JSON, the IDs of rules calls in the
-// kept tail that the registry already includes, so replay skips them.
-// retainedSkillsMetaKey holds the retained skills as JSON.
+// retainedRulesMetaKey holds the rules registry as JSON ("null" when empty)
+// and retainedSkillsMetaKey the retained skills. The checkpoint already
+// includes the kept tail, so compaction marks each tail row with
+// retainedCoveredMetaKey and replay skips marked rows. The mark travels with
+// the row, so it stays exact when a branch copies only part of the tail.
 const (
-	retainedRulesMetaKey        = "retained_rules"
-	retainedRulesCoveredMetaKey = "retained_rules_covered"
-	retainedSkillsMetaKey       = "retained_skills"
+	retainedRulesMetaKey   = "retained_rules"
+	retainedSkillsMetaKey  = "retained_skills"
+	retainedCoveredMetaKey = "retained_covered"
 )
 
 // reservedStateMetaKeys are written only by core. Hosts strip them from
 // caller-supplied metadata so a message cannot forge a checkpoint or retain a
 // skill.
-var reservedStateMetaKeys = []string{retainedContextMarker, retainedRulesMetaKey, retainedRulesCoveredMetaKey, retainedSkillsMetaKey, InvokedSkillsMetaKey}
+var reservedStateMetaKeys = []string{retainedContextMarker, retainedRulesMetaKey, retainedSkillsMetaKey, retainedCoveredMetaKey, InvokedSkillsMetaKey, loadedSkillsMetaKey}
 
 // StripReservedStateMeta returns meta without the keys core reserves for
 // retained state, copying it only when a key is present.
@@ -108,23 +109,48 @@ func (a *Agent) retainedContextMessage(rules []Rule) (provider.Message, bool) {
 	}, true
 }
 
-// checkpointState records rules and skills on a compaction summary's meta.
-// The IDs of rules calls in tail are marked as covered by the registry.
-func checkpointState(meta map[string]string, rules []Rule, skills []RetainedSkill, tail []provider.Message) {
-	covered := []string{}
-	for _, message := range tail {
-		for _, content := range message.Content {
-			if call, ok := content.(provider.ToolCallBlock); ok && call.Name == rulesToolName && call.ID != "" {
-				covered = append(covered, call.ID)
-			}
-		}
-	}
+// checkpointState records rules and skills on a compaction summary's meta and
+// returns tail with every row marked as covered by that checkpoint. Meta maps
+// are copied, never mutated, because tail rows share them with the old
+// transcript.
+func checkpointState(meta map[string]string, rules []Rule, skills []RetainedSkill, tail []provider.Message) []provider.Message {
 	rawRules, _ := json.Marshal(rules)
-	rawCovered, _ := json.Marshal(covered)
 	rawSkills, _ := json.Marshal(skills)
 	meta[retainedRulesMetaKey] = string(rawRules)
-	meta[retainedRulesCoveredMetaKey] = string(rawCovered)
 	meta[retainedSkillsMetaKey] = string(rawSkills)
+	marked := make([]provider.Message, len(tail))
+	for idx, message := range tail {
+		next := make(map[string]string, len(message.Meta)+1)
+		for k, v := range message.Meta {
+			next[k] = v
+		}
+		next[retainedCoveredMetaKey] = "true"
+		message.Meta = next
+		marked[idx] = message
+	}
+	return marked
+}
+
+// coveredByCheckpoint reports whether a compaction checkpoint already
+// includes message's effect on retained state.
+func coveredByCheckpoint(message provider.Message) bool {
+	return message.Meta[retainedCoveredMetaKey] == "true"
+}
+
+// succeededCalls returns the IDs of tool calls in segment[idx] that the
+// immediately following tool message answered without error. Pairing each
+// call with its own result keeps replay exact when a provider reuses IDs.
+func succeededCalls(segment []provider.Message, idx int) map[string]bool {
+	if idx+1 >= len(segment) || segment[idx+1].Role != provider.RoleTool {
+		return nil
+	}
+	ok := make(map[string]bool)
+	for _, content := range segment[idx+1].Content {
+		if result, isResult := content.(provider.ToolResultBlock); isResult && result.CallID != "" {
+			ok[result.CallID] = !result.IsError
+		}
+	}
+	return ok
 }
 
 // isCompactionSummary reports whether message is the synthetic summary a
@@ -133,26 +159,17 @@ func isCompactionSummary(message provider.Message) bool {
 	return message.Role == provider.RoleUser && message.Meta["compaction"] == "true"
 }
 
-// rulesCheckpoint returns the rules registry a compaction summary recorded
-// and the IDs of later rules calls it already includes. ok is false when
-// message carries no readable checkpoint.
-func rulesCheckpoint(message provider.Message) (rules []Rule, covered map[string]bool, ok bool) {
+// rulesCheckpoint returns the rules registry a compaction summary recorded.
+// ok is false when message carries no readable checkpoint.
+func rulesCheckpoint(message provider.Message) (rules []Rule, ok bool) {
 	if !isCompactionSummary(message) {
-		return nil, nil, false
+		return nil, false
 	}
 	raw, found := message.Meta[retainedRulesMetaKey]
 	if !found || json.Unmarshal([]byte(raw), &rules) != nil {
-		return nil, nil, false
+		return nil, false
 	}
-	var ids []string
-	if json.Unmarshal([]byte(message.Meta[retainedRulesCoveredMetaKey]), &ids) != nil {
-		return nil, nil, false
-	}
-	covered = make(map[string]bool, len(ids))
-	for _, id := range ids {
-		covered[id] = true
-	}
-	return normalizeRules(rules), covered, true
+	return normalizeRules(rules), true
 }
 
 // skillsCheckpoint returns the retained skills a compaction summary recorded.

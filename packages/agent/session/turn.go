@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -311,16 +310,12 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 		in.invokedSkills = c.inputInvokedSkills(in)
 		if c.skillPinsPending(in) {
 			raw := in.Text
-			var pinned []string
+			var pinned []core.RetainedSkill
 			in.Text, pinned = c.consumeSkillPins(raw)
 			if in.Text != raw {
 				in.skillPinsRaw = &raw
 			}
-			for _, name := range pinned {
-				if !slices.Contains(in.invokedSkills, name) {
-					in.invokedSkills = append(in.invokedSkills, name)
-				}
-			}
+			in.invokedSkills = appendInvokedSkills(in.invokedSkills, pinned...)
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -502,13 +497,9 @@ func (c *Controller) startQueued() {
 	// item's /skill: invocation before the batch becomes one prompt.
 	merged := mergeQueued(taken)
 	if len(taken) > 1 {
-		merged.invokedSkills = []string{}
+		merged.invokedSkills = []core.RetainedSkill{}
 		for _, q := range taken {
-			for _, name := range c.inputInvokedSkills(q.Input) {
-				if !slices.Contains(merged.invokedSkills, name) {
-					merged.invokedSkills = append(merged.invokedSkills, name)
-				}
-			}
+			merged.invokedSkills = appendInvokedSkills(merged.invokedSkills, c.inputInvokedSkills(q.Input)...)
 		}
 	}
 	if e := c.startTurn(merged); e != nil {

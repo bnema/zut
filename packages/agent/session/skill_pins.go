@@ -3,9 +3,11 @@ package session
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/bnema/zut/packages/agent/skills"
+	"github.com/bnema/zut/packages/core"
 )
 
 // SkillPinsRawMetaKey stores the original text of a prompt expanded with pinned skills.
@@ -117,27 +119,32 @@ func (c *Controller) skillPinsHoldSteer(in Input) bool {
 	return c.pins.view != nil && len(c.pins.view.Pending) > 0
 }
 
-// invokedSkillNames returns the skill that a /skill: invocation in in
-// expands, read before queue merging or pinned skills rewrite its text. Only
-// genuine user input counts. The slice is never nil, so callers can tell a
-// read input from an unread one. Actor only.
-func (c *Controller) invokedSkillNames(in Input) []string {
-	names := []string{}
-	if c.skillPinsEligible(in) {
-		if name := skills.InvokedSkillName(in.Text); name != "" {
-			names = append(names, name)
-		}
-	}
-	return names
-}
-
-// inputInvokedSkills returns the invocations already recorded on in, or reads
-// them from its text. Actor only.
-func (c *Controller) inputInvokedSkills(in Input) []string {
+// inputInvokedSkills returns the skills recorded on in, or the skill that a
+// /skill: invocation in its text expands, read before queue merging or pinned
+// skills rewrite the text. Only genuine user input counts. The slice is never
+// nil, so callers can tell a read input from an unread one. Actor only.
+func (c *Controller) inputInvokedSkills(in Input) []core.RetainedSkill {
 	if in.invokedSkills != nil {
 		return in.invokedSkills
 	}
-	return c.invokedSkillNames(in)
+	out := []core.RetainedSkill{}
+	if c.skillPinsEligible(in) {
+		if name := skills.InvokedSkillName(in.Text); name != "" {
+			out = append(out, core.RetainedSkill{Name: name})
+		}
+	}
+	return out
+}
+
+// appendInvokedSkills adds each skill of more to list unless list already
+// names it.
+func appendInvokedSkills(list []core.RetainedSkill, more ...core.RetainedSkill) []core.RetainedSkill {
+	for _, s := range more {
+		if !slices.ContainsFunc(list, func(existing core.RetainedSkill) bool { return existing.Name == s.Name }) {
+			list = append(list, s)
+		}
+	}
+	return list
 }
 
 // consumeSkillPins disarms the preload and returns text with the currently
@@ -146,9 +153,9 @@ func (c *Controller) inputInvokedSkills(in Input) []string {
 // text raw. Load failures and unavailable pins are also logged for headless
 // clients, which render no notes; per the session logging policy the log
 // carries only content-free data (an error category, a count). The pinned
-// skill names are returned so the prompt can be tagged with them; core
-// retains them when it appends the prompt. Actor only.
-func (c *Controller) consumeSkillPins(text string) (string, []string) {
+// skills are returned so the prompt can be tagged with them; core retains
+// them when it appends the prompt. Actor only.
+func (c *Controller) consumeSkillPins(text string) (string, []core.RetainedSkill) {
 	c.pins.armed = false
 	c.pins.view = nil
 	pins, err := c.deps.SkillStore.LoadSkillPins(c.deps.CWD)
@@ -164,9 +171,9 @@ func (c *Controller) consumeSkillPins(text string) (string, []string) {
 	if len(warnings) > 0 {
 		c.logger().Warn("pinned skills unavailable", "count", len(warnings))
 	}
-	names := make([]string, 0, len(selected))
+	pinned := make([]core.RetainedSkill, 0, len(selected))
 	for _, s := range selected {
-		names = append(names, s.Name)
+		pinned = append(pinned, skills.Retained(s))
 	}
-	return skills.PreloadPrompt(selected, text), names
+	return skills.PreloadPrompt(selected, text), pinned
 }

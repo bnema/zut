@@ -233,13 +233,18 @@ func TestSkillsAtBranch(t *testing.T) {
 	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 	at := func(minute int) time.Time { return base.Add(time.Duration(minute) * time.Minute) }
 	tagged := func(minute int, names ...string) provider.Message {
-		return provider.Message{Role: provider.RoleUser, Time: at(minute), Meta: WithInvokedSkills(nil, names)}
+		var skills []RetainedSkill
+		for _, name := range names {
+			skills = append(skills, RetainedSkill{Name: name, Path: "/" + name})
+		}
+		return provider.Message{Role: provider.RoleUser, Time: at(minute), Meta: WithInvokedSkills(nil, skills)}
 	}
 	// Timestamps run backwards on purpose: replay follows transcript order.
+	// Only s1 recorded a loaded skill; s2 failed and recorded nothing.
 	messages := []provider.Message{
 		tagged(9, "early"),
 		{Role: provider.RoleAssistant, Time: at(8), Content: []provider.Content{provider.ToolCallBlock{ID: "s1", Name: "skill", Arguments: json.RawMessage(`{"name":"reused"}`)}, provider.ToolCallBlock{ID: "s2", Name: "skill", Arguments: json.RawMessage(`{"name":"failed"}`)}}},
-		{Role: provider.RoleTool, Time: at(7), Content: []provider.Content{provider.ToolResultBlock{CallID: "s1"}, provider.ToolResultBlock{CallID: "s2", IsError: true}}},
+		{Role: provider.RoleTool, Time: at(7), Content: []provider.Content{provider.ToolResultBlock{CallID: "s1"}, provider.ToolResultBlock{CallID: "s2", IsError: true}}, Meta: loadedSkillsMeta(map[string]RetainedSkill{"s1": {Name: "reused", Path: "/reused"}})},
 		tagged(6, "late", "reused"),
 	}
 	parent := SessionMeta{Skills: []RetainedSkill{

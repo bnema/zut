@@ -268,7 +268,7 @@ type Input struct {
 	skillPinsRaw *string
 	// invokedSkills, once set, holds the /skill: invocations of the original
 	// inputs, so merging or deferring the input does not re-derive them.
-	invokedSkills []string
+	invokedSkills []core.RetainedSkill
 }
 
 // Sender is a terminal-free session contract payload.
