@@ -678,9 +678,12 @@ func TestCompactionTailIndicesSkipsRetainedContextHeader(t *testing.T) {
 	internal.Meta = map[string]string{"internal_context": "true"}
 	summary := text(provider.RoleUser, "## Context Summary (compacted)\n\nsummary")
 	summary.Meta = map[string]string{"compaction": "true"}
+	// Compaction marks kept tail rows; the mark must not hide the duplicate.
+	covered := tail
+	covered.Meta = map[string]string{"retained_covered": "true"}
 	segments := []core.SessionHistorySegment{
 		{Messages: []provider.Message{text(provider.RoleUser, "old"), tail}},
-		{Compacted: true, Messages: []provider.Message{internal, retained, summary, tail, text(provider.RoleUser, "new")}},
+		{Compacted: true, Messages: []provider.Message{internal, retained, summary, covered, text(provider.RoleUser, "new")}},
 	}
 	got := compactionTailIndices(segments, 1)
 	if len(got) != 1 || !got[3] {

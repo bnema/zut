@@ -1029,8 +1029,13 @@ func compactionTailIndices(segments []core.SessionHistorySegment, segmentIdx int
 		matched := true
 		for idx, prior := range previous[len(previous)-tailLen:] {
 			// Historical rows can recover provenance that an older compaction
-			// tail did not persist. Compare with only missing origin filled.
+			// tail did not persist. Compare with only missing origin filled,
+			// ignoring the covered mark compaction adds to kept rows.
 			next := provider.WithMessageOrigin(current[summary+1+idx], prior.Meta["provider"], prior.Meta["model"])
+			next.Meta = core.StripReservedStateMeta(next.Meta)
+			if len(next.Meta) == 0 && prior.Meta == nil {
+				next.Meta = nil
+			}
 			if !reflect.DeepEqual(prior, next) {
 				matched = false
 				break
