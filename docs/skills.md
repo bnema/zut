@@ -20,6 +20,9 @@ one or two turns the model actually needs it.
 ---
 name: code-review
 description: Run a thorough self-review pass on a recent change.
+rules:
+  - Read the full diff before commenting.
+  - Report findings by severity; never edit files.
 allowed-tools: [read, bash]
 permissions:
   bash: ["git diff*", "git log*"]
@@ -37,6 +40,7 @@ When asked to review code, ...
 | `name` | optional | skill identifier; defaults to the directory name |
 | `description` | required | one-line summary shown in the system prompt |
 | `disable-model-invocation` | optional | when `true`, hide the skill from the model's startup manifest; invoke it explicitly with `/skill:<name>` |
+| `rules` | optional | short list of the skill's standing rules; shown verbatim after context compaction (see [Skills after compaction](#skills-after-compaction)) |
 | `allowed-tools` | optional | list of tool names the skill is meant to use; informational |
 | `permissions` | optional | per-tool patterns; informational |
 
@@ -224,6 +228,27 @@ only run after explicit user invocation. The skill remains visible in
 `/skills` and available through `/skill:<name>`, but its name and description
 are omitted from the model's startup context.
 
+## Skills after compaction
+
+zut records every skill used in a session: loaded by the `skill` tool,
+invoked with `/skill:<name>`, or preloaded as a pinned skill. Compaction
+summarizes the transcript, so the full skill text is gone afterwards. To keep
+its guidance, each compaction adds an **Active skills** section that zut
+builds from the skill files, newest first:
+
+- the `rules` frontmatter list when the skill has one;
+- otherwise the first ~6,000 characters of the body, marked as truncated.
+
+The section is limited to 16 skills and about 24,000 characters. Skills past
+the limit, or no longer discoverable, keep only their name and path. Every
+entry tells the model to reload the skill with the `skill` tool before work it
+covers, and not to repeat its one-time actions.
+
+The text is rebuilt from the current skill files at each compaction; no model
+rewrites it. Write `rules` as short, imperative lines that must hold for the
+whole session. The list of used skills is stored in the session file, survives
+resume, model swaps, and forks, and starts empty after `/clear`.
+
 ## Writing good skills
 
 - **Be procedural.** Number steps. Tell the model what to do in what
@@ -236,6 +261,8 @@ are omitted from the model's startup context.
   SKILL.md; the model picks one path. Two separate skills work better.
 - **Lead with the trigger.** First paragraph should make it
   obvious *when* to use the skill so the model self-selects correctly.
+- **Add `rules` for long sessions.** A few one-line rules survive
+  compaction verbatim; a long body is truncated.
 
 ## Examples
 
