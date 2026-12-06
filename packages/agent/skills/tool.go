@@ -89,8 +89,10 @@ func (t *Tool) Execute(ctx context.Context, args json.RawMessage, progress func(
 	}
 
 	header := fmt.Sprintf("# Skill: %s\n\n%s\n\n---\n\n", s.Name, s.Description)
+	retained := Retained(s)
 	return core.ToolResult{
-		Content: []provider.Content{provider.TextBlock{Text: header + s.Body}},
+		RetainSkill: &retained,
+		Content:     []provider.Content{provider.TextBlock{Text: header + s.Body}},
 		Details: map[string]any{
 			"skill": s.Name,
 			"path":  s.Path,

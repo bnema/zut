@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bnema/zut/packages/agent/skills"
+	"github.com/bnema/zut/packages/core"
 )
 
 // SkillPinsRawMetaKey stores the original text of a prompt expanded with pinned skills.
@@ -117,6 +118,21 @@ func (c *Controller) skillPinsHoldSteer(in Input) bool {
 	return c.pins.view != nil && len(c.pins.view.Pending) > 0
 }
 
+// retainInvokedSkill records the skill a /skill: invocation folded into a user
+// prompt, so compaction keeps its guidance. The skill tool path is handled by
+// core from the tool result, and pinned skills by consumeSkillPins. Only
+// genuine user input counts. The name is recorded without re-running
+// discovery: the agent's sheet resolver matches it against the live skill set
+// when compaction renders. Actor only.
+func (c *Controller) retainInvokedSkill(ag *core.Agent, in Input) {
+	if ag == nil || !c.skillPinsEligible(in) {
+		return
+	}
+	if name := skills.InvokedSkillName(in.Text); name != "" {
+		ag.RetainSkill(core.RetainedSkill{Name: name})
+	}
+}
+
 // consumeSkillPins disarms the preload and returns text with the currently
 // pinned skills folded in. Pins are re-read because they may have changed
 // since arming. A load failure is reported as a warning note and leaves the
@@ -138,6 +154,11 @@ func (c *Controller) consumeSkillPins(text string) string {
 	selected, warnings := pins.Resolve(c.deps.SkillStore.SkillSnapshot(c.deps.CWD))
 	if len(warnings) > 0 {
 		c.logger().Warn("pinned skills unavailable", "count", len(warnings))
+	}
+	if ag := c.turn.agent; ag != nil {
+		for _, s := range selected {
+			ag.RetainSkill(skills.Retained(s))
+		}
 	}
 	return skills.PreloadPrompt(selected, text)
 }

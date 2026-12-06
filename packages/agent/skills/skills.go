@@ -85,6 +85,10 @@ type Skill struct {
 	// in the skill body so the model can self-regulate.
 	AllowedTools []string
 	Permissions  map[string][]string
+
+	// Rules is the optional frontmatter `rules` list: the skill's standing
+	// guidance, shown verbatim after context compaction instead of the body.
+	Rules []string
 }
 
 // BundledSkillDir identifies a skill directory shipped by an extension.
@@ -734,6 +738,14 @@ func parseFrontmatter(front string, s *Skill) {
 				} else {
 					items, consumed := parseBlockList(lines[i+1:])
 					s.AllowedTools = items
+					i += consumed
+				}
+			case "rules":
+				if value != "" {
+					s.Rules = parseInlineList(value)
+				} else {
+					items, consumed := parseBlockList(lines[i+1:])
+					s.Rules = items
 					i += consumed
 				}
 			case "permissions":

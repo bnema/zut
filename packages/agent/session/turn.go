@@ -313,6 +313,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 				in.skillPinsRaw = &raw
 			}
 		}
+		c.retainInvokedSkill(ag, in)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.turn.cancel = cancel
