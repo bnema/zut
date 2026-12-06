@@ -78,6 +78,9 @@ func TestBuildSystemPromptAlwaysIncludesPlanGuidance(t *testing.T) {
 			if strings.Index(prompt, planGuidance) > strings.Index(prompt, skillPriorityGuidance) {
 				t.Fatalf("plan guidance must precede skill priority:\n%s", prompt)
 			}
+			if count := strings.Count(prompt, rulesGuidance); count != 1 {
+				t.Fatalf("rules guidance count = %d, want 1:\n%s", count, prompt)
+			}
 			// The rules that matter for token cost and for correct index handling.
 			for _, want := range []string{"in_progress", "add, update, and remove", "Group related steps", `action:"show"`, "do not restate the plan"} {
 				if !strings.Contains(planGuidance, want) {

@@ -146,7 +146,7 @@ func TestCodemodeBridgeErrorsAndLimits(t *testing.T) {
 		for _, raw := range []string{`no JSON`, `{"method":"missing"}`, `{"method":"call","params":[]}`, `{"method":"call","params":null}`, `{"method":"call","params":{}}`, `{"method":"result","params":{}}`} {
 			bridgeError(t, c.raw(t, raw), "bad_request")
 		}
-		for _, name := range []string{"codemode", "subagent", "ask_user_question", "plan", "update_goal", "schedule", "sessions"} {
+		for _, name := range []string{"codemode", "subagent", "ask_user_question", "plan", "rules", "update_goal", "schedule", "sessions"} {
 			for _, method := range []string{"call", "describe"} {
 				bridgeError(t, c.request(t, method, map[string]any{"name": name}), "not_allowed")
 			}

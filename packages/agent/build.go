@@ -138,7 +138,7 @@ func (r *Resolved) MergeExtensionTools(mgr ExtensionToolSource) {
 		// Web capability and other native names remain reserved even when their
 		// policy excludes the current session. An extension must not turn a
 		// normal CLI opt-out into a differently implemented capability.
-		if tools.IsWebCapabilityName(info.Name) || info.Name == "grep" || info.Name == "glob" || info.Name == "ast" || info.Name == "python" || info.Name == "codemode" || info.Name == tools.AdvisorToolName || info.Name == "schedule" || info.Name == tools.UpdateGoalToolName || info.Name == tools.PlanToolName || info.Name == tools.AskUserQuestionToolName {
+		if tools.IsWebCapabilityName(info.Name) || info.Name == "grep" || info.Name == "glob" || info.Name == "ast" || info.Name == "python" || info.Name == "codemode" || info.Name == tools.AdvisorToolName || info.Name == "schedule" || info.Name == tools.UpdateGoalToolName || info.Name == tools.PlanToolName || info.Name == tools.RulesToolName || info.Name == tools.AskUserQuestionToolName {
 			continue
 		}
 		if _, exists := r.ToolRegistry[info.Name]; exists {
@@ -1446,6 +1446,11 @@ func (r Resolved) NewAgent() *core.Agent {
 	a.Reasoning = r.Reasoning
 	a.Temperature = r.Temperature
 	a.FastMode = r.FastMode
+	if r.SkillTool != nil {
+		// Sheets are rebuilt from the live skill set when compaction renders
+		// them, so a reloaded or edited skill is reflected.
+		a.SkillSheets = skills.SheetResolver(r.SkillTool.Skills)
+	}
 	if worktree, ok := r.ToolRegistry["worktree"].(*tools.WorktreeTool); ok {
 		cwd := r.CWD
 		a.HostContext = func(ctx context.Context) string {
@@ -1481,6 +1486,7 @@ func buildToolRegistry(args Args, cwd string, sandbox *tools.Sandbox, lspEnabled
 		"ast":               &tools.ASTTool{CWD: cwd, Env: args.Env, Sandbox: sandbox, LSP: manager, LSPDiagnostics: diagnosticsOnEdit},
 		"update_goal":       &tools.UpdateGoalTool{},
 		"plan":              &tools.PlanTool{},
+		"rules":             &tools.RulesTool{},
 		"ask_user_question": &tools.AskUserQuestionTool{},
 	}
 	if webSearchAllowedForRegistry(args) {
@@ -1695,7 +1701,7 @@ func subagentActionAllowed(args Args, action string) bool {
 	return false
 }
 
-var nativeToolSummaryOrder = []string{"read", "write", "edit", "grep", "glob", "ast", "bash", "python", "worktree", "lsp", "web_search", "web_open", "web_find", "web_click", "update_goal", "plan", "ask_user_question"}
+var nativeToolSummaryOrder = []string{"read", "write", "edit", "grep", "glob", "ast", "bash", "python", "worktree", "lsp", "web_search", "web_open", "web_find", "web_click", "update_goal", "plan", "rules", "ask_user_question"}
 
 func toolSummaries(reg core.Registry, args Args) []ToolSummary {
 	var out []ToolSummary

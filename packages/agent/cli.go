@@ -346,7 +346,7 @@ func applySessionResume(sess *core.Session, ag *core.Agent, currentProvider, cur
 	if len(ag.Messages()) == 0 &&
 		strings.TrimSpace(sess.Meta.Provider) == strings.TrimSpace(currentProvider) &&
 		strings.TrimSpace(sess.Meta.Model) == strings.TrimSpace(currentModel) {
-		ag.SetPlan(sess.Meta.PlanSteps())
+		seedAgentSessionState(ag, &sess.Meta)
 		return candidate, nil
 	}
 	candidate, err := prepareSessionResumeWithOptions(sess.Path, ag, currentProvider, currentModel, explicitProvider, explicitModel, false, buildAgentFor)
@@ -378,7 +378,7 @@ func applySessionResume(sess *core.Session, ag *core.Agent, currentProvider, cur
 	// otherwise hold none, which makes show answer "Plan is empty" and indexed
 	// update/remove fail. Done after the candidate is fully hydrated but before
 	// the caller commits it.
-	candidate.agent.SetPlan(candidate.session.Meta.PlanSteps())
+	seedAgentSessionState(candidate.agent, &candidate.session.Meta)
 	committed = true
 	if candidate.agent != ag {
 		closeAgentLSP(ag)
@@ -436,8 +436,10 @@ var (
 	errGoalStorageUnavailable = errors.New("goal storage unavailable")
 	errGoalStateWrite         = errors.New("goal state write")
 
-	errPlanStorageUnavailable = errors.New("plan storage unavailable")
-	errPlanStateWrite         = errors.New("plan state write")
+	errPlanStorageUnavailable  = errors.New("plan storage unavailable")
+	errPlanStateWrite          = errors.New("plan state write")
+	errRulesStorageUnavailable = errors.New("rules storage unavailable")
+	errRulesStateWrite         = errors.New("rules state write")
 )
 
 func persistToolResultState(mgr *extensions.Manager, sess *core.Session, result core.ToolResult, goalMaxTokenBudget ...*uint64) error {
@@ -447,6 +449,9 @@ func persistToolResultState(mgr *extensions.Manager, sess *core.Session, result 
 		}
 		if result.PlanOperation != nil && !result.IsError {
 			return planCommitError(errPlanStorageUnavailable)
+		}
+		if result.RulesOperation != nil && !result.IsError {
+			return rulesCommitError(errRulesStorageUnavailable)
 		}
 		return nil
 	}
@@ -464,7 +469,18 @@ func persistToolResultState(mgr *extensions.Manager, sess *core.Session, result 
 	if err := persistPlanToolResult(sess, result); err != nil {
 		return planCommitError(err)
 	}
+	if err := persistRulesToolResult(sess, result); err != nil {
+		return rulesCommitError(err)
+	}
 	return nil
+}
+
+func rulesCommitError(err error) error {
+	message := "rules could not be saved"
+	if errors.Is(err, errRulesStorageUnavailable) {
+		message = "rules are unavailable without a session"
+	}
+	return &core.ToolResultCommitError{Message: message, Err: fmt.Errorf("rules state: %w", err)}
 }
 
 func goalCommitError(err error) error {
@@ -574,6 +590,34 @@ func persistGoalToolResult(sess *core.Session, result core.ToolResult, goalMaxTo
 	goal.Reason = update.Reason
 	if err := sess.UpdateGoal(&goal); err != nil {
 		return fmt.Errorf("%w: %w", errGoalStateWrite, err)
+	}
+	return nil
+}
+
+// seedAgentSessionState loads the agent-owned plan, rules, and retained skills
+// from session metadata so core state matches the file. Without it, a resumed
+// or rebuilt agent would answer "Plan is empty", lose indices, and drop the
+// rules and skill sheets that compaction carries.
+func seedAgentSessionState(ag *core.Agent, meta *core.SessionMeta) {
+	if ag == nil {
+		return
+	}
+	ag.SetPlan(meta.PlanSteps())
+	ag.SetRules(meta.RuleList())
+	ag.SetRetainedSkills(meta.SkillList())
+}
+
+// persistRulesToolResult writes the registry for a validated rules mutation.
+func persistRulesToolResult(sess *core.Session, result core.ToolResult) error {
+	if sess == nil || result.IsError || result.RulesOperation == nil {
+		return nil
+	}
+	update, ok := result.Details.(core.RulesUpdate)
+	if !ok {
+		return nil
+	}
+	if err := sess.UpdateRules(update.Rules); err != nil {
+		return fmt.Errorf("%w: %w", errRulesStateWrite, err)
 	}
 	return nil
 }

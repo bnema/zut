@@ -91,6 +91,8 @@ func BuildSystemPrompt(o SystemPromptOpts) string {
 	sb.WriteString("\n\n")
 	sb.WriteString(planGuidance)
 	sb.WriteString("\n\n")
+	sb.WriteString(rulesGuidance)
+	sb.WriteString("\n\n")
 	sb.WriteString(skillPriorityGuidance)
 	sb.WriteString("\n\n")
 	sb.WriteString(writingGuidance)
@@ -105,9 +107,11 @@ Your output renders in a TUI that understands markdown for prose and plain text 
 
 For focused changes to an existing file, inspect its current contents and use edit with verbatim oldText taken from that same file. Include only enough context to make each match unambiguous. Use write when creating a file or replacing it wholesale. Do not mutate files through bash redirections or commands such as cat, echo, sed, or tee, because those changes appear as opaque shell output instead of a readable edit diff. Likewise, python is for execution, not an opaque file-edit path: use write/edit for saved code.`
 
+const rulesGuidance = `When the user states a durable instruction that should hold for the rest of the session (a preference, prohibition, or required workflow), record it with the rules tool in one line close to their words, and remove it when they revoke it. Do not record one-off task details.`
+
 const toolSelectionGuidance = `Prefer dedicated tools over bash: glob for file discovery, grep for text search, ast for syntax-aware search or rewrites, read for inspection, and edit/write for file changes. Use bash when no dedicated tool fits.`
 
-const compactedSummaryHandoffInstruction = `When you see a "## Context Summary (compacted)" message, treat it as a handoff from earlier work. Keep its active constraints and preferences in force, continue the most recent unresolved user request without waiting for the user to type "continue", and follow a newer user request when it supersedes the summary.`
+const compactedSummaryHandoffInstruction = `When you see a "## Context Summary (compacted)" message, treat it as a handoff from earlier work. Keep its active constraints and preferences in force, continue the most recent unresolved user request without waiting for the user to type "continue", and follow a newer user request when it supersedes the summary. Rules, skills, and plan steps that zut kept verbatim across compaction stay in force until the user revokes them.`
 
 const taskExecutionGuidance = `Treat requests such as "can you" as instructions to do the requested work within the user's intended scope; do not stop at a plan or an offer to continue. Proceed with authorized, non-destructive work and reasonable assumptions until the task is complete or genuinely blocked. Follow each progress statement with the action it describes: pair every intermediate update with tool calls or a concrete next step in the same turn. Final answers contain the result of the work or a concrete blocker, never a bare promise to continue. Respect requests for explanation, planning, or review without making unsolicited changes. Ask only when a necessary decision blocks safe, correct progress; complete independent authorized work first. Verify changes with checks appropriate to their scope. Report which checks ran and what remains unverified. Preserve tool permissions, required confirmations, and explicit approval requirements; do not infer permission for destructive or irreversible actions.`
 

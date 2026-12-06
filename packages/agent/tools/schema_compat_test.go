@@ -24,6 +24,7 @@ func TestToolSchemasAnthropicCompatible(t *testing.T) {
 		"plan":                (&PlanTool{}).Schema(),
 		"python":              (&PythonTool{Env: []string{}}).Schema(),
 		"read":                (&ReadTool{}).Schema(),
+		"rules":               (&RulesTool{}).Schema(),
 		"schedule":            (&ScheduleTool{}).Schema(),
 		"subagent":            (&SubagentTool{}).Schema(),
 		"telegram_send_file":  (&TelegramSendFileTool{}).Schema(),

@@ -369,7 +369,7 @@ func residentChildRegistry(catalogue core.Registry, names []string) (core.Regist
 		if name == "" {
 			return nil, fmt.Errorf("resident child has an empty tool name")
 		}
-		if name == tools.SubagentToolName || name == "update_goal" || name == tools.PlanToolName || name == tools.AdvisorToolName {
+		if name == tools.SubagentToolName || name == "update_goal" || name == tools.PlanToolName || name == tools.RulesToolName || name == tools.AdvisorToolName {
 			return nil, fmt.Errorf("resident child tool %q is not allowed", name)
 		}
 		tool, ok := catalogue[name]

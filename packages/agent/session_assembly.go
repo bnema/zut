@@ -526,6 +526,18 @@ func (a *sessionAssembly) wireAgentPersist(ag *core.Agent, method string) *core.
 	a.mu.Unlock()
 	if current != nil {
 		ag.SetSessionTimeContext(current.Meta.Started, current.Meta.Timezone, current.Meta.TimezoneOffset)
+		// A model swap or rescue builds a fresh agent: seed the agent-owned
+		// state from the session so it survives the swap and later compactions.
+		seedAgentSessionState(ag, &current.Meta)
+	}
+	ag.OnSkillsRetained = func(skills []core.RetainedSkill) {
+		var err error
+		a.withSession(func(s *core.Session) { err = s.UpdateSkills(skills) })
+		if err != nil {
+			// The live agent keeps the skill; only a resumed or rebuilt agent
+			// would miss it, so warn instead of failing the turn.
+			a.bind.hooks().Notify("session", "warning", "retained skills were not saved: "+err.Error())
+		}
 	}
 	ag.OnMessageAppended = func(m provider.Message) {
 		a.withSession(func(s *core.Session) {
@@ -984,7 +996,7 @@ func (s sessionFileStore) LoadSession(path string) (loadErr error) {
 	}
 	a.sess = candidate.session
 	a.bindToolResultSession(candidate.agent, candidate.session)
-	candidate.agent.SetPlan(candidate.session.Meta.PlanSteps())
+	seedAgentSessionState(candidate.agent, &candidate.session.Meta)
 	candidate.agent.SetSessionTimeContext(candidate.session.Meta.Started, candidate.session.Meta.Timezone, candidate.session.Meta.TimezoneOffset)
 	a.baseline = candidate.fullMessageCount
 	if !candidate.rebuilt {
