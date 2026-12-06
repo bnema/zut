@@ -1013,10 +1013,15 @@ func compactionTailIndices(segments []core.SessionHistorySegment, segmentIdx int
 	}
 	current := segments[segmentIdx].Messages
 	previous := segments[segmentIdx-1].Messages
-	if len(current) < 2 || len(previous) == 0 || !isCompactionSummaryMessage(current[0]) && current[0].Meta["compaction"] != "true" {
+	// Host-authored rows (internal and retained context) precede the summary.
+	summary := 0
+	for summary < len(current) && (core.IsInternalContextMessage(current[summary]) || core.IsRetainedContextMessage(current[summary])) {
+		summary++
+	}
+	if len(current)-summary < 2 || len(previous) == 0 || !isCompactionSummaryMessage(current[summary]) && current[summary].Meta["compaction"] != "true" {
 		return nil
 	}
-	maxTail := len(current) - 1
+	maxTail := len(current) - summary - 1
 	if len(previous) < maxTail {
 		maxTail = len(previous)
 	}
@@ -1025,7 +1030,7 @@ func compactionTailIndices(segments []core.SessionHistorySegment, segmentIdx int
 		for idx, prior := range previous[len(previous)-tailLen:] {
 			// Historical rows can recover provenance that an older compaction
 			// tail did not persist. Compare with only missing origin filled.
-			next := provider.WithMessageOrigin(current[1+idx], prior.Meta["provider"], prior.Meta["model"])
+			next := provider.WithMessageOrigin(current[summary+1+idx], prior.Meta["provider"], prior.Meta["model"])
 			if !reflect.DeepEqual(prior, next) {
 				matched = false
 				break
@@ -1036,7 +1041,7 @@ func compactionTailIndices(segments []core.SessionHistorySegment, segmentIdx int
 		}
 		skip := make(map[int]bool, tailLen)
 		for idx := 1; idx <= tailLen; idx++ {
-			skip[idx] = true
+			skip[summary+idx] = true
 		}
 		return skip
 	}

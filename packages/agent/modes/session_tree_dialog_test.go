@@ -666,3 +666,24 @@ func TestCompleteUserDraftUsesRawPinnedPrompt(t *testing.T) {
 		t.Fatalf("draft = %q, want raw prompt", got)
 	}
 }
+
+func TestCompactionTailIndicesSkipsRetainedContextHeader(t *testing.T) {
+	text := func(role provider.Role, s string) provider.Message {
+		return provider.Message{Role: role, Content: []provider.Content{provider.TextBlock{Text: s}}}
+	}
+	tail := text(provider.RoleAssistant, "kept answer")
+	retained := text(provider.RoleDeveloper, "## Active rules")
+	retained.Meta = map[string]string{"retained_context": "true"}
+	internal := text(provider.RoleDeveloper, "clock")
+	internal.Meta = map[string]string{"internal_context": "true"}
+	summary := text(provider.RoleUser, "## Context Summary (compacted)\n\nsummary")
+	summary.Meta = map[string]string{"compaction": "true"}
+	segments := []core.SessionHistorySegment{
+		{Messages: []provider.Message{text(provider.RoleUser, "old"), tail}},
+		{Compacted: true, Messages: []provider.Message{internal, retained, summary, tail, text(provider.RoleUser, "new")}},
+	}
+	got := compactionTailIndices(segments, 1)
+	if len(got) != 1 || !got[3] {
+		t.Fatalf("skip = %v, want the duplicated tail at index 3", got)
+	}
+}
