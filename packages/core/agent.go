@@ -195,11 +195,24 @@ type Agent struct {
 	// wholesale transcript replacement.
 	OnTranscriptCompacted func(messages []provider.Message)
 
+	// OnSkillsRetained, if set, fires with the full retained-skill list after
+	// RetainSkill changed it. Hosts persist it in session metadata.
+	OnSkillsRetained func(skills []RetainedSkill)
+
+	// SkillSheets, if set, builds the guidance compaction shows for each
+	// retained skill. Without it the block lists names and paths only.
+	SkillSheets SkillSheetResolver
+
 	mu       sync.Mutex
 	messages []provider.Message
 	// plan is the agent-owned task checklist. It is mutex-protected; use
 	// SetPlan to seed it and CurrentPlan to read it.
 	plan []PlanStep
+	// rules is the durable user-instruction registry; see SetRules.
+	rules []Rule
+	// skills are the skills used in this session, rendered after compaction;
+	// see RetainSkill.
+	skills []RetainedSkill
 	// rev increments whenever the transcript slice is replaced or a
 	// message is appended. The TUI uses it as a cheap redraw cache key
 	// so editor-only typing doesn't copy/rebuild a long transcript on
@@ -1719,6 +1732,26 @@ func (a *Agent) executeToolsWithObservations(ctx context.Context, msg provider.M
 				res.Content = []provider.Content{provider.TextBlock{Text: planResultText(op.Action, update)}}
 			}
 		}
+		if op, ok := res.Details.(RulesOperation); ok && !res.IsError {
+			update, err := a.previewRulesOperation(op)
+			switch {
+			case err != nil:
+				res = ToolResult{
+					Content: []provider.Content{provider.TextBlock{Text: err.Error()}},
+					IsError: true,
+					Timing:  res.Timing,
+				}
+			case !update.Changed:
+				// list and duplicate adds are reads: nothing to persist.
+				res.Content = []provider.Content{provider.TextBlock{Text: rulesResultText(op, update)}}
+				res.Details = nil
+				res.RulesOperation = nil
+			default:
+				res.Details = update
+				res.RulesOperation = &op
+				res.Content = []provider.Content{provider.TextBlock{Text: rulesResultText(op, update)}}
+			}
+		}
 		if a.CommitToolResult != nil {
 			if err := a.CommitToolResult(tc.ID, res); err != nil {
 				res = ToolResult{
@@ -1752,6 +1785,12 @@ func (a *Agent) executeToolsWithObservations(ctx context.Context, msg provider.M
 		if update, ok := res.Details.(PlanUpdate); ok && !res.IsError && res.PlanOperation != nil {
 			a.commitPlanUpdate(update)
 			sink(EvPlanUpdate{CallID: tc.ID, Update: update})
+		}
+		if update, ok := res.Details.(RulesUpdate); ok && !res.IsError && res.RulesOperation != nil {
+			a.commitRulesUpdate(update)
+		}
+		if res.RetainSkill != nil && !res.IsError {
+			a.RetainSkill(*res.RetainSkill)
 		}
 		sink(EvToolResult{ID: tc.ID, Result: res})
 	}

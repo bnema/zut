@@ -46,6 +46,8 @@ func dropRetainedContext(messages []provider.Message) []provider.Message {
 func (a *Agent) retainedContextMessage() (provider.Message, bool) {
 	sections := make([]string, 0, 3)
 	for _, section := range []string{
+		rulesContextBlock(a.CurrentRules()),
+		skillsContextBlock(a.RetainedSkills(), a.SkillSheets),
 		planContextBlock(a.CurrentPlan()),
 	} {
 		if section != "" {

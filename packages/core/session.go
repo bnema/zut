@@ -154,6 +154,10 @@ type SessionMeta struct {
 	// Plan is the agent-owned task checklist. It is optional so older
 	// sessions remain compatible.
 	Plan *SessionPlan `json:"plan,omitempty"`
+	// Rules is the durable user-instruction registry kept by the rules tool.
+	Rules *SessionRules `json:"rules,omitempty"`
+	// Skills are the skills used in this session, carried across compaction.
+	Skills []RetainedSkill `json:"skills,omitempty"`
 
 	// Parent is the ID of the session this one was forked from, or
 	// empty for top-level sessions. The tree picker walks parents

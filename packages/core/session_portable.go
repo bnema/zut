@@ -232,6 +232,8 @@ func ImportSession(srcPath, root, cwd, version string) (string, error) {
 		Goal:           cloneSessionGoal(snapshot.Meta.Goal),
 		GoalHistory:    cloneGoalHistory(snapshot.Meta.GoalHistory),
 		Plan:           cloneSessionPlan(snapshot.Meta.Plan),
+		Rules:          cloneSessionRules(snapshot.Meta.Rules),
+		Skills:         cloneRetainedSkills(snapshot.Meta.Skills),
 	}
 	metaLine, err := json.Marshal(sessionLine{Type: "meta", Meta: &importMeta})
 	if err != nil {
@@ -775,6 +777,8 @@ func writeBranchSession(root, cwd, version string, parent SessionMeta, messages 
 		Goal:             cloneSessionGoal(goal),
 		GoalHistory:      goalHistoryAtBranch(parent, messages, limit),
 		Plan:             planAtBranch(parent, messages, limit),
+		Rules:            rulesAtBranch(parent, messages, limit),
+		Skills:           skillsAtBranch(parent, messages, limit),
 	}
 	metaLine, err := json.Marshal(sessionLine{Type: "meta", Meta: &branchMeta})
 	if err != nil {

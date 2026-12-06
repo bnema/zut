@@ -62,6 +62,14 @@ type ToolResult struct {
 	// pending commit. It is applied to agent state only after CommitToolResult
 	// succeeds.
 	PlanOperation *PlanOperation
+	// RulesOperation is set by core when a rules call changed the registry and
+	// is pending commit. It is applied only after CommitToolResult succeeds. It is
+	// daemon-local state and never encoded.
+	RulesOperation *RulesOperation `json:"-"`
+	// RetainSkill, when set on a successful result, records a skill the agent
+	// keeps across compaction. Core applies it after CommitToolResult succeeds.
+	// It is daemon-local state and never encoded.
+	RetainSkill *RetainedSkill `json:"-"`
 	// Usage reports model usage the tool spent itself (for example the
 	// advisor tool calling another model), with CostUSD already computed.
 	// Core folds it into the cumulative cost only, never into the context
