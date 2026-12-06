@@ -143,7 +143,7 @@ func TestFailedCompactionStillSendsPromptThenDrains(t *testing.T) {
 		turn.EXPECT().currentAgent().Return(failingAgent(t)).Maybe()
 		next := Input{Text: "pending", Origin: InputOriginUser}
 		var sent bool
-		turn.EXPECT().startTurn(next).RunAndReturn(func(Input) error {
+		turn.EXPECT().startTurnSteeringQueued(next).RunAndReturn(func(Input) error {
 			require.True(t, c.compact.skipOnce, "prompt must bypass auto-compaction once")
 			sent = true
 			return nil

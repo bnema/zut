@@ -15,6 +15,9 @@ type turnSeam interface {
 	// setAgent replaces the idle agent; actor-only.
 	setAgent(*core.Agent) error
 	startTurn(Input) error
+	// startTurnSteeringQueued starts the prompt resumed after compaction and
+	// moves queued input that would steer a running turn into it.
+	startTurnSteeringQueued(Input) error
 	enqueue(Input)
 	// enqueueFront puts in at the head of the queue (aborted compaction prompt).
 	enqueueFront(Input)

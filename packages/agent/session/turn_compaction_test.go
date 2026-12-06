@@ -172,6 +172,96 @@ func TestAbortDuringCompactionRunsTriggeringPromptFirst(t *testing.T) {
 	require.Equal(t, before, ag.Messages()[:len(before)])
 }
 
+func TestInputDuringAutoCompactionSteersResumedTurn(t *testing.T) {
+	c, ctx, _ := integratedController(t)
+	started, release, prompts := make(chan struct{}), make(chan struct{}), make(chan string, 4)
+	ag := compactingClient(t, started, release, prompts)
+	trigger := Input{Text: "keep working", Origin: InputOriginGoal}
+	require.NoError(t, c.call(ctx, func() {
+		c.turn.agent = ag
+		require.NoError(t, c.beginCompact(&trigger))
+	}))
+	recv(t, ctx, (<-chan struct{})(started))
+	require.NoError(t, c.Submit(ctx, Input{Text: "hello", Mode: SubmitModeAuto}))
+
+	close(release)
+	// The first request after compaction already carries the user input.
+	require.Equal(t, "hello", recv(t, ctx, (<-chan string)(prompts)))
+	waitIdle(t, c, ctx)
+	require.Empty(t, prompts)
+	var texts []string
+	for _, m := range ag.Messages() {
+		if m.Role == provider.RoleUser {
+			if b, ok := m.Content[len(m.Content)-1].(provider.TextBlock); ok {
+				texts = append(texts, b.Text)
+			}
+		}
+	}
+	require.Equal(t, []string{"keep working", "hello"}, texts[len(texts)-2:])
+}
+
+func TestInputDuringAutoCompactionSteersHostEventTrigger(t *testing.T) {
+	c, ctx, _ := integratedController(t)
+	started, release, prompts := make(chan struct{}), make(chan struct{}), make(chan string, 4)
+	ag := compactingClient(t, started, release, prompts)
+	trigger := Input{Text: "report", Origin: InputOriginResident, HostEvent: true}
+	require.NoError(t, c.call(ctx, func() {
+		c.turn.agent = ag
+		require.NoError(t, c.beginCompact(&trigger))
+	}))
+	recv(t, ctx, (<-chan struct{})(started))
+	require.NoError(t, c.Submit(ctx, Input{Text: "hello"}))
+
+	close(release)
+	// Both reach the first request: the user input, then the host report.
+	require.Equal(t, "report", recv(t, ctx, (<-chan string)(prompts)))
+	waitIdle(t, c, ctx)
+	require.Empty(t, prompts)
+	msgs := ag.Messages()
+	var texts []string
+	for _, m := range msgs[len(msgs)-3:] {
+		if b, ok := m.Content[len(m.Content)-1].(provider.TextBlock); ok && m.Role == provider.RoleUser {
+			texts = append(texts, b.Text)
+		}
+	}
+	require.Equal(t, []string{"hello", "report"}, texts)
+}
+
+func TestSteeringQueuedRestoredWhenResumedTurnCannotStart(t *testing.T) {
+	c, ctx, _ := integratedController(t)
+	ag := core.NewAgent(providermocks.NewMockClient(t), "model", "", nil)
+	require.NoError(t, c.call(ctx, func() {
+		c.turn.agent = ag
+		c.enqueue(Input{Text: "hello", Origin: InputOriginUser})
+		c.enqueue(Input{Text: "again", Origin: InputOriginUser})
+		c.shellCancel = func() {}
+		require.ErrorIs(t, c.startTurnSteeringQueued(Input{Text: "trigger", Origin: InputOriginGoal}), ErrBusy)
+		c.shellCancel = nil
+		require.Zero(t, ag.QueuedMessageCount())
+		require.Len(t, c.turn.queue, 2)
+		require.Equal(t, "hello", c.turn.queue[0].Input.Text)
+		require.Equal(t, "again", c.turn.queue[1].Input.Text)
+	}))
+}
+
+func TestQueueModeInputDuringAutoCompactionWaitsForTurnEnd(t *testing.T) {
+	c, ctx, _ := integratedController(t)
+	started, release, prompts := make(chan struct{}), make(chan struct{}), make(chan string, 4)
+	ag := compactingClient(t, started, release, prompts)
+	trigger := Input{Text: "keep working", Origin: InputOriginGoal}
+	require.NoError(t, c.call(ctx, func() {
+		c.turn.agent = ag
+		require.NoError(t, c.beginCompact(&trigger))
+	}))
+	recv(t, ctx, (<-chan struct{})(started))
+	require.NoError(t, c.Submit(ctx, Input{Text: "later", Mode: SubmitModeQueue}))
+
+	close(release)
+	require.Equal(t, "keep working", recv(t, ctx, (<-chan string)(prompts)))
+	require.Equal(t, "later", recv(t, ctx, (<-chan string)(prompts)))
+	waitIdle(t, c, ctx)
+}
+
 func TestDrainQueuedNoOpWhileBusy(t *testing.T) {
 	c, ctx := newTestController(t)
 	require.NoError(t, c.call(ctx, func() {

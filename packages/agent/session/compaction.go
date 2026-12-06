@@ -186,10 +186,11 @@ func (c *Controller) beginCompact(next *Input) error {
 				c.publish(EvCompaction, CompactionEvent{Phase: "done", Summary: summary})
 				c.publish(EvMessagesReplaced, MessagesReplacedEvent{})
 			}
-			// The triggering prompt survives success and failure alike.
+			// The triggering prompt survives success and failure alike. Input
+			// typed during compaction steers it instead of waiting for its end.
 			if next != nil {
 				c.compact.skipOnce = true
-				if e := c.turnSeam.startTurn(*next); e != nil {
+				if e := c.turnSeam.startTurnSteeringQueued(*next); e != nil {
 					c.compact.skipOnce = false
 					// Never lose the prompt: it runs first once startable.
 					c.turnSeam.enqueueFront(*next)

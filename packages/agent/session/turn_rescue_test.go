@@ -134,7 +134,7 @@ func TestCompactionPromptStartFailureRequeuedAtFront(t *testing.T) {
 	turn := lane9Turn(t, c, ctx)
 	turn.EXPECT().currentAgent().Return(lane9Agent(t)).Maybe()
 	next := Input{Text: "pending", Origin: InputOriginUser}
-	turn.EXPECT().startTurn(next).Return(errors.New("no agent")).Once()
+	turn.EXPECT().startTurnSteeringQueued(next).Return(errors.New("no agent")).Once()
 	requeued := make(chan struct{})
 	turn.EXPECT().enqueueFront(next).RunAndReturn(func(Input) { close(requeued) }).Once()
 	drained := make(chan struct{})

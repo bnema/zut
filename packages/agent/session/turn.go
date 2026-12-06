@@ -95,7 +95,8 @@ func cloneTurn(in LiveTurn) LiveTurn {
 // Submit starts idle work, queues busy work, or steers the running agent.
 // The request context governs command delivery only, never the agent lifetime.
 //
-// Compaction counts as busy: input is queued and runs once it ends. When idle
+// Compaction counts as busy: input is queued and runs once it ends; input that
+// would steer joins the prompt resumed after auto-compaction. When idle
 // with held queued input, the new input joins the queue and the queue drains.
 //
 // Input.Hidden messages are text-only: they become hidden user context through
@@ -113,13 +114,9 @@ func (c *Controller) Submit(ctx context.Context, in Input) error {
 			c.turn.projection.LastUserInputAt = c.deps.Clock()
 		}
 		if c.isBusy() {
-			human := !in.HostEvent && (in.Origin == InputOriginUser || in.Origin == InputOriginTelegram)
-			steer := in.Mode == SubmitModeSteer || (human && (in.Mode == SubmitModeAuto || in.Mode == ""))
-			// Armed pins expand at turn start; steering would bypass it, so
-			// the first eligible prompt queues instead.
-			if steer && c.turn.busy && c.turn.agent != nil && len(in.Hidden) == 0 && !c.skillPinsHoldSteer(in) {
+			if c.turn.busy && c.turn.agent != nil && c.steerable(in) {
 				c.turn.next++
-				c.turn.agent.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: in.HostEvent, SubmissionSequence: c.turn.next, Meta: core.WithInvokedSkills(nil, c.inputInvokedSkills(in))})
+				c.steer(c.turn.agent, in, c.turn.next)
 				c.publishQueue()
 			} else {
 				c.enqueue(in)
@@ -265,6 +262,59 @@ func (c *Controller) publishError(text string) {
 	c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: text}})
 }
 func (c *Controller) startTurn(in Input) error { return c.runTurn(in, false) }
+
+// steerable reports whether a busy Submit of in would steer the running turn
+// instead of waiting for it to end. Armed pins expand at turn start; steering
+// would bypass them, so the first eligible prompt queues instead.
+func (c *Controller) steerable(in Input) bool {
+	human := !in.HostEvent && (in.Origin == InputOriginUser || in.Origin == InputOriginTelegram)
+	steer := in.Mode == SubmitModeSteer || (human && (in.Mode == SubmitModeAuto || in.Mode == ""))
+	return steer && len(in.Hidden) == 0 && !c.skillPinsHoldSteer(in)
+}
+
+// steer hands in to the agent steering queue for the next safe boundary.
+func (c *Controller) steer(ag *core.Agent, in Input, sequence uint64) {
+	ag.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: in.HostEvent, SubmissionSequence: sequence, Meta: core.WithInvokedSkills(nil, c.inputInvokedSkills(in))})
+}
+
+// startTurnSteeringQueued starts in after compaction. Input that would have
+// steered a running turn but was queued because compaction held the
+// transcript moves to the agent steering queue first, so the resumed turn
+// delivers it at its first boundary instead of after the turn ends.
+func (c *Controller) startTurnSteeringQueued(in Input) error {
+	ag := c.currentAgent()
+	if ag == nil || c.turn.busy {
+		return c.startTurn(in)
+	}
+	var moved []QueuedInput
+	kept := c.turn.queue[:0:0]
+	for _, q := range c.turn.queue {
+		if c.steerable(q.Input) {
+			moved = append(moved, q)
+		} else {
+			kept = append(kept, q)
+		}
+	}
+	if len(moved) == 0 {
+		return c.startTurn(in)
+	}
+	// Queue before the turn starts so step 1 delivers them deterministically.
+	for _, q := range moved {
+		sequence, _ := strconv.ParseUint(q.ID, 10, 64)
+		c.steer(ag, q.Input, sequence)
+	}
+	c.turn.queue = kept
+	err := c.startTurn(in)
+	if err != nil {
+		// Never lose input: take the moved items back, in order, at the front.
+		for range moved {
+			ag.PopQueuedMessage()
+		}
+		c.turn.queue = append(moved, c.turn.queue...)
+	}
+	c.publishQueue()
+	return err
+}
 
 func (c *Controller) runTurn(in Input, continuing bool) error {
 	c.cancelPrediction()

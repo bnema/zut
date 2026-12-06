@@ -141,7 +141,7 @@ func TestSessionLogsCompaction(t *testing.T) {
 	next := Input{Text: "sk-COMPACTSECRET", Origin: InputOriginUser}
 	turn.EXPECT().currentAgent().Return(ag).Maybe()
 	continued := make(chan struct{})
-	turn.EXPECT().startTurn(next).RunAndReturn(func(Input) error { close(continued); return nil }).Once()
+	turn.EXPECT().startTurnSteeringQueued(next).RunAndReturn(func(Input) error { close(continued); return nil }).Once()
 	drained := make(chan struct{})
 	turn.EXPECT().drainQueued().RunAndReturn(func() { close(drained) }).Once()
 	require.NoError(t, c.call(ctx, func() { require.NoError(t, c.beginCompact(&next)) }))

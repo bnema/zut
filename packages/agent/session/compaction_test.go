@@ -36,7 +36,7 @@ func TestCompactionReplacesMessagesAndContinuesPrompt(t *testing.T) {
 		next := Input{Text: "pending", Origin: InputOriginUser, Images: []provider.ImageBlock{{Data: []byte("image")}}}
 		turn.EXPECT().currentAgent().Return(ag).Maybe()
 		continued := make(chan Input, 1)
-		turn.EXPECT().startTurn(next).RunAndReturn(func(in Input) error { continued <- in; return nil }).Once()
+		turn.EXPECT().startTurnSteeringQueued(next).RunAndReturn(func(in Input) error { continued <- in; return nil }).Once()
 		turn.EXPECT().drainQueued().Return().Once()
 		events, err := c.Subscribe(ctx, 0)
 		require.NoError(t, err)
@@ -84,7 +84,7 @@ func TestAutoCompactionPreservesPrompt(t *testing.T) {
 		turn.EXPECT().currentAgent().Return(ag).Maybe()
 		// A resident input does not trigger the unrelated title-generation request.
 		in := Input{Text: "continue work", Origin: InputOriginResident}
-		turn.EXPECT().startTurn(in).Return(nil).Once()
+		turn.EXPECT().startTurnSteeringQueued(in).Return(nil).Once()
 		turn.EXPECT().drainQueued().Return().Once()
 		require.NoError(t, c.call(ctx, func() { require.True(t, c.maybeAutoCompact(in)) }))
 		synctest.Wait()

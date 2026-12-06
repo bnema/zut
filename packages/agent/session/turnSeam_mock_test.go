@@ -489,6 +489,57 @@ func (_c *mockturnSeam_startTurn_Call) RunAndReturn(run func(input Input) error)
 	return _c
 }
 
+// startTurnSteeringQueued provides a mock function for the type mockturnSeam
+func (_mock *mockturnSeam) startTurnSteeringQueued(input Input) error {
+	ret := _mock.Called(input)
+
+	if len(ret) == 0 {
+		panic("no return value specified for startTurnSteeringQueued")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(Input) error); ok {
+		r0 = returnFunc(input)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// mockturnSeam_startTurnSteeringQueued_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'startTurnSteeringQueued'
+type mockturnSeam_startTurnSteeringQueued_Call struct {
+	*mock.Call
+}
+
+// startTurnSteeringQueued is a helper method to define mock.On call
+//   - input Input
+func (_e *mockturnSeam_Expecter) startTurnSteeringQueued(input any) *mockturnSeam_startTurnSteeringQueued_Call {
+	return &mockturnSeam_startTurnSteeringQueued_Call{Call: _e.mock.On("startTurnSteeringQueued", input)}
+}
+
+func (_c *mockturnSeam_startTurnSteeringQueued_Call) Run(run func(input Input)) *mockturnSeam_startTurnSteeringQueued_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 Input
+		if args[0] != nil {
+			arg0 = args[0].(Input)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *mockturnSeam_startTurnSteeringQueued_Call) Return(err error) *mockturnSeam_startTurnSteeringQueued_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *mockturnSeam_startTurnSteeringQueued_Call) RunAndReturn(run func(input Input) error) *mockturnSeam_startTurnSteeringQueued_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // turnInfo provides a mock function for the type mockturnSeam
 func (_mock *mockturnSeam) turnInfo() turnInfoProjection {
 	ret := _mock.Called()
