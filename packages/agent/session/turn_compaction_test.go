@@ -249,6 +249,19 @@ func TestSteeringQueuedKeptWhenResumedTurnDoesNotStart(t *testing.T) {
 	}))
 }
 
+func TestSteerQueuedIntoKeepsInputCoreRejects(t *testing.T) {
+	c, ctx, _ := integratedController(t)
+	ag := core.NewAgent(providermocks.NewMockClient(t), "model", "", nil)
+	require.NoError(t, c.call(ctx, func() {
+		c.turn.agent = ag
+		c.enqueue(Input{Text: "  ", Origin: InputOriginUser})
+		c.enqueue(Input{Text: "hello", Origin: InputOriginUser})
+		c.steerQueuedInto(ag)
+		require.Equal(t, []string{"  "}, queuedTexts(c))
+		require.Equal(t, 1, ag.QueuedMessageCount())
+	}))
+}
+
 func queuedTexts(c *Controller) []string {
 	var texts []string
 	for _, q := range c.turn.queue {
