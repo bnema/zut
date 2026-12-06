@@ -96,7 +96,7 @@ func cloneTurn(in LiveTurn) LiveTurn {
 // The request context governs command delivery only, never the agent lifetime.
 //
 // Compaction counts as busy: input is queued and runs once it ends; input that
-// would steer joins the prompt resumed after auto-compaction. When idle
+// would steer joins the prompt resumed after auto-compaction or a rescue. When idle
 // with held queued input, the new input joins the queue and the queue drains.
 //
 // Input.Hidden messages are text-only: they become hidden user context through
@@ -277,9 +277,9 @@ func (c *Controller) steer(ag *core.Agent, in Input, sequence uint64) {
 	ag.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: in.HostEvent, SubmissionSequence: sequence, Meta: core.WithInvokedSkills(nil, c.inputInvokedSkills(in))})
 }
 
-// startTurnSteeringQueued starts in after compaction. Input that would have
-// steered a running turn but was queued because compaction held the
-// transcript moves to the agent steering queue first, so the resumed turn
+// startTurnSteeringQueued starts in after compaction or a rescue. Input that
+// would have steered a running turn but was queued because compaction or the
+// rescue held the transcript moves to the agent steering queue first, so the resumed turn
 // delivers it at its first boundary instead of after the turn ends.
 func (c *Controller) startTurnSteeringQueued(in Input) error {
 	ag := c.currentAgent()
@@ -493,7 +493,8 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 	c.publishTurnInfo()
 	// Baseline offers a model rescue for recoverable provider failures and
 	// retries the prompt; it is not a terminal goal error. rescueTurn waits off
-	// the actor; remaining queued input runs after the retried turn.
+	// the actor; input that would steer joins the retried turn, the rest runs
+	// after it.
 	if err != nil && ctx.Err() == nil && failed != nil && rescueEligible(err) {
 		c.turn.rescuing = true
 		c.turn.rescueEnd = c.turn.end

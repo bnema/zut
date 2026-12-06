@@ -225,7 +225,8 @@ func (c *Controller) rescueTurn(cause error, retry Input) {
 		_ = c.call(context.Background(), func() {
 			c.turnSeam.endRescue()
 			if err == nil {
-				err = c.turnSeam.startTurn(retry)
+				// Input typed during the rescue steers the retry.
+				err = c.turnSeam.startTurnSteeringQueued(retry)
 			}
 			if err != nil {
 				// A declined rescue is a cancel: the original turn error stands.

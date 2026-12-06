@@ -53,9 +53,9 @@ func promptAgent(t *testing.T, prompts chan<- string) *core.Agent {
 	return core.NewAgent(client, "new", "", nil)
 }
 
-func TestSubmitDuringTurnRescueQueuedBehindRetry(t *testing.T) {
+func TestSubmitDuringTurnRescueSteersRetry(t *testing.T) {
 	c, ctx, goal, confirm := rescueController(t)
-	// L4 reports only the last turn of a queue chain: the retry starts "second".
+	// The retry carries "second", so one successful turn end is reported.
 	goal.EXPECT().goalAfterTurn(mock.MatchedBy(func(e core.EvTurnEnd) bool { return e.Err == nil })).Return().Once()
 	asked, answer := make(chan struct{}), make(chan struct{})
 	confirm.EXPECT().awaitPending(mock.Anything, mock.MatchedBy(func(r PendingRequest) bool { return r.Kind == "rescue" })).
@@ -77,6 +77,39 @@ func TestSubmitDuringTurnRescueQueuedBehindRetry(t *testing.T) {
 	snap, err := c.Snapshot(ctx)
 	require.NoError(t, err)
 	require.Len(t, snap.Queue, 1)
+	close(answer)
+	// The first retried request already carries the input typed meanwhile.
+	require.Equal(t, "second", recv(t, ctx, (<-chan string)(prompts)))
+	waitIdle(t, c, ctx)
+	require.Empty(t, prompts)
+	var texts []string
+	for _, m := range next.Messages() {
+		if b, ok := m.Content[len(m.Content)-1].(provider.TextBlock); ok && m.Role == provider.RoleUser {
+			texts = append(texts, b.Text)
+		}
+	}
+	require.Equal(t, []string{"first", "second"}, texts[len(texts)-2:])
+}
+
+func TestQueueModeSubmitDuringTurnRescueRunsAfterRetry(t *testing.T) {
+	c, ctx, goal, confirm := rescueController(t)
+	goal.EXPECT().goalAfterTurn(mock.MatchedBy(func(e core.EvTurnEnd) bool { return e.Err == nil })).Return().Once()
+	asked, answer := make(chan struct{}), make(chan struct{})
+	confirm.EXPECT().awaitPending(mock.Anything, mock.MatchedBy(func(r PendingRequest) bool { return r.Kind == "rescue" })).
+		RunAndReturn(func(context.Context, PendingRequest) ([]tools.QuestionAnswer, error) {
+			close(asked)
+			<-answer
+			return []tools.QuestionAnswer{{Custom: "openai/new"}}, nil
+		}).Once()
+	prompts := make(chan string, 2)
+	next := promptAgent(t, prompts)
+	builder := newMockAgentBuilderLocal(t)
+	builder.EXPECT().BuildAgentForRescue("openai", "new").Return(next, "openai", "new", nil).Once()
+	require.NoError(t, c.call(ctx, func() { c.turn.agent = rateLimitedAgent(t); c.deps.AgentBuilder = builder }))
+
+	require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
+	recv(t, ctx, (<-chan struct{})(asked))
+	require.NoError(t, c.Submit(ctx, Input{Text: "second", Mode: SubmitModeQueue}))
 	close(answer)
 	require.Equal(t, "first", recv(t, ctx, (<-chan string)(prompts)))
 	require.Equal(t, "second", recv(t, ctx, (<-chan string)(prompts)))
