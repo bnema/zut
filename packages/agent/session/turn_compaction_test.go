@@ -213,8 +213,8 @@ func TestInputDuringAutoCompactionSteersHostEventTrigger(t *testing.T) {
 	require.NoError(t, c.Submit(ctx, Input{Text: "hello"}))
 
 	close(release)
-	// Both reach the first request: the user input, then the host report.
-	require.Equal(t, "report", recv(t, ctx, (<-chan string)(prompts)))
+	// Both reach the first request: the report keeps its place before the input.
+	require.Equal(t, "hello", recv(t, ctx, (<-chan string)(prompts)))
 	waitIdle(t, c, ctx)
 	require.Empty(t, prompts)
 	msgs := ag.Messages()
@@ -224,24 +224,37 @@ func TestInputDuringAutoCompactionSteersHostEventTrigger(t *testing.T) {
 			texts = append(texts, b.Text)
 		}
 	}
-	require.Equal(t, []string{"hello", "report"}, texts)
+	require.Equal(t, []string{"report", "hello"}, texts)
 }
 
-func TestSteeringQueuedRestoredWhenResumedTurnCannotStart(t *testing.T) {
+func TestSteeringQueuedKeptWhenResumedTurnDoesNotStart(t *testing.T) {
 	c, ctx, _ := integratedController(t)
 	ag := core.NewAgent(providermocks.NewMockClient(t), "model", "", nil)
 	require.NoError(t, c.call(ctx, func() {
 		c.turn.agent = ag
+		c.enqueue(Input{Text: "later", Origin: InputOriginUser, Mode: SubmitModeQueue})
 		c.enqueue(Input{Text: "hello", Origin: InputOriginUser})
-		c.enqueue(Input{Text: "again", Origin: InputOriginUser})
+		// A start refused as busy hands nothing over.
 		c.shellCancel = func() {}
 		require.ErrorIs(t, c.startTurnSteeringQueued(Input{Text: "trigger", Origin: InputOriginGoal}), ErrBusy)
 		c.shellCancel = nil
 		require.Zero(t, ag.QueuedMessageCount())
-		require.Len(t, c.turn.queue, 2)
-		require.Equal(t, "hello", c.turn.queue[0].Input.Text)
-		require.Equal(t, "again", c.turn.queue[1].Input.Text)
+		require.Equal(t, []string{"later", "hello"}, queuedTexts(c))
+		// A start deferred by another compaction keeps the queue for its end.
+		c.compact.busy = true
+		require.NoError(t, c.startTurnSteeringQueued(Input{Text: "trigger", Origin: InputOriginGoal}))
+		c.compact.busy = false
+		require.Zero(t, ag.QueuedMessageCount())
+		require.Equal(t, []string{"later", "hello", "trigger"}, queuedTexts(c))
 	}))
+}
+
+func queuedTexts(c *Controller) []string {
+	var texts []string
+	for _, q := range c.turn.queue {
+		texts = append(texts, q.Input.Text)
+	}
+	return texts
 }
 
 func TestQueueModeInputDuringAutoCompactionWaitsForTurnEnd(t *testing.T) {

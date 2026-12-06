@@ -266,6 +266,9 @@ type Input struct {
 	NoSkillPins bool `json:"no_skill_pins,omitempty"`
 	// Retained on internal retries of an already-expanded prompt.
 	skillPinsRaw *string
+	// steerQueued makes the turn started for this input absorb queued input
+	// that would steer it (see Controller.startTurnSteeringQueued).
+	steerQueued bool
 	// invokedSkills, once set, holds the /skill: invocations of the original
 	// inputs, so merging or deferring the input does not re-derive them.
 	invokedSkills []core.RetainedSkill

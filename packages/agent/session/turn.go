@@ -272,48 +272,40 @@ func (c *Controller) steerable(in Input) bool {
 	return steer && len(in.Hidden) == 0 && !c.skillPinsHoldSteer(in)
 }
 
-// steer hands in to the agent steering queue for the next safe boundary.
-func (c *Controller) steer(ag *core.Agent, in Input, sequence uint64) {
-	ag.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: in.HostEvent, SubmissionSequence: sequence, Meta: core.WithInvokedSkills(nil, c.inputInvokedSkills(in))})
+// steer hands in to the agent steering queue for the next safe boundary. It
+// reports false when the agent rejects empty input.
+func (c *Controller) steer(ag *core.Agent, in Input, sequence uint64) bool {
+	return ag.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: in.HostEvent, SubmissionSequence: sequence, Meta: core.WithInvokedSkills(nil, c.inputInvokedSkills(in))})
 }
 
 // startTurnSteeringQueued starts in after compaction or a rescue. Input that
 // would have steered a running turn but was queued because compaction or the
-// rescue held the transcript moves to the agent steering queue first, so the resumed turn
-// delivers it at its first boundary instead of after the turn ends.
+// rescue held the transcript joins the turn at its first boundary instead of
+// waiting for it to end. The handoff happens in runTurn once the turn is
+// certain to start, so a deferral (another compaction) keeps the queue intact.
 func (c *Controller) startTurnSteeringQueued(in Input) error {
-	ag := c.currentAgent()
-	if ag == nil || c.turn.busy {
-		return c.startTurn(in)
-	}
-	var moved []QueuedInput
+	in.steerQueued = true
+	return c.startTurn(in)
+}
+
+// steerQueuedInto moves queued input that would steer a running turn to the
+// steering queue of ag, keeping its order. Actor only; called after the
+// trigger has consumed armed skill pins.
+func (c *Controller) steerQueuedInto(ag *core.Agent) {
 	kept := c.turn.queue[:0:0]
+	moved := false
 	for _, q := range c.turn.queue {
-		if c.steerable(q.Input) {
-			moved = append(moved, q)
-		} else {
-			kept = append(kept, q)
-		}
-	}
-	if len(moved) == 0 {
-		return c.startTurn(in)
-	}
-	// Queue before the turn starts so step 1 delivers them deterministically.
-	for _, q := range moved {
 		sequence, _ := strconv.ParseUint(q.ID, 10, 64)
-		c.steer(ag, q.Input, sequence)
+		if c.steerable(q.Input) && c.steer(ag, q.Input, sequence) {
+			moved = true
+			continue
+		}
+		kept = append(kept, q)
 	}
 	c.turn.queue = kept
-	err := c.startTurn(in)
-	if err != nil {
-		// Never lose input: take the moved items back, in order, at the front.
-		for range moved {
-			ag.PopQueuedMessage()
-		}
-		c.turn.queue = append(moved, c.turn.queue...)
+	if moved {
+		c.publishQueue()
 	}
-	c.publishQueue()
-	return err
 }
 
 func (c *Controller) runTurn(in Input, continuing bool) error {
@@ -367,6 +359,15 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 			}
 			in.invokedSkills = appendInvokedSkills(in.invokedSkills, pinned...)
 		}
+		if in.HostEvent {
+			// Queue the report before any steered input so it keeps its place.
+			ag.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: true})
+		}
+		// The turn now always starts: hand queued steerable input to it.
+		if in.steerQueued {
+			in.steerQueued = false
+			c.steerQueuedInto(ag)
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.turn.cancel = cancel
@@ -406,7 +407,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 		if continuing {
 			err = ag.Continue(ctx, sink)
 		} else if in.HostEvent {
-			ag.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: true})
+			// runTurn queued the report on the actor.
 			err = ag.Continue(ctx, sink)
 		} else {
 			var meta map[string]string

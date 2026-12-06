@@ -229,7 +229,10 @@ untitled and without a checklist: the session publishes an empty `title` and
 
 Busy `submit` calls with `mode: "auto"` steer human (`user` or `telegram`)
 input into the active turn at the next safe model/tool boundary. Hidden context,
-compaction, and an unavailable agent fall back to waiting for a turn. Host-origin
+compaction, and an unavailable agent fall back to waiting for a turn. When an
+auto-compaction or a model rescue then resumes work, that waiting input joins the
+resumed turn at its first boundary instead of waiting for it to end; a manual
+`compact` starts no turn, so its waiting input runs as the next one. Host-origin
 `auto` submissions retain their existing queue behavior; `mode: "queue"` explicitly
 waits for a subsequent turn. The Telegram bot uses `queue` to preserve one reply
 per submission, including when a user-origin turn is active. Pending steering appears in snapshots and `queue`
