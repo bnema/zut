@@ -213,6 +213,9 @@ type Agent struct {
 	// skills are the skills used in this session, rendered after compaction;
 	// see RetainSkill.
 	skills []RetainedSkill
+	// skillsPersistMu orders RetainSkill updates with their OnSkillsRetained
+	// callbacks. It is taken before mu and never while holding it.
+	skillsPersistMu sync.Mutex
 	// rev increments whenever the transcript slice is replaced or a
 	// message is appended. The TUI uses it as a cheap redraw cache key
 	// so editor-only typing doesn't copy/rebuild a long transcript on

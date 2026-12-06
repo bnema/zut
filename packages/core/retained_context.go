@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -12,9 +13,16 @@ import (
 // it is persisted, replayed on resume, and only ever rebuilt by compaction.
 const retainedContextMarker = "retained_context"
 
+// retainedRulesMetaKey stores the rules registry rendered in a retained-context
+// message as JSON. A branch that forks after a compaction seeds its rules from
+// it, because the rules calls that built the registry were summarized away.
+// The key is always written; "null" means the registry was empty.
+const retainedRulesMetaKey = "retained_rules"
+
 // retainedContextIntro tells the model where the block comes from, so it reads
-// the sections as standing state rather than as a new user request.
-const retainedContextIntro = "Earlier context was compacted. zut kept the following state verbatim; it is still in force."
+// the sections as standing state rather than as a new user request. The block
+// is a snapshot: later tool results that change the same state win.
+const retainedContextIntro = "Earlier context was compacted. zut kept the following state verbatim as of that compaction. It stays in force, except where a later rules, skill, or plan tool result changes it."
 
 // isRetainedContextMessage reports whether message is a retained-context block.
 func isRetainedContextMessage(message provider.Message) bool {
@@ -58,17 +66,48 @@ func (a *Agent) retainedContextMessage() (provider.Message, bool) {
 		return provider.Message{}, false
 	}
 	text := retainedContextIntro + "\n\n" + strings.Join(sections, "\n\n")
+	rules, _ := json.Marshal(a.CurrentRules())
 	return provider.Message{
 		Role:    provider.RoleDeveloper,
 		Content: []provider.Content{provider.TextBlock{Text: text}},
 		Time:    time.Now(),
-		Meta:    map[string]string{retainedContextMarker: "true"},
+		Meta:    map[string]string{retainedContextMarker: "true", retainedRulesMetaKey: string(rules)},
 	}, true
 }
 
-// CompactTail returns how many recent messages a compaction keeps verbatim for
-// a transcript of n messages: four, but always leaving at least one message to
-// summarize.
-func CompactTail(n int) int {
+// retainedRules returns the rules registry recorded on a retained-context
+// message, and false when message is not one or carries no readable registry.
+func retainedRules(message provider.Message) ([]Rule, bool) {
+	if !isRetainedContextMessage(message) {
+		return nil, false
+	}
+	raw, ok := message.Meta[retainedRulesMetaKey]
+	if !ok {
+		return nil, false
+	}
+	var rules []Rule
+	if json.Unmarshal([]byte(raw), &rules) != nil {
+		return nil, false
+	}
+	return normalizeRules(rules), true
+}
+
+// CompactTail returns how many recent messages a compaction keeps verbatim:
+// four, but always leaving at least one message to summarize. Internal and
+// retained context are not counted, because compaction drops them before it
+// picks the tail.
+func (a *Agent) CompactTail() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	n := 0
+	for _, message := range a.messages {
+		if !isInternalContextMessage(message) && !isRetainedContextMessage(message) {
+			n++
+		}
+	}
+	return compactTail(n)
+}
+
+func compactTail(n int) int {
 	return max(0, min(4, n-1))
 }

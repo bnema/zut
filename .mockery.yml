@@ -165,3 +165,9 @@ packages:
           pkgname: core
           filename: watcher_mock_test.go
           structname: mockWatcher
+      Tool:
+        config:
+          dir: packages/core
+          pkgname: core
+          filename: tool_mock_test.go
+          structname: mockTool

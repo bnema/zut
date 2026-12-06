@@ -147,10 +147,28 @@ func TestCompactRetainedContextNotSummarized(t *testing.T) {
 	}
 }
 
-func TestCompactTail(t *testing.T) {
+func TestCompactTailLeavesOneSummarizableMessage(t *testing.T) {
+	internal := provider.Message{Role: provider.RoleDeveloper, Content: []provider.Content{provider.TextBlock{Text: "clock"}}, Meta: map[string]string{internalContextMarker: "true"}}
+	retained := provider.Message{Role: provider.RoleDeveloper, Content: []provider.Content{provider.TextBlock{Text: "state"}}, Meta: map[string]string{retainedContextMarker: "true"}}
+	summary := textMessage(provider.RoleUser, "summary")
+	for name, messages := range map[string][]provider.Message{
+		"retained":          {retained, summary, textMessage(provider.RoleUser, "u"), textMessage(provider.RoleAssistant, "a")},
+		"internal+retained": {internal, retained, summary, textMessage(provider.RoleUser, "u"), textMessage(provider.RoleAssistant, "a")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			agent := NewAgent(&compactLifecycleClient{}, "compact-model", "system", Registry{})
+			agent.SetMessages(messages)
+			if got := agent.CompactTail(); got != 2 {
+				t.Fatalf("CompactTail = %d, want 2", got)
+			}
+			if _, err := agent.Compact(context.Background(), agent.CompactTail(), nil); err != nil {
+				t.Fatalf("Compact: %v", err)
+			}
+		})
+	}
 	for n, want := range map[int]int{0: 0, 1: 0, 2: 1, 5: 4, 50: 4} {
-		if got := CompactTail(n); got != want {
-			t.Fatalf("CompactTail(%d) = %d, want %d", n, got, want)
+		if got := compactTail(n); got != want {
+			t.Fatalf("compactTail(%d) = %d, want %d", n, got, want)
 		}
 	}
 }

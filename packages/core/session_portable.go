@@ -327,7 +327,7 @@ func branchSession(ctx context.Context, parentPath, root, cwd, version string, u
 	}
 	compactHandoff := compactHandoffAtBranch(snapshot.Meta, snapshot.Messages, limit)
 	goal := goalAtBranch(snapshot.Meta, snapshot.Messages, limit)
-	return writeBranchSession(root, cwd, version, snapshot.Meta, snapshot.Messages, snapshot.UsageCheckpoints, limit, hideFromSessions, extensionState, compactHandoff, goal)
+	return writeBranchSession(root, cwd, version, snapshot.Meta, snapshot.Messages, snapshot.UsageCheckpoints, limit, hideFromSessions, false, extensionState, compactHandoff, goal)
 }
 
 // ForkSessionToCWD copies the full effective transcript of a non-live session
@@ -351,7 +351,7 @@ func ForkSessionToCWD(ctx context.Context, parentPath, root, cwd, version string
 	limit := len(snapshot.Messages)
 	compactHandoff := compactHandoffAtBranch(snapshot.Meta, snapshot.Messages, limit)
 	goal := goalAtBranch(snapshot.Meta, snapshot.Messages, limit)
-	return writeBranchSession(root, cwd, version, snapshot.Meta, snapshot.Messages, snapshot.UsageCheckpoints, limit, false, snapshot.ExtensionState, compactHandoff, goal)
+	return writeBranchSession(root, cwd, version, snapshot.Meta, snapshot.Messages, snapshot.UsageCheckpoints, limit, false, false, snapshot.ExtensionState, compactHandoff, goal)
 }
 
 // BranchSessionHiddenFromHistory creates a hidden tree branch from a
@@ -385,7 +385,7 @@ func branchSessionHiddenFromHistory(ctx context.Context, parentPath, root, cwd, 
 	if err != nil {
 		return "", err
 	}
-	return writeBranchSession(root, cwd, version, snapshot.Meta, segment.Messages, segment.UsageCheckpoints, limit, true, extensionState, nil, nil)
+	return writeBranchSession(root, cwd, version, snapshot.Meta, segment.Messages, segment.UsageCheckpoints, limit, true, true, extensionState, nil, nil)
 }
 
 // readExtensionStateAtFork reconstructs the latest extension snapshot that was
@@ -727,7 +727,9 @@ func applyPlanOperation(steps []PlanStep, op PlanOperation) ([]PlanStep, []int, 
 	}
 }
 
-func writeBranchSession(root, cwd, version string, parent SessionMeta, messages []provider.Message, checkpoints []SessionUsageCheckpoint, limit int, hideFromSessions bool, extensionState map[string]json.RawMessage, compactHandoff json.RawMessage, goal *SessionGoal) (string, error) {
+// historical marks messages as an older pre-compaction segment rather than the
+// effective transcript, so parent state newer than that segment is not copied.
+func writeBranchSession(root, cwd, version string, parent SessionMeta, messages []provider.Message, checkpoints []SessionUsageCheckpoint, limit int, hideFromSessions, historical bool, extensionState map[string]json.RawMessage, compactHandoff json.RawMessage, goal *SessionGoal) (string, error) {
 	dir := SessionsDir(root, cwd)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -777,8 +779,8 @@ func writeBranchSession(root, cwd, version string, parent SessionMeta, messages 
 		Goal:             cloneSessionGoal(goal),
 		GoalHistory:      goalHistoryAtBranch(parent, messages, limit),
 		Plan:             planAtBranch(parent, messages, limit),
-		Rules:            rulesAtBranch(parent, messages, limit),
-		Skills:           skillsAtBranch(parent, messages, limit),
+		Rules:            rulesAtBranch(parent, messages, limit, historical),
+		Skills:           skillsAtBranch(parent, messages, limit, historical),
 	}
 	metaLine, err := json.Marshal(sessionLine{Type: "meta", Meta: &branchMeta})
 	if err != nil {

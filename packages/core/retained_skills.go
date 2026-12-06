@@ -25,6 +25,16 @@ type RetainedSkill struct {
 	Name string    `json:"name"`
 	Path string    `json:"path,omitempty"`
 	Used time.Time `json:"used"`
+	// First is when the session first used the skill. A fork keeps the skill
+	// when its transcript reaches that first use, even if it was reused later.
+	First time.Time `json:"first,omitempty"`
+}
+
+// validRetainedSkill reports whether s can be rendered and resolved: a
+// non-empty, single-line name and a single-line path. A line break would let
+// a name or path forge headings inside the retained-context block.
+func validRetainedSkill(s RetainedSkill) bool {
+	return strings.TrimSpace(s.Name) != "" && !strings.ContainsAny(s.Name+s.Path, "\r\n")
 }
 
 // SkillSheet is the guidance shown for a retained skill after compaction:
@@ -40,19 +50,29 @@ type SkillSheetResolver func(RetainedSkill) (SkillSheet, bool)
 
 // RetainSkill records s as used now, replacing an earlier entry with the same
 // name. The oldest entries are dropped past retainedSkillsMaxCount.
+//
+// The host callback runs under skillsPersistMu, so overlapping calls persist
+// their snapshots in the order they changed the list.
 func (a *Agent) RetainSkill(s RetainedSkill) {
-	if a == nil || strings.TrimSpace(s.Name) == "" {
+	if a == nil || !validRetainedSkill(s) {
 		return
 	}
 	if s.Used.IsZero() {
 		s.Used = time.Now().UTC()
 	}
+	a.skillsPersistMu.Lock()
+	defer a.skillsPersistMu.Unlock()
 	a.mu.Lock()
 	next := make([]RetainedSkill, 0, len(a.skills)+1)
 	for _, existing := range a.skills {
 		if existing.Name != s.Name {
 			next = append(next, existing)
+		} else if !existing.First.IsZero() {
+			s.First = existing.First
 		}
+	}
+	if s.First.IsZero() {
+		s.First = s.Used
 	}
 	next = append(next, s)
 	a.skills = boundRetainedSkills(next)
@@ -72,7 +92,7 @@ func (a *Agent) SetRetainedSkills(skills []RetainedSkill) {
 	}
 	var valid []RetainedSkill
 	for _, s := range skills {
-		if strings.TrimSpace(s.Name) != "" {
+		if validRetainedSkill(s) {
 			valid = append(valid, s)
 		}
 	}
@@ -175,13 +195,15 @@ func (s *Session) UpdateSkills(skills []RetainedSkill) error {
 	return nil
 }
 
-// skillsAtBranch keeps the parent's retained skills for a fork at the end. A
-// shorter fork keeps only skills used no later than the last kept message, so
-// a branch never inherits guidance its own transcript never loaded.
-func skillsAtBranch(parent SessionMeta, messages []provider.Message, limit int) []RetainedSkill {
-	if limit >= len(messages) {
+// skillsAtBranch keeps the parent's retained skills for a fork at the end of
+// the effective transcript. Any other fork, including one from an older
+// historical segment, keeps only skills first used no later than the last kept
+// message, so a branch never inherits guidance its transcript never loaded.
+func skillsAtBranch(parent SessionMeta, messages []provider.Message, limit int, historical bool) []RetainedSkill {
+	if limit >= len(messages) && !historical {
 		return cloneRetainedSkills(parent.Skills)
 	}
+	limit = min(limit, len(messages))
 	if limit <= 0 {
 		return nil
 	}
@@ -191,7 +213,11 @@ func skillsAtBranch(parent SessionMeta, messages []provider.Message, limit int) 
 	}
 	var kept []RetainedSkill
 	for _, s := range parent.Skills {
-		if !s.Used.After(cutoff) {
+		first := s.First
+		if first.IsZero() {
+			first = s.Used
+		}
+		if !first.After(cutoff) {
 			kept = append(kept, s)
 		}
 	}

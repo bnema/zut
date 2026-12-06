@@ -246,16 +246,28 @@ func cloneSessionRules(rules *SessionRules) *SessionRules {
 // rulesAtBranch reconstructs the registry at a fork point, following the same
 // rule as planAtBranch: a fork at the end keeps the parent's persisted rules;
 // a shorter fork replays successful rules calls inside the prefix only.
-func rulesAtBranch(parent SessionMeta, messages []provider.Message, limit int) *SessionRules {
+//
+// messages is the effective transcript unless historical is set, in which case
+// it is an older segment and the parent's latest rules never apply. Replay
+// starts from the last retained-context message in the prefix, which records
+// the registry built by calls that compaction summarized away.
+func rulesAtBranch(parent SessionMeta, messages []provider.Message, limit int, historical bool) *SessionRules {
 	if limit > len(messages) {
 		limit = len(messages)
 	}
-	if limit == len(messages) {
+	if limit == len(messages) && !historical {
 		return cloneSessionRules(parent.Rules)
 	}
 	segment := messages[:limit]
 	applied := planToolResults(segment)
 	var rules []Rule
+	for idx := len(segment) - 1; idx >= 0; idx-- {
+		if seeded, ok := retainedRules(segment[idx]); ok {
+			rules = seeded
+			segment = segment[idx+1:]
+			break
+		}
+	}
 	for _, message := range segment {
 		for _, content := range message.Content {
 			call, ok := content.(provider.ToolCallBlock)

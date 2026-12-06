@@ -87,7 +87,7 @@ func TestRulesAndSkillsRoundTripThroughSessionAndCompaction(t *testing.T) {
 
 	var first string
 	for range 2 {
-		if _, err := resumed.Compact(context.Background(), core.CompactTail(resumed.MessageCount()), nil); err != nil {
+		if _, err := resumed.Compact(context.Background(), resumed.CompactTail(), nil); err != nil {
 			t.Fatal(err)
 		}
 		var text string

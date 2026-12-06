@@ -124,7 +124,7 @@ func compactContext(ctx context.Context, ag *core.Agent, messages []provider.Mes
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if _, err := ag.Compact(ctx, core.CompactTail(len(messages)), nil); err != nil {
+	if _, err := ag.Compact(ctx, ag.CompactTail(), nil); err != nil {
 		return nil, err
 	}
 
