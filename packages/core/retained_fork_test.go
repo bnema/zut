@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/bnema/zut/packages/provider"
@@ -14,6 +15,24 @@ func rulesCallPair(id, args string) []provider.Message {
 		{Role: provider.RoleAssistant, Content: []provider.Content{provider.ToolCallBlock{ID: id, Name: "rules", Arguments: json.RawMessage(args)}}},
 		{Role: provider.RoleTool, Content: []provider.Content{provider.ToolResultBlock{CallID: id, Content: []provider.Content{provider.TextBlock{Text: "ok"}}}}},
 	}
+}
+
+// skillCallPair is a successful skill call whose tool message records the
+// loaded skill, as executeTools writes it.
+func skillCallPair(id, name string) []provider.Message {
+	return []provider.Message{
+		{Role: provider.RoleAssistant, Content: []provider.Content{provider.ToolCallBlock{ID: id, Name: "skill", Arguments: json.RawMessage(`{"name":"` + name + `"}`)}}},
+		{Role: provider.RoleTool, Content: []provider.Content{provider.ToolResultBlock{CallID: id, Content: []provider.Content{provider.TextBlock{Text: "body"}}}},
+			Meta: loadedSkillsMeta(map[string]RetainedSkill{id: {Name: name, Path: "/s/" + name}})},
+	}
+}
+
+func skillNames(skills []RetainedSkill) []string {
+	var out []string
+	for _, s := range skills {
+		out = append(out, s.Name)
+	}
+	return out
 }
 
 func ruleTexts(rules *SessionRules) []string {
@@ -112,6 +131,154 @@ func TestPersistedForksKeepRulesAcrossKeptTail(t *testing.T) {
 	}
 	if _, got := branchRules(t, child, root, len(childMessages)+2); len(got) != 2 || got[1] != "C" {
 		t.Fatalf("second-generation fork = %v, want [B C]", got)
+	}
+}
+
+// A session compacted twice, persisted and imported keeps exact rules and
+// skills on historical forks of every era, even when a later call reuses a
+// call ID kept in an earlier compaction tail.
+func TestImportedSessionHistoricalForksAfterRepeatedCompactions(t *testing.T) {
+	ctx := context.Background()
+	agent := NewAgent(&compactLifecycleClient{}, "m", "system", Registry{})
+	era0 := []provider.Message{textMessage(provider.RoleUser, "start")}
+	era0 = append(era0, rulesCallPair("a1", `{"action":"add","text":"A"}`)...)
+	era0 = append(era0, rulesCallPair("a2", `{"action":"add","text":"B"}`)...)
+	era0 = append(era0, rulesCallPair("r1", `{"action":"remove","index":1}`)...)
+	era0 = append(era0, skillCallPair("k1", "go")...)
+	era0 = append(era0, textMessage(provider.RoleAssistant, "done"))
+	agent.SetMessages(era0)
+	agent.SetRules([]Rule{{Text: "B"}})
+	agent.SetRetainedSkills([]RetainedSkill{{Name: "go", Path: "/s/go"}})
+	// The first compaction keeps the remove call, the skill call, their
+	// results and the answer; replaying the remove again would drop B.
+	if _, err := agent.Compact(ctx, 5, nil); err != nil {
+		t.Fatal(err)
+	}
+	compacted1 := agent.Messages()
+
+	// Era 1 adds a rule with the call ID used in era 0 and loads a skill.
+	added := append(rulesCallPair("r1", `{"action":"add","text":"C"}`), skillCallPair("k2", "tdd")...)
+	added = append(added, textMessage(provider.RoleUser, "next"))
+	agent.SetMessages(append(append([]provider.Message(nil), compacted1...), added...))
+	agent.SetRules([]Rule{{Text: "B"}, {Text: "C"}})
+	agent.SetRetainedSkills([]RetainedSkill{{Name: "go", Path: "/s/go"}, {Name: "tdd", Path: "/s/tdd"}})
+	if _, err := agent.Compact(ctx, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	compacted2 := agent.Messages()
+
+	root, cwd := t.TempDir(), "/project"
+	sess, err := NewSession(root, cwd, "p", "m", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range era0 {
+		if err := sess.AppendMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sess.AppendCompaction(compacted1); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range added {
+		if err := sess.AppendMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sess.AppendCompaction(compacted2); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.UpdateRules(agent.CurrentRules()); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.UpdateSkills(agent.RetainedSkills()); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Close(); err != nil {
+		t.Fatal(err)
+	}
+	imported, err := ImportSession(sess.Path, t.TempDir(), cwd, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := ReadSessionHistory(imported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history.Segments) != 3 {
+		t.Fatalf("segments = %d, want 3", len(history.Segments))
+	}
+
+	fork := func(segment, upTo int) ([]string, []string) {
+		t.Helper()
+		path, err := BranchSessionChecked(ctx, imported, root, cwd, "test", upTo, true, &segment, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		branch, _, err := OpenSession(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer branch.Close()
+		return ruleTexts(branch.Meta.Rules), skillNames(branch.Meta.Skills)
+	}
+	era1 := history.Segments[1].Messages
+	firstAdded := len(era1) - len(added)
+	for _, tc := range []struct {
+		name    string
+		segment int
+		upTo    int
+		rules   string
+		skills  string
+	}{
+		{"era 0 replays its calls", 0, len(era0), "B", "go"},
+		{"era 0 before the remove", 0, 5, "A,B", ""},
+		{"era 0 before the skill call", 0, 7, "B", ""},
+		{"era 1 inside the covered tail", 1, firstAdded - 1, "B", "go"},
+		{"era 1 after the reused call ID", 1, firstAdded + 2, "B,C", "go"},
+		{"era 1 end", 1, len(era1), "B,C", "go,tdd"},
+		{"era 2 end", 2, len(history.Segments[2].Messages), "B,C", "go,tdd"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rules, skills := fork(tc.segment, tc.upTo)
+			if got := strings.Join(rules, ","); got != tc.rules {
+				t.Fatalf("rules = %q, want %q", got, tc.rules)
+			}
+			if got := strings.Join(skills, ","); got != tc.skills {
+				t.Fatalf("skills = %q, want %q", got, tc.skills)
+			}
+		})
+	}
+}
+
+// A covered call whose result falls outside the fork prefix is already in
+// the checkpoint; replay must keep the checkpoint and not apply it again.
+func TestBranchStateKeepsCheckpointWhenCoveredResultIsCut(t *testing.T) {
+	agent := NewAgent(&compactLifecycleClient{}, "m", "system", Registry{})
+	messages := []provider.Message{textMessage(provider.RoleUser, "start")}
+	messages = append(messages, rulesCallPair("rm", `{"action":"remove","index":1}`)...)
+	messages = append(messages, skillCallPair("k", "tdd")...)
+	agent.SetMessages(messages)
+	agent.SetRules([]Rule{{Text: "B"}})
+	var skills []RetainedSkill
+	for idx := range retainedSkillsMaxCount - 1 {
+		skills = append(skills, RetainedSkill{Name: string(rune('a' + idx)), Path: "/p"})
+	}
+	agent.SetRetainedSkills(append(skills, RetainedSkill{Name: "tdd", Path: "/s/tdd"}))
+	if _, err := agent.Compact(context.Background(), 4, nil); err != nil {
+		t.Fatal(err)
+	}
+	compacted := agent.Messages()
+	for _, cut := range []int{len(compacted) - 3, len(compacted) - 1} {
+		if !coveredByCheckpoint(compacted[cut-1]) || compacted[cut-1].Role != provider.RoleAssistant {
+			t.Fatalf("row %d is not a covered call: %+v", cut-1, compacted[cut-1])
+		}
+		if got := ruleTexts(rulesAtBranch(SessionMeta{}, compacted, cut, true)); len(got) != 1 || got[0] != "B" {
+			t.Fatalf("cut %d: rules = %v, want [B]", cut, got)
+		}
+		if got := skillNames(skillsAtBranch(SessionMeta{}, compacted, cut, true)); len(got) != retainedSkillsMaxCount || got[0] != "a" || got[len(got)-1] != "tdd" {
+			t.Fatalf("cut %d: skills = %v, want the checkpoint inventory", cut, got)
+		}
 	}
 }
 
