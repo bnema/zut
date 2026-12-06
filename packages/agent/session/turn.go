@@ -120,7 +120,7 @@ func (c *Controller) Submit(ctx context.Context, in Input) error {
 			// the first eligible prompt queues instead.
 			if steer && c.turn.busy && c.turn.agent != nil && len(in.Hidden) == 0 && !c.skillPinsHoldSteer(in) {
 				c.turn.next++
-				c.turn.agent.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: in.HostEvent, SubmissionSequence: c.turn.next, Meta: withInvokedSkills(nil, c.inputInvokedSkills(in))})
+				c.turn.agent.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: in.HostEvent, SubmissionSequence: c.turn.next, Meta: core.WithInvokedSkills(nil, c.inputInvokedSkills(in))})
 				c.publishQueue()
 			} else {
 				c.enqueue(in)
@@ -300,7 +300,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 					c.publishError(fmt.Sprintf("hidden message: skipped non-text %T block", content))
 				}
 			}
-			c.turn.agent.AppendUserContext(text.String(), message.Meta)
+			c.turn.agent.AppendUserContext(text.String(), core.StripReservedStateMeta(message.Meta))
 		}
 	}
 	ag := c.turn.agent
@@ -311,9 +311,15 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 		in.invokedSkills = c.inputInvokedSkills(in)
 		if c.skillPinsPending(in) {
 			raw := in.Text
-			in.Text = c.consumeSkillPins(raw)
+			var pinned []string
+			in.Text, pinned = c.consumeSkillPins(raw)
 			if in.Text != raw {
 				in.skillPinsRaw = &raw
+			}
+			for _, name := range pinned {
+				if !slices.Contains(in.invokedSkills, name) {
+					in.invokedSkills = append(in.invokedSkills, name)
+				}
 			}
 		}
 	}
@@ -362,7 +368,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 			if in.skillPinsRaw != nil {
 				meta = map[string]string{SkillPinsRawMetaKey: *in.skillPinsRaw}
 			}
-			err = ag.PromptWithMeta(ctx, in.Text, in.Images, withInvokedSkills(meta, in.invokedSkills), sink)
+			err = ag.PromptWithMeta(ctx, in.Text, in.Images, core.WithInvokedSkills(meta, in.invokedSkills), sink)
 		}
 		callbacks.push(func() { c.residentSeam.residentsRunEnded(); c.finishTurn(ctx, err); close(callbacks.finished) })
 		close(finished)
@@ -574,7 +580,6 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 	before := c.turn.projection
 	switch e := ev.(type) {
 	case core.EvUserMessage:
-		retainAppendedSkills(c.turn.agent, e.Message)
 		c.publishQueue()
 	case core.EvTurnEnd:
 		c.turn.end = e

@@ -97,9 +97,13 @@ func TestRecalledSkillCommandIsNotRetained(t *testing.T) {
 
 func TestQueuedBatchRetainsEverySkillCommand(t *testing.T) {
 	h, agent := retainHarness(t, session.Deps{FreshConversation: true})
+	var saves [][]core.RetainedSkill
+	agent.OnSkillsRetained = func(s []core.RetainedSkill) { saves = append(saves, s) }
 	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "start", Origin: session.InputOriginUser}))
 	first := h.next(t)
-	for _, name := range []string{"one", "two"} {
+	generated := skills.InvocationPrompt(&skills.Skill{Name: "generated", Body: "body"}, "")
+	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: generated, Mode: session.SubmitModeQueue, Origin: session.InputOriginUser, NoSkillPins: true}))
+	for _, name := range []string{"one", "two", "one"} {
 		prompt := skills.InvocationPrompt(&skills.Skill{Name: name, Body: "body"}, "")
 		require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: prompt, Mode: session.SubmitModeQueue, Origin: session.InputOriginUser}))
 	}
@@ -107,6 +111,7 @@ func TestQueuedBatchRetainsEverySkillCommand(t *testing.T) {
 	h.next(t).finish()
 	h.waitIdle(t)
 	require.ElementsMatch(t, []string{"one", "two"}, retainedNames(agent))
+	require.Len(t, saves, 2, "one save per distinct invocation")
 }
 
 func TestGeneratedPromptDoesNotRetainSkill(t *testing.T) {

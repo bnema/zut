@@ -6,8 +6,6 @@ import (
 	"strings"
 
 	"github.com/bnema/zut/packages/agent/skills"
-	"github.com/bnema/zut/packages/core"
-	"github.com/bnema/zut/packages/provider"
 )
 
 // SkillPinsRawMetaKey stores the original text of a prompt expanded with pinned skills.
@@ -119,11 +117,6 @@ func (c *Controller) skillPinsHoldSteer(in Input) bool {
 	return c.pins.view != nil && len(c.pins.view.Pending) > 0
 }
 
-// InvokedSkillsMetaKey tags a user message with the skills its /skill:
-// invocations expand, one name per line. The session retains them once core
-// appends the message, so a recalled or discarded draft retains nothing.
-const InvokedSkillsMetaKey = "zut_invoked_skills"
-
 // invokedSkillNames returns the skill that a /skill: invocation in in
 // expands, read before queue merging or pinned skills rewrite its text. Only
 // genuine user input counts. The slice is never nil, so callers can tell a
@@ -147,60 +140,33 @@ func (c *Controller) inputInvokedSkills(in Input) []string {
 	return c.invokedSkillNames(in)
 }
 
-// withInvokedSkills adds the invoked-skills tag to meta when names is not
-// empty, copying meta first.
-func withInvokedSkills(meta map[string]string, names []string) map[string]string {
-	if len(names) == 0 {
-		return meta
-	}
-	out := make(map[string]string, len(meta)+1)
-	for k, v := range meta {
-		out[k] = v
-	}
-	out[InvokedSkillsMetaKey] = strings.Join(names, "\n")
-	return out
-}
-
-// retainAppendedSkills records the skills a user message invoked once core
-// appended it, dated by the message so fork cutoffs match the transcript.
-// The name is recorded without re-running discovery: the agent's sheet
-// resolver matches it against the live skill set when compaction renders.
-func retainAppendedSkills(ag *core.Agent, message provider.Message) {
-	raw := message.Meta[InvokedSkillsMetaKey]
-	if ag == nil || raw == "" {
-		return
-	}
-	for _, name := range strings.Split(raw, "\n") {
-		ag.RetainSkill(core.RetainedSkill{Name: name, Used: message.Time.UTC()})
-	}
-}
-
 // consumeSkillPins disarms the preload and returns text with the currently
 // pinned skills folded in. Pins are re-read because they may have changed
 // since arming. A load failure is reported as a warning note and leaves the
 // text raw. Load failures and unavailable pins are also logged for headless
 // clients, which render no notes; per the session logging policy the log
-// carries only content-free data (an error category, a count). Actor only.
-func (c *Controller) consumeSkillPins(text string) string {
+// carries only content-free data (an error category, a count). The pinned
+// skill names are returned so the prompt can be tagged with them; core
+// retains them when it appends the prompt. Actor only.
+func (c *Controller) consumeSkillPins(text string) (string, []string) {
 	c.pins.armed = false
 	c.pins.view = nil
 	pins, err := c.deps.SkillStore.LoadSkillPins(c.deps.CWD)
 	if err != nil {
 		c.logger().Warn("pinned skills load failed", "error_category", errorCategory(err))
 		c.publish(EvNote, NoteEvent{Note: Note{Level: "warn", Text: "pinned skills not loaded: " + err.Error()}})
-		return text
+		return text, nil
 	}
 	if len(pins.Project) == 0 && len(pins.Global) == 0 {
-		return text
+		return text, nil
 	}
 	selected, warnings := pins.Resolve(c.deps.SkillStore.SkillSnapshot(c.deps.CWD))
 	if len(warnings) > 0 {
 		c.logger().Warn("pinned skills unavailable", "count", len(warnings))
 	}
-	if ag := c.turn.agent; ag != nil {
-		for _, s := range selected {
-			ag.RetainSkill(skills.Retained(s))
-		}
+	names := make([]string, 0, len(selected))
+	for _, s := range selected {
+		names = append(names, s.Name)
 	}
-	return skills.PreloadPrompt(selected, text)
+	return skills.PreloadPrompt(selected, text), names
 }
