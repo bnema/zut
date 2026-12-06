@@ -75,10 +75,24 @@ func TestSteeredSkillCommandIsRetained(t *testing.T) {
 	first := h.next(t)
 	prompt := skills.InvocationPrompt(&skills.Skill{Name: "tdd", Body: "red first"}, "")
 	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: prompt, Mode: session.SubmitModeAuto, Origin: session.InputOriginUser}))
-	require.Equal(t, []string{"tdd"}, retainedNames(agent))
+	require.Empty(t, retainedNames(agent), "a pending draft is not retained")
 	first.finish()
 	h.next(t).finish()
 	h.waitIdle(t)
+	require.Equal(t, []string{"tdd"}, retainedNames(agent))
+}
+
+func TestRecalledSkillCommandIsNotRetained(t *testing.T) {
+	h, agent := retainHarness(t, session.Deps{FreshConversation: true})
+	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "start", Origin: session.InputOriginUser}))
+	first := h.next(t)
+	prompt := skills.InvocationPrompt(&skills.Skill{Name: "tdd", Body: "red first"}, "")
+	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: prompt, Mode: session.SubmitModeAuto, Origin: session.InputOriginUser}))
+	_, err := h.c.SlideBackQueued(h.ctx)
+	require.NoError(t, err)
+	first.finish()
+	h.waitIdle(t)
+	require.Empty(t, retainedNames(agent))
 }
 
 func TestQueuedBatchRetainsEverySkillCommand(t *testing.T) {

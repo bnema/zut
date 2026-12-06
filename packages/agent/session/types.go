@@ -266,6 +266,9 @@ type Input struct {
 	NoSkillPins bool `json:"no_skill_pins,omitempty"`
 	// Retained on internal retries of an already-expanded prompt.
 	skillPinsRaw *string
+	// invokedSkills, once set, holds the /skill: invocations of the original
+	// inputs, so merging or deferring the input does not re-derive them.
+	invokedSkills []string
 }
 
 // Sender is a terminal-free session contract payload.

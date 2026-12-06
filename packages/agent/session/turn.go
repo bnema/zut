@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -118,9 +119,8 @@ func (c *Controller) Submit(ctx context.Context, in Input) error {
 			// Armed pins expand at turn start; steering would bypass it, so
 			// the first eligible prompt queues instead.
 			if steer && c.turn.busy && c.turn.agent != nil && len(in.Hidden) == 0 && !c.skillPinsHoldSteer(in) {
-				c.retainInvokedSkill(c.turn.agent, in)
 				c.turn.next++
-				c.turn.agent.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: in.HostEvent, SubmissionSequence: c.turn.next})
+				c.turn.agent.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: in.HostEvent, SubmissionSequence: c.turn.next, Meta: withInvokedSkills(nil, c.inputInvokedSkills(in))})
 				c.publishQueue()
 			} else {
 				c.enqueue(in)
@@ -308,7 +308,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 		ag.ResetRepetitionGuard()
 		c.applyScheduledGuard(ag, in.Origin)
 		// Read the invocation before pins rewrite the text.
-		c.retainInvokedSkill(ag, in)
+		in.invokedSkills = c.inputInvokedSkills(in)
 		if c.skillPinsPending(in) {
 			raw := in.Text
 			in.Text = c.consumeSkillPins(raw)
@@ -362,7 +362,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 			if in.skillPinsRaw != nil {
 				meta = map[string]string{SkillPinsRawMetaKey: *in.skillPinsRaw}
 			}
-			err = ag.PromptWithMeta(ctx, in.Text, in.Images, meta, sink)
+			err = ag.PromptWithMeta(ctx, in.Text, in.Images, withInvokedSkills(meta, in.invokedSkills), sink)
 		}
 		callbacks.push(func() { c.residentSeam.residentsRunEnded(); c.finishTurn(ctx, err); close(callbacks.finished) })
 		close(finished)
@@ -492,14 +492,20 @@ func (c *Controller) startQueued() {
 	taken := append([]QueuedInput(nil), c.turn.queue[index:end]...)
 	c.turn.queue = append(c.turn.queue[:index], c.turn.queue[end:]...)
 	c.publishQueue()
-	// Merging hides every invocation header but the first, so record each
+	// Merging hides every invocation header but the first, so read each
 	// item's /skill: invocation before the batch becomes one prompt.
+	merged := mergeQueued(taken)
 	if len(taken) > 1 {
-		for _, q := range taken[1:] {
-			c.retainInvokedSkill(c.turn.agent, q.Input)
+		merged.invokedSkills = []string{}
+		for _, q := range taken {
+			for _, name := range c.inputInvokedSkills(q.Input) {
+				if !slices.Contains(merged.invokedSkills, name) {
+					merged.invokedSkills = append(merged.invokedSkills, name)
+				}
+			}
 		}
 	}
-	if e := c.startTurn(mergeQueued(taken)); e != nil {
+	if e := c.startTurn(merged); e != nil {
 		// Restore the items at their position so a failed start never loses input.
 		c.turn.queue = append(c.turn.queue[:index], append(taken, c.turn.queue[index:]...)...)
 		c.publishQueue()
@@ -568,6 +574,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 	before := c.turn.projection
 	switch e := ev.(type) {
 	case core.EvUserMessage:
+		retainAppendedSkills(c.turn.agent, e.Message)
 		c.publishQueue()
 	case core.EvTurnEnd:
 		c.turn.end = e

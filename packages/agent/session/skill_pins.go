@@ -7,6 +7,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/skills"
 	"github.com/bnema/zut/packages/core"
+	"github.com/bnema/zut/packages/provider"
 )
 
 // SkillPinsRawMetaKey stores the original text of a prompt expanded with pinned skills.
@@ -118,18 +119,59 @@ func (c *Controller) skillPinsHoldSteer(in Input) bool {
 	return c.pins.view != nil && len(c.pins.view.Pending) > 0
 }
 
-// retainInvokedSkill records the skill a /skill: invocation folded into a user
-// prompt, so compaction keeps its guidance. The skill tool path is handled by
-// core from the tool result, and pinned skills by consumeSkillPins. Only
-// genuine user input counts. The name is recorded without re-running
-// discovery: the agent's sheet resolver matches it against the live skill set
-// when compaction renders. Actor only.
-func (c *Controller) retainInvokedSkill(ag *core.Agent, in Input) {
-	if ag == nil || !c.skillPinsEligible(in) {
+// InvokedSkillsMetaKey tags a user message with the skills its /skill:
+// invocations expand, one name per line. The session retains them once core
+// appends the message, so a recalled or discarded draft retains nothing.
+const InvokedSkillsMetaKey = "zut_invoked_skills"
+
+// invokedSkillNames returns the skill that a /skill: invocation in in
+// expands, read before queue merging or pinned skills rewrite its text. Only
+// genuine user input counts. The slice is never nil, so callers can tell a
+// read input from an unread one. Actor only.
+func (c *Controller) invokedSkillNames(in Input) []string {
+	names := []string{}
+	if c.skillPinsEligible(in) {
+		if name := skills.InvokedSkillName(in.Text); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// inputInvokedSkills returns the invocations already recorded on in, or reads
+// them from its text. Actor only.
+func (c *Controller) inputInvokedSkills(in Input) []string {
+	if in.invokedSkills != nil {
+		return in.invokedSkills
+	}
+	return c.invokedSkillNames(in)
+}
+
+// withInvokedSkills adds the invoked-skills tag to meta when names is not
+// empty, copying meta first.
+func withInvokedSkills(meta map[string]string, names []string) map[string]string {
+	if len(names) == 0 {
+		return meta
+	}
+	out := make(map[string]string, len(meta)+1)
+	for k, v := range meta {
+		out[k] = v
+	}
+	out[InvokedSkillsMetaKey] = strings.Join(names, "\n")
+	return out
+}
+
+// retainAppendedSkills records the skills a user message invoked once core
+// appended it, dated by the message so fork cutoffs match the transcript.
+// The name is recorded without re-running discovery: the agent's sheet
+// resolver matches it against the live skill set when compaction renders.
+func retainAppendedSkills(ag *core.Agent, message provider.Message) {
+	raw := message.Meta[InvokedSkillsMetaKey]
+	if ag == nil || raw == "" {
 		return
 	}
-	if name := skills.InvokedSkillName(in.Text); name != "" {
-		ag.RetainSkill(core.RetainedSkill{Name: name})
+	for _, name := range strings.Split(raw, "\n") {
+		ag.RetainSkill(core.RetainedSkill{Name: name, Used: message.Time.UTC()})
 	}
 }
 
