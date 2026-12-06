@@ -220,6 +220,40 @@ func TestRulesAtBranchSeedsFromRetainedContext(t *testing.T) {
 	}
 }
 
+// A rules call kept in the verbatim tail is already part of the checkpoint;
+// replaying it again would remove a second rule.
+func TestRulesAtBranchSkipsCallsInKeptTail(t *testing.T) {
+	agent := NewAgent(&compactLifecycleClient{}, "m", "system", Registry{})
+	agent.SetRules([]Rule{{Text: "B"}})
+	agent.SetMessages([]provider.Message{
+		textMessage(provider.RoleUser, "start"),
+		{Role: provider.RoleAssistant, Content: []provider.Content{provider.ToolCallBlock{ID: "rm", Name: "rules", Arguments: json.RawMessage(`{"action":"remove","index":1}`)}}},
+		{Role: provider.RoleTool, Content: []provider.Content{provider.ToolResultBlock{CallID: "rm"}}},
+	})
+	if _, err := agent.Compact(context.Background(), 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	messages := agent.Messages()
+	if got := rulesAtBranch(SessionMeta{}, messages, len(messages)-1, false); got == nil || len(got.Rules) != 1 || got.Rules[0].Text != "B" {
+		t.Fatalf("fork inside kept tail = %+v, want [B]", got)
+	}
+
+	// An empty registry still checkpoints, so older calls are not replayed.
+	empty := NewAgent(&compactLifecycleClient{}, "m", "system", Registry{})
+	empty.SetMessages([]provider.Message{
+		{Role: provider.RoleAssistant, Content: []provider.Content{provider.ToolCallBlock{ID: "a", Name: "rules", Arguments: json.RawMessage(`{"action":"add","text":"gone"}`)}}},
+		{Role: provider.RoleTool, Content: []provider.Content{provider.ToolResultBlock{CallID: "a"}}},
+		textMessage(provider.RoleUser, "later"),
+	})
+	if _, err := empty.Compact(context.Background(), 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	prefix := append(empty.Messages(), textMessage(provider.RoleUser, "more"))
+	if got := rulesAtBranch(SessionMeta{}, prefix, len(prefix)-1, false); got != nil {
+		t.Fatalf("empty checkpoint replaced by replay: %+v", got)
+	}
+}
+
 func TestRulesAcceptMultibyteTextUpToRuneLimit(t *testing.T) {
 	if _, err := applyRulesOperation(nil, RulesOperation{Action: "add", Text: strings.Repeat("é", RuleMaxRunes)}, time.Now()); err != nil {
 		t.Fatalf("%d runes rejected: %v", RuleMaxRunes, err)
@@ -271,6 +305,16 @@ func TestSkillsAtBranch(t *testing.T) {
 	undated := []provider.Message{{Role: provider.RoleUser}, {Role: provider.RoleUser}}
 	if got := skillsAtBranch(parent, undated, 1, false); got != nil {
 		t.Fatalf("undated cutoff kept %+v", got)
+	}
+}
+
+func TestRetainSkillKeepsLegacyUseAsFirst(t *testing.T) {
+	agent := NewAgent(&compactLifecycleClient{}, "m", "system", Registry{})
+	legacy := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	agent.SetRetainedSkills([]RetainedSkill{{Name: "tdd", Used: legacy}})
+	agent.RetainSkill(RetainedSkill{Name: "tdd", Used: legacy.Add(time.Hour)})
+	if got := agent.RetainedSkills(); len(got) != 1 || !got[0].First.Equal(legacy) {
+		t.Fatalf("retained = %+v, want First from the legacy Used", got)
 	}
 }
 

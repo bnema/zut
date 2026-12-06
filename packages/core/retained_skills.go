@@ -27,7 +27,16 @@ type RetainedSkill struct {
 	Used time.Time `json:"used"`
 	// First is when the session first used the skill. A fork keeps the skill
 	// when its transcript reaches that first use, even if it was reused later.
-	First time.Time `json:"first,omitempty"`
+	First time.Time `json:"first,omitzero"`
+}
+
+// firstUse returns when s was first used. Entries saved before First existed
+// fall back to Used, the earliest use they recorded.
+func firstUse(s RetainedSkill) time.Time {
+	if s.First.IsZero() {
+		return s.Used
+	}
+	return s.First
 }
 
 // validRetainedSkill reports whether s can be rendered and resolved: a
@@ -67,8 +76,8 @@ func (a *Agent) RetainSkill(s RetainedSkill) {
 	for _, existing := range a.skills {
 		if existing.Name != s.Name {
 			next = append(next, existing)
-		} else if !existing.First.IsZero() {
-			s.First = existing.First
+		} else if first := firstUse(existing); !first.IsZero() {
+			s.First = first
 		}
 	}
 	if s.First.IsZero() {
@@ -213,11 +222,7 @@ func skillsAtBranch(parent SessionMeta, messages []provider.Message, limit int, 
 	}
 	var kept []RetainedSkill
 	for _, s := range parent.Skills {
-		first := s.First
-		if first.IsZero() {
-			first = s.Used
-		}
-		if !first.After(cutoff) {
+		if !firstUse(s).After(cutoff) {
 			kept = append(kept, s)
 		}
 	}

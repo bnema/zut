@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,11 +14,16 @@ import (
 // it is persisted, replayed on resume, and only ever rebuilt by compaction.
 const retainedContextMarker = "retained_context"
 
-// retainedRulesMetaKey stores the rules registry rendered in a retained-context
-// message as JSON. A branch that forks after a compaction seeds its rules from
-// it, because the rules calls that built the registry were summarized away.
-// The key is always written; "null" means the registry was empty.
-const retainedRulesMetaKey = "retained_rules"
+// Compaction checkpoints the rules registry on the summary message, which
+// every compaction writes. A branch that forks after a compaction seeds its
+// rules from it, because the rules calls that built the registry were
+// summarized away. retainedRulesMetaKey holds the registry as JSON ("null"
+// when empty); retainedRulesTailMetaKey counts the verbatim tail messages
+// after the summary whose rules calls the checkpoint already includes.
+const (
+	retainedRulesMetaKey     = "retained_rules"
+	retainedRulesTailMetaKey = "retained_rules_tail"
+)
 
 // retainedContextIntro tells the model where the block comes from, so it reads
 // the sections as standing state rather than as a new user request. The block
@@ -51,10 +57,10 @@ func dropRetainedContext(messages []provider.Message) []provider.Message {
 // retainedContextMessage renders the current agent state into one message.
 // It returns false when there is nothing to retain, so a session without
 // rules, skills, or a plan gains no extra message.
-func (a *Agent) retainedContextMessage() (provider.Message, bool) {
+func (a *Agent) retainedContextMessage(rules []Rule) (provider.Message, bool) {
 	sections := make([]string, 0, 3)
 	for _, section := range []string{
-		rulesContextBlock(a.CurrentRules()),
+		rulesContextBlock(rules),
 		skillsContextBlock(a.RetainedSkills(), a.SkillSheets),
 		planContextBlock(a.CurrentPlan()),
 	} {
@@ -66,30 +72,38 @@ func (a *Agent) retainedContextMessage() (provider.Message, bool) {
 		return provider.Message{}, false
 	}
 	text := retainedContextIntro + "\n\n" + strings.Join(sections, "\n\n")
-	rules, _ := json.Marshal(a.CurrentRules())
 	return provider.Message{
 		Role:    provider.RoleDeveloper,
 		Content: []provider.Content{provider.TextBlock{Text: text}},
 		Time:    time.Now(),
-		Meta:    map[string]string{retainedContextMarker: "true", retainedRulesMetaKey: string(rules)},
+		Meta:    map[string]string{retainedContextMarker: "true"},
 	}, true
 }
 
-// retainedRules returns the rules registry recorded on a retained-context
-// message, and false when message is not one or carries no readable registry.
-func retainedRules(message provider.Message) ([]Rule, bool) {
-	if !isRetainedContextMessage(message) {
-		return nil, false
+// checkpointRules records rules on a compaction summary's meta, covering the
+// tail messages kept verbatim after it.
+func checkpointRules(meta map[string]string, rules []Rule, tail int) {
+	raw, _ := json.Marshal(rules)
+	meta[retainedRulesMetaKey] = string(raw)
+	meta[retainedRulesTailMetaKey] = strconv.Itoa(tail)
+}
+
+// rulesCheckpoint returns the rules registry a compaction summary recorded
+// and how many following messages it already covers. ok is false when
+// message carries no readable checkpoint.
+func rulesCheckpoint(message provider.Message) (rules []Rule, tail int, ok bool) {
+	raw, found := message.Meta[retainedRulesMetaKey]
+	if !found {
+		return nil, 0, false
 	}
-	raw, ok := message.Meta[retainedRulesMetaKey]
-	if !ok {
-		return nil, false
-	}
-	var rules []Rule
 	if json.Unmarshal([]byte(raw), &rules) != nil {
-		return nil, false
+		return nil, 0, false
 	}
-	return normalizeRules(rules), true
+	tail, err := strconv.Atoi(message.Meta[retainedRulesTailMetaKey])
+	if err != nil || tail < 0 {
+		return nil, 0, false
+	}
+	return normalizeRules(rules), tail, true
 }
 
 // CompactTail returns how many recent messages a compaction keeps verbatim:

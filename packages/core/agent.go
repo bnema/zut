@@ -196,7 +196,9 @@ type Agent struct {
 	OnTranscriptCompacted func(messages []provider.Message)
 
 	// OnSkillsRetained, if set, fires with the full retained-skill list after
-	// RetainSkill changed it. Hosts persist it in session metadata.
+	// RetainSkill changed it. Hosts persist it in session metadata. Calls are
+	// serialized in change order; the callback may read agent state but must
+	// not call RetainSkill, which would deadlock.
 	OnSkillsRetained func(skills []RetainedSkill)
 
 	// SkillSheets, if set, builds the guidance compaction shows for each

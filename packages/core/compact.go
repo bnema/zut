@@ -175,6 +175,11 @@ func (a *Agent) compact(ctx context.Context, keepTail int, textSink func(delta s
 	// a tool_use ID that doesn't exist.
 	tail = repairOrphanedToolResults(tail)
 
+	// One registry snapshot feeds both the visible block and the fork
+	// checkpoint. It already includes rules calls in the kept tail.
+	rules := a.CurrentRules()
+	checkpointRules(synthetic.Meta, rules, len(tail))
+
 	// Carry agent-owned state over the compaction boundary verbatim. It is
 	// rebuilt from state rather than summarized, so repeated compactions cannot
 	// reword or drop it. The internal-context message stays byte-identical.
@@ -182,7 +187,7 @@ func (a *Agent) compact(ctx context.Context, keepTail int, textSink func(delta s
 	if latestContext != nil {
 		next = append(next, *latestContext)
 	}
-	if retained, ok := a.retainedContextMessage(); ok {
+	if retained, ok := a.retainedContextMessage(rules); ok {
 		next = append(next, retained)
 	}
 	next = append(next, synthetic)

@@ -249,8 +249,9 @@ func cloneSessionRules(rules *SessionRules) *SessionRules {
 //
 // messages is the effective transcript unless historical is set, in which case
 // it is an older segment and the parent's latest rules never apply. Replay
-// starts from the last retained-context message in the prefix, which records
-// the registry built by calls that compaction summarized away.
+// starts from the last compaction checkpoint in the prefix, which records the
+// registry built by calls that compaction summarized away and by calls in the
+// tail it kept; only calls after that tail are replayed.
 func rulesAtBranch(parent SessionMeta, messages []provider.Message, limit int, historical bool) *SessionRules {
 	if limit > len(messages) {
 		limit = len(messages)
@@ -262,9 +263,9 @@ func rulesAtBranch(parent SessionMeta, messages []provider.Message, limit int, h
 	applied := planToolResults(segment)
 	var rules []Rule
 	for idx := len(segment) - 1; idx >= 0; idx-- {
-		if seeded, ok := retainedRules(segment[idx]); ok {
+		if seeded, tail, ok := rulesCheckpoint(segment[idx]); ok {
 			rules = seeded
-			segment = segment[idx+1:]
+			segment = segment[min(len(segment), idx+1+tail):]
 			break
 		}
 	}
