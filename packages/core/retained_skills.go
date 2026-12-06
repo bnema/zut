@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -25,19 +26,16 @@ type RetainedSkill struct {
 	Name string    `json:"name"`
 	Path string    `json:"path,omitempty"`
 	Used time.Time `json:"used"`
-	// First is when the session first used the skill. A fork keeps the skill
-	// when its transcript reaches that first use, even if it was reused later.
-	First time.Time `json:"first,omitzero"`
 }
 
-// firstUse returns when s was first used. Entries saved before First existed
-// fall back to Used, the earliest use they recorded.
-func firstUse(s RetainedSkill) time.Time {
-	if s.First.IsZero() {
-		return s.Used
-	}
-	return s.First
-}
+// InvokedSkillsMetaKey tags a user message with the skills it expands
+// (/skill: invocations and pinned skills), one name per line. Core retains
+// them when it appends the message, and fork replay reads them back.
+const InvokedSkillsMetaKey = "zut_invoked_skills"
+
+// skillToolName is the wire name of the skill loader tool. Core cannot import
+// packages/agent/skills, so it is repeated here for transcript replay.
+const skillToolName = "skill"
 
 // validRetainedSkill reports whether s can be rendered and resolved: a
 // non-empty, single-line name and a single-line path. A line break would let
@@ -76,12 +74,9 @@ func (a *Agent) RetainSkill(s RetainedSkill) {
 	for _, existing := range a.skills {
 		if existing.Name != s.Name {
 			next = append(next, existing)
-		} else if first := firstUse(existing); !first.IsZero() {
-			s.First = first
+		} else if s.Path == "" {
+			s.Path = existing.Path
 		}
-	}
-	if s.First.IsZero() {
-		s.First = s.Used
 	}
 	next = append(next, s)
 	a.skills = boundRetainedSkills(next)
@@ -204,27 +199,96 @@ func (s *Session) UpdateSkills(skills []RetainedSkill) error {
 	return nil
 }
 
+// WithInvokedSkills returns meta with the invoked-skills tag set to names,
+// copying meta first. Empty names leave meta unchanged. Hosts tag a prompt
+// with it; core retains the skills when it appends the message.
+func WithInvokedSkills(meta map[string]string, names []string) map[string]string {
+	if len(names) == 0 {
+		return meta
+	}
+	out := make(map[string]string, len(meta)+1)
+	for k, v := range meta {
+		out[k] = v
+	}
+	out[InvokedSkillsMetaKey] = strings.Join(names, "\n")
+	return out
+}
+
+// invokedSkills returns the skills a user message expands, from its tag.
+func invokedSkills(message provider.Message) []string {
+	if message.Role != provider.RoleUser {
+		return nil
+	}
+	raw := message.Meta[InvokedSkillsMetaKey]
+	if raw == "" {
+		return nil
+	}
+	return strings.Split(raw, "\n")
+}
+
+// retainInvokedSkills records the skills an appended user message expands.
+// It runs where the message is appended, before the next provider request,
+// so the record matches the transcript even if the session closes next.
+func (a *Agent) retainInvokedSkills(message provider.Message) {
+	for _, name := range invokedSkills(message) {
+		a.RetainSkill(RetainedSkill{Name: name, Used: message.Time.UTC()})
+	}
+}
+
 // skillsAtBranch keeps the parent's retained skills for a fork at the end of
 // the effective transcript. Any other fork, including one from an older
-// historical segment, keeps only skills first used no later than the last kept
-// message, so a branch never inherits guidance its transcript never loaded.
+// historical segment, replays the prefix like rulesAtBranch: it starts from
+// the last compaction checkpoint, then adds tagged user messages and
+// successful skill tool calls in transcript order. Adding a skill is
+// idempotent, so rows the checkpoint already covers are harmless. Paths come
+// from the parent's entry with the same name.
 func skillsAtBranch(parent SessionMeta, messages []provider.Message, limit int, historical bool) []RetainedSkill {
 	if limit >= len(messages) && !historical {
 		return cloneRetainedSkills(parent.Skills)
 	}
-	limit = min(limit, len(messages))
-	if limit <= 0 {
-		return nil
-	}
-	cutoff := messages[limit-1].Time
-	if cutoff.IsZero() {
-		return nil
-	}
-	var kept []RetainedSkill
+	segment := messages[:max(0, min(limit, len(messages)))]
+	paths := make(map[string]string, len(parent.Skills))
 	for _, s := range parent.Skills {
-		if !firstUse(s).After(cutoff) {
-			kept = append(kept, s)
+		paths[s.Name] = s.Path
+	}
+	var skills []RetainedSkill
+	add := func(name string, used time.Time) {
+		s := RetainedSkill{Name: name, Path: paths[name], Used: used.UTC()}
+		if !validRetainedSkill(s) {
+			return
+		}
+		next := make([]RetainedSkill, 0, len(skills)+1)
+		for _, existing := range skills {
+			if existing.Name != name {
+				next = append(next, existing)
+			}
+		}
+		skills = boundRetainedSkills(append(next, s))
+	}
+	for idx := len(segment) - 1; idx >= 0; idx-- {
+		if seeded, ok := skillsCheckpoint(segment[idx]); ok {
+			skills = seeded
+			segment = segment[idx+1:]
+			break
 		}
 	}
-	return kept
+	applied := planToolResults(segment)
+	for _, message := range segment {
+		for _, name := range invokedSkills(message) {
+			add(name, message.Time)
+		}
+		for _, content := range message.Content {
+			call, ok := content.(provider.ToolCallBlock)
+			if !ok || call.Name != skillToolName || !applied[call.ID] {
+				continue
+			}
+			var raw struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(call.Arguments, &raw) == nil {
+				add(raw.Name, message.Time)
+			}
+		}
+	}
+	return skills
 }

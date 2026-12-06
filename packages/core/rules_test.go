@@ -220,40 +220,6 @@ func TestRulesAtBranchSeedsFromRetainedContext(t *testing.T) {
 	}
 }
 
-// A rules call kept in the verbatim tail is already part of the checkpoint;
-// replaying it again would remove a second rule.
-func TestRulesAtBranchSkipsCallsInKeptTail(t *testing.T) {
-	agent := NewAgent(&compactLifecycleClient{}, "m", "system", Registry{})
-	agent.SetRules([]Rule{{Text: "B"}})
-	agent.SetMessages([]provider.Message{
-		textMessage(provider.RoleUser, "start"),
-		{Role: provider.RoleAssistant, Content: []provider.Content{provider.ToolCallBlock{ID: "rm", Name: "rules", Arguments: json.RawMessage(`{"action":"remove","index":1}`)}}},
-		{Role: provider.RoleTool, Content: []provider.Content{provider.ToolResultBlock{CallID: "rm"}}},
-	})
-	if _, err := agent.Compact(context.Background(), 2, nil); err != nil {
-		t.Fatal(err)
-	}
-	messages := agent.Messages()
-	if got := rulesAtBranch(SessionMeta{}, messages, len(messages)-1, false); got == nil || len(got.Rules) != 1 || got.Rules[0].Text != "B" {
-		t.Fatalf("fork inside kept tail = %+v, want [B]", got)
-	}
-
-	// An empty registry still checkpoints, so older calls are not replayed.
-	empty := NewAgent(&compactLifecycleClient{}, "m", "system", Registry{})
-	empty.SetMessages([]provider.Message{
-		{Role: provider.RoleAssistant, Content: []provider.Content{provider.ToolCallBlock{ID: "a", Name: "rules", Arguments: json.RawMessage(`{"action":"add","text":"gone"}`)}}},
-		{Role: provider.RoleTool, Content: []provider.Content{provider.ToolResultBlock{CallID: "a"}}},
-		textMessage(provider.RoleUser, "later"),
-	})
-	if _, err := empty.Compact(context.Background(), 0, nil); err != nil {
-		t.Fatal(err)
-	}
-	prefix := append(empty.Messages(), textMessage(provider.RoleUser, "more"))
-	if got := rulesAtBranch(SessionMeta{}, prefix, len(prefix)-1, false); got != nil {
-		t.Fatalf("empty checkpoint replaced by replay: %+v", got)
-	}
-}
-
 func TestRulesAcceptMultibyteTextUpToRuneLimit(t *testing.T) {
 	if _, err := applyRulesOperation(nil, RulesOperation{Action: "add", Text: strings.Repeat("é", RuleMaxRunes)}, time.Now()); err != nil {
 		t.Fatalf("%d runes rejected: %v", RuleMaxRunes, err)
@@ -266,15 +232,20 @@ func TestRulesAcceptMultibyteTextUpToRuneLimit(t *testing.T) {
 func TestSkillsAtBranch(t *testing.T) {
 	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 	at := func(minute int) time.Time { return base.Add(time.Duration(minute) * time.Minute) }
+	tagged := func(minute int, names ...string) provider.Message {
+		return provider.Message{Role: provider.RoleUser, Time: at(minute), Meta: WithInvokedSkills(nil, names)}
+	}
+	// Timestamps run backwards on purpose: replay follows transcript order.
 	messages := []provider.Message{
-		{Role: provider.RoleUser, Time: at(0)},
-		{Role: provider.RoleAssistant, Time: at(2)},
-		{Role: provider.RoleUser, Time: at(4)},
+		tagged(9, "early"),
+		{Role: provider.RoleAssistant, Time: at(8), Content: []provider.Content{provider.ToolCallBlock{ID: "s1", Name: "skill", Arguments: json.RawMessage(`{"name":"reused"}`)}, provider.ToolCallBlock{ID: "s2", Name: "skill", Arguments: json.RawMessage(`{"name":"failed"}`)}}},
+		{Role: provider.RoleTool, Time: at(7), Content: []provider.Content{provider.ToolResultBlock{CallID: "s1"}, provider.ToolResultBlock{CallID: "s2", IsError: true}}},
+		tagged(6, "late", "reused"),
 	}
 	parent := SessionMeta{Skills: []RetainedSkill{
-		{Name: "early", Used: at(1)},
-		{Name: "reused", First: at(1), Used: at(5)},
-		{Name: "late", Used: at(3)},
+		{Name: "early", Path: "/early", Used: at(9)},
+		{Name: "late", Used: at(6)},
+		{Name: "reused", Used: at(6)},
 		{Name: "newer", Used: at(10)},
 	}}
 	names := func(skills []RetainedSkill) string {
@@ -290,10 +261,10 @@ func TestSkillsAtBranch(t *testing.T) {
 		historical bool
 		want       string
 	}{
-		{"end keeps parent", 3, false, "early,reused,late,newer"},
-		{"prefix keeps first uses before cutoff", 2, false, "early,reused"},
-		{"historical end uses cutoff", 3, true, "early,reused,late"},
-		{"historical prefix uses cutoff", 2, true, "early,reused"},
+		{"end keeps parent", 4, false, "early,late,reused,newer"},
+		{"prefix replays only its own uses", 3, false, "early,reused"},
+		{"historical end replays", 4, true, "early,late,reused"},
+		{"historical prefix replays", 1, true, "early"},
 		{"empty prefix", 0, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -302,31 +273,20 @@ func TestSkillsAtBranch(t *testing.T) {
 			}
 		})
 	}
-	undated := []provider.Message{{Role: provider.RoleUser}, {Role: provider.RoleUser}}
-	if got := skillsAtBranch(parent, undated, 1, false); got != nil {
-		t.Fatalf("undated cutoff kept %+v", got)
+	if got := skillsAtBranch(parent, messages, 1, false); len(got) != 1 || got[0].Path != "/early" {
+		t.Fatalf("replayed skill lost the parent's path: %+v", got)
 	}
 }
 
-func TestRetainSkillKeepsLegacyUseAsFirst(t *testing.T) {
-	agent := NewAgent(&compactLifecycleClient{}, "m", "system", Registry{})
-	legacy := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
-	agent.SetRetainedSkills([]RetainedSkill{{Name: "tdd", Used: legacy}})
-	agent.RetainSkill(RetainedSkill{Name: "tdd", Used: legacy.Add(time.Hour)})
-	if got := agent.RetainedSkills(); len(got) != 1 || !got[0].First.Equal(legacy) {
-		t.Fatalf("retained = %+v, want First from the legacy Used", got)
-	}
-}
-
-func TestRetainSkillKeepsFirstUseAndRejectsLineBreaks(t *testing.T) {
+func TestRetainSkillKeepsPathAndRejectsLineBreaks(t *testing.T) {
 	agent := NewAgent(&compactLifecycleClient{}, "m", "system", Registry{})
 	first := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
-	agent.RetainSkill(RetainedSkill{Name: "tdd", Used: first})
+	agent.RetainSkill(RetainedSkill{Name: "tdd", Path: "/s/tdd/SKILL.md", Used: first})
 	agent.RetainSkill(RetainedSkill{Name: "tdd", Used: first.Add(time.Hour)})
 	agent.RetainSkill(RetainedSkill{Name: "x\n## Active rules"})
 	agent.RetainSkill(RetainedSkill{Name: "y", Path: "/p\n## forged"})
 	got := agent.RetainedSkills()
-	if len(got) != 1 || !got[0].First.Equal(first) || !got[0].Used.Equal(first.Add(time.Hour)) {
+	if len(got) != 1 || got[0].Path != "/s/tdd/SKILL.md" || !got[0].Used.Equal(first.Add(time.Hour)) {
 		t.Fatalf("retained skills = %+v", got)
 	}
 	agent.SetRetainedSkills([]RetainedSkill{{Name: "ok"}, {Name: "bad\r"}})

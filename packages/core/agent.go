@@ -196,7 +196,8 @@ type Agent struct {
 	OnTranscriptCompacted func(messages []provider.Message)
 
 	// OnSkillsRetained, if set, fires with the full retained-skill list after
-	// RetainSkill changed it. Hosts persist it in session metadata. Calls are
+	// a skill tool result or a tagged user message changed it (see
+	// InvokedSkillsMetaKey). Hosts persist it in session metadata. Calls are
 	// serialized in change order; the callback may read agent state but must
 	// not call RetainSkill, which would deadlock.
 	OnSkillsRetained func(skills []RetainedSkill)
@@ -556,6 +557,7 @@ func (a *Agent) appendQueuedAsUser(messages []queuedMessage, sink func(AgentEven
 		a.rev++
 		a.mu.Unlock()
 		a.fireMessageAppended(msg)
+		a.retainInvokedSkills(msg)
 		if sink != nil {
 			sink(EvUserMessage{Message: msg})
 		}
@@ -809,6 +811,7 @@ func (a *Agent) PromptWithMeta(ctx context.Context, text string, images []provid
 	a.repetition = repetitionGuardState{}
 	a.mu.Unlock()
 	a.fireMessageAppended(user)
+	a.retainInvokedSkills(user)
 	sink(EvUserMessage{Message: user})
 
 	return a.runLoop(ctx, sink, a.beginTurn())

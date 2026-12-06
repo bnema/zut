@@ -251,7 +251,8 @@ func cloneSessionRules(rules *SessionRules) *SessionRules {
 // it is an older segment and the parent's latest rules never apply. Replay
 // starts from the last compaction checkpoint in the prefix, which records the
 // registry built by calls that compaction summarized away and by calls in the
-// tail it kept; only calls after that tail are replayed.
+// tail it kept. Those tail calls are skipped by ID, which stays correct when a
+// branch copies only part of the tail.
 func rulesAtBranch(parent SessionMeta, messages []provider.Message, limit int, historical bool) *SessionRules {
 	if limit > len(messages) {
 		limit = len(messages)
@@ -262,17 +263,18 @@ func rulesAtBranch(parent SessionMeta, messages []provider.Message, limit int, h
 	segment := messages[:limit]
 	applied := planToolResults(segment)
 	var rules []Rule
+	var covered map[string]bool
 	for idx := len(segment) - 1; idx >= 0; idx-- {
-		if seeded, tail, ok := rulesCheckpoint(segment[idx]); ok {
-			rules = seeded
-			segment = segment[min(len(segment), idx+1+tail):]
+		if seeded, ids, ok := rulesCheckpoint(segment[idx]); ok {
+			rules, covered = seeded, ids
+			segment = segment[idx+1:]
 			break
 		}
 	}
 	for _, message := range segment {
 		for _, content := range message.Content {
 			call, ok := content.(provider.ToolCallBlock)
-			if !ok || call.Name != rulesToolName || !applied[call.ID] {
+			if !ok || call.Name != rulesToolName || !applied[call.ID] || covered[call.ID] {
 				continue
 			}
 			var raw struct {
