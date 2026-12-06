@@ -1032,10 +1032,8 @@ func compactionTailIndices(segments []core.SessionHistorySegment, segmentIdx int
 			// tail did not persist. Compare with only missing origin filled,
 			// ignoring the covered mark compaction adds to kept rows.
 			next := provider.WithMessageOrigin(current[summary+1+idx], prior.Meta["provider"], prior.Meta["model"])
-			next.Meta = core.StripReservedStateMeta(next.Meta)
-			if len(next.Meta) == 0 && prior.Meta == nil {
-				next.Meta = nil
-			}
+			prior.Meta = withoutCoveredMark(prior.Meta)
+			next.Meta = withoutCoveredMark(next.Meta)
 			if !reflect.DeepEqual(prior, next) {
 				matched = false
 				break
@@ -1051,6 +1049,28 @@ func compactionTailIndices(segments []core.SessionHistorySegment, segmentIdx int
 		return skip
 	}
 	return nil
+}
+
+// withoutCoveredMark returns meta without the mark compaction adds to kept
+// tail rows, normalizing an emptied map to nil. A row kept across several
+// compactions carries the mark on both sides, so both are normalized.
+func withoutCoveredMark(meta map[string]string) map[string]string {
+	if _, ok := meta[core.RetainedCoveredMetaKey]; !ok {
+		if len(meta) == 0 {
+			return nil
+		}
+		return meta
+	}
+	out := make(map[string]string, len(meta)-1)
+	for k, v := range meta {
+		if k != core.RetainedCoveredMetaKey {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func isForkableSessionTreeMessage(msg provider.Message) bool {

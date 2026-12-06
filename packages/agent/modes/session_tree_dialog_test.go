@@ -690,3 +690,32 @@ func TestCompactionTailIndicesSkipsRetainedContextHeader(t *testing.T) {
 		t.Fatalf("skip = %v, want the duplicated tail at index 3", got)
 	}
 }
+
+func TestCompactionTailIndicesMatchesTaggedAndRecoveredRows(t *testing.T) {
+	summary := provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "## Context Summary (compacted)\n\nsummary"}}, Meta: map[string]string{"compaction": "true"}}
+	next := provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "new"}}}
+	cover := func(msg provider.Message) provider.Message {
+		meta := map[string]string{core.RetainedCoveredMetaKey: "true"}
+		for k, v := range msg.Meta {
+			meta[k] = v
+		}
+		msg.Meta = meta
+		return msg
+	}
+	tagged := provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "/skill:tdd go"}}, Meta: core.WithInvokedSkills(nil, []core.RetainedSkill{{Name: "tdd", Path: "/tdd"}})}
+	plain := provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "kept answer"}}}
+	for name, prior := range map[string]provider.Message{
+		"tagged prompt kept by its first compaction": tagged,
+		"row kept across consecutive compactions":    cover(plain),
+	} {
+		t.Run(name, func(t *testing.T) {
+			segments := []core.SessionHistorySegment{
+				{Compacted: true, Messages: []provider.Message{summary, prior}},
+				{Compacted: true, Messages: []provider.Message{summary, cover(prior), next}},
+			}
+			if got := compactionTailIndices(segments, 1); len(got) != 1 || !got[1] {
+				t.Fatalf("skip = %v, want the duplicated tail at index 1", got)
+			}
+		})
+	}
+}
