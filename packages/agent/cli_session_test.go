@@ -653,6 +653,25 @@ func TestTrimMessagesForResumeKeepsCompactionSummaryAtTailBoundary(t *testing.T)
 	}
 }
 
+func TestTrimMessagesForResumeKeepsRetainedContextAndSummary(t *testing.T) {
+	msgs := []provider.Message{
+		{Role: provider.RoleDeveloper, Meta: map[string]string{"internal_context": "true"}, Content: []provider.Content{provider.TextBlock{Text: "clock"}}},
+		{Role: provider.RoleDeveloper, Meta: map[string]string{"retained_context": "true"}, Content: []provider.Content{provider.TextBlock{Text: "## Active rules"}}},
+		{Role: provider.RoleUser, Meta: map[string]string{"compaction": "true"}, Content: []provider.Content{provider.TextBlock{Text: "## Context Summary (compacted)"}}},
+	}
+	for idx := 0; idx < 150; idx++ {
+		msgs = append(msgs, provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: fmt.Sprintf("message-%d", idx)}}})
+	}
+
+	trimmed := trimMessagesForResume(msgs, 100)
+	if len(trimmed) > 100 {
+		t.Fatalf("trimmed message count = %d, want at most 100", len(trimmed))
+	}
+	if !core.IsRetainedContextMessage(trimmed[0]) || trimmed[1].Meta["compaction"] != "true" {
+		t.Fatalf("trimmed transcript lost the compaction header: %+v", trimmed[:2])
+	}
+}
+
 func TestPersistModelCallbackDoesNotReenterSessionTransition(t *testing.T) {
 	t.Setenv("ZUT_HOME", t.TempDir())
 	sess, err := core.NewSession(t.TempDir(), t.TempDir(), "old-provider", "old-model", "test")

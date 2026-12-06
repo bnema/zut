@@ -203,11 +203,7 @@ func (c *Controller) beginCompact(next *Input) error {
 	return nil
 }
 func compactTail(ag *core.Agent) int {
-	tail := 4
-	if n := ag.MessageCount(); tail >= n {
-		tail = n - 1
-	}
-	return tail
+	return core.CompactTail(ag.MessageCount())
 }
 
 // rescueTurn asks the controlling client for a fallback model after a failed

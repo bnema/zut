@@ -147,11 +147,19 @@ func trimMessagesForResume(msgs []provider.Message, keepTail int) []provider.Mes
 	for _, msg := range msgs[:start] {
 		addToolNames(msg.AddedToolNames)
 	}
-	// Preserve the synthetic compaction summary when present so an
-	// already-compacted session stays compacted after resume. Count it
-	// within the tail budget instead of dropping it at the exact boundary.
-	if len(msgs) > 0 && msgs[0].Meta["compaction"] == "true" && start > 0 {
-		out = append(out, msgs[0])
+	// Preserve the compaction header (retained state and synthetic summary)
+	// when present so an already-compacted session stays compacted after
+	// resume. Count it within the tail budget instead of dropping it at the
+	// exact boundary. Internal context ahead of it is live-only and skipped.
+	for idx := 0; idx < len(msgs) && idx < start; idx++ {
+		msg := msgs[idx]
+		if core.IsInternalContextMessage(msg) {
+			continue
+		}
+		if !core.IsRetainedContextMessage(msg) && msg.Meta["compaction"] != "true" {
+			break
+		}
+		out = append(out, msg)
 		start++
 	}
 	// Avoid hydrating a tail that starts with orphan tool_result rows;

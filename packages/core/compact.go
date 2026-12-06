@@ -38,6 +38,7 @@ func (a *Agent) compact(ctx context.Context, keepTail int, textSink func(delta s
 	a.mu.Unlock()
 
 	latestContext, msgs := latestInternalContext(msgs)
+	msgs = dropRetainedContext(msgs)
 	if len(msgs) == 0 {
 		return "", fmt.Errorf("nothing to compact")
 	}
@@ -174,20 +175,15 @@ func (a *Agent) compact(ctx context.Context, keepTail int, textSink func(delta s
 	// a tool_use ID that doesn't exist.
 	tail = repairOrphanedToolResults(tail)
 
-	// Carry the active plan over the compaction boundary. The step text is
-	// otherwise lost with the summarized transcript, so the model could not
-	// resolve the indices its indexed update and remove actions need. The block
-	// is merged into the internal-context message that survives compaction;
-	// with no plan the retained message is left byte-for-byte unchanged.
-	if latestContext != nil {
-		if block := planContextBlock(a.CurrentPlan()); block != "" {
-			*latestContext = mergePlanContextBlock(*latestContext, block)
-		}
-	}
-
-	next := make([]provider.Message, 0, 2+len(tail))
+	// Carry agent-owned state over the compaction boundary verbatim. It is
+	// rebuilt from state rather than summarized, so repeated compactions cannot
+	// reword or drop it. The internal-context message stays byte-identical.
+	next := make([]provider.Message, 0, 3+len(tail))
 	if latestContext != nil {
 		next = append(next, *latestContext)
+	}
+	if retained, ok := a.retainedContextMessage(); ok {
+		next = append(next, retained)
 	}
 	next = append(next, synthetic)
 	next = append(next, tail...)
@@ -212,9 +208,7 @@ func (a *Agent) compact(ctx context.Context, keepTail int, textSink func(delta s
 // reads on every later request stays small.
 const planContextStepLimit = 12
 
-// planContextHeader opens the plan block. The whole block is always appended
-// last, so the final occurrence of this line marks where a previous block
-// starts and mergePlanContextBlock can replace rather than duplicate it.
+// planContextHeader opens the plan section of the retained-context message.
 const planContextHeader = "## Current plan"
 
 // planContextBlock renders the plan carried across compaction. Step lines use
@@ -237,37 +231,6 @@ func planContextBlock(steps []PlanStep) string {
 		fmt.Fprintf(&b, "\n…and %d more (call action:\"show\")", remaining)
 	}
 	return b.String()
-}
-
-// mergePlanContextBlock returns message with block merged into its internal
-// context text. An earlier plan block is replaced, so compacting twice cannot
-// duplicate it. A message that is not a single text block is returned
-// unchanged rather than risk dropping content.
-func mergePlanContextBlock(message provider.Message, block string) provider.Message {
-	if block == "" || len(message.Content) != 1 {
-		return message
-	}
-	text, ok := message.Content[0].(provider.TextBlock)
-	if !ok {
-		return message
-	}
-	base := stripPlanContextBlock(text.Text)
-	merged := block
-	if base != "" {
-		merged = base + "\n\n" + block
-	}
-	message.Content = []provider.Content{provider.TextBlock{Text: merged}}
-	return message
-}
-
-// stripPlanContextBlock removes a previously injected plan block. The block is
-// always appended last, so the final header occurrence is its start.
-func stripPlanContextBlock(text string) string {
-	idx := strings.LastIndex(text, planContextHeader)
-	if idx < 0 {
-		return text
-	}
-	return strings.TrimRight(text[:idx], " \t\n")
 }
 
 // repairOrphanedToolResults removes tool_result content blocks (and

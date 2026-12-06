@@ -30,7 +30,17 @@ func compactOnce(t *testing.T, agent *Agent) {
 	}
 }
 
-func TestCompactCarriesPlanIntoRetainedInternalContext(t *testing.T) {
+// retainedText returns the text of the retained-context message, or "".
+func retainedText(messages []provider.Message) string {
+	for _, message := range messages {
+		if isRetainedContextMessage(message) {
+			return internalContextText(message)
+		}
+	}
+	return ""
+}
+
+func TestCompactCarriesPlanIntoRetainedContextMessage(t *testing.T) {
 	agent := planCompactionAgent(t, []PlanStep{
 		{Step: "first", Status: PlanCompleted},
 		{Step: "second", Status: PlanInProgress},
@@ -38,33 +48,32 @@ func TestCompactCarriesPlanIntoRetainedInternalContext(t *testing.T) {
 	})
 	compactOnce(t, agent)
 
-	// Assert on the post-compaction message list, not only the summarize call:
-	// the block has to survive the rebuild that replaces the transcript.
 	messages := agent.Messages()
-	if len(messages) != 2 {
-		t.Fatalf("compacted messages = %d, want retained internal context then summary", len(messages))
+	if len(messages) != 3 {
+		t.Fatalf("compacted messages = %d, want internal context, retained context, summary", len(messages))
 	}
-	if messages[0].Role != provider.RoleDeveloper || !isInternalContextMessage(messages[0]) {
-		t.Fatalf("first post-compaction message = %#v, want retained internal context", messages[0])
+	if !isInternalContextMessage(messages[0]) || internalContextText(messages[0]) != "clock" {
+		t.Fatalf("internal context changed: %#v", messages[0])
 	}
-	want := "clock\n\n## Current plan\n1. [x] first\n2. [~] second\n3. [ ] third"
-	if got := internalContextText(messages[0]); got != want {
-		t.Fatalf("post-compaction internal context =\n%q\nwant\n%q", got, want)
+	if !isRetainedContextMessage(messages[1]) {
+		t.Fatalf("second message = %#v, want retained context", messages[1])
+	}
+	want := retainedContextIntro + "\n\n## Current plan\n1. [x] first\n2. [~] second\n3. [ ] third"
+	if got := internalContextText(messages[1]); got != want {
+		t.Fatalf("retained context =\n%q\nwant\n%q", got, want)
 	}
 }
 
-func TestCompactWithoutPlanLeavesInternalContextByteIdentical(t *testing.T) {
+func TestCompactWithoutStateAddsNoRetainedContext(t *testing.T) {
 	agent := planCompactionAgent(t, nil)
-	before := internalContextText(agent.Messages()[0])
 	compactOnce(t, agent)
 
 	messages := agent.Messages()
-	got := internalContextText(messages[0])
-	if got != before {
-		t.Fatalf("internal context changed without a plan: got %q, want %q", got, before)
+	if got := internalContextText(messages[0]); got != "clock" {
+		t.Fatalf("internal context changed without a plan: %q", got)
 	}
-	if strings.Contains(got, planContextHeader) {
-		t.Fatalf("internal context gained a plan block without a plan: %q", got)
+	if got := retainedText(messages); got != "" {
+		t.Fatalf("retained context added without state: %q", got)
 	}
 }
 
@@ -76,7 +85,7 @@ func TestCompactPlanBlockTruncatesAfterTwelveSteps(t *testing.T) {
 	agent := planCompactionAgent(t, steps)
 	compactOnce(t, agent)
 
-	got := internalContextText(agent.Messages()[0])
+	got := retainedText(agent.Messages())
 	if !strings.Contains(got, "12. [ ] step 12") {
 		t.Fatalf("block did not include the twelfth step:\n%s", got)
 	}
@@ -88,40 +97,60 @@ func TestCompactPlanBlockTruncatesAfterTwelveSteps(t *testing.T) {
 	}
 }
 
-func TestCompactPlanBlockReplacesOnSecondCompaction(t *testing.T) {
+func TestCompactRetainedContextReplacedOnEachCompaction(t *testing.T) {
 	agent := planCompactionAgent(t, []PlanStep{{Step: "alpha", Status: PlanPending}})
 	compactOnce(t, agent)
 
 	agent.SetPlan([]PlanStep{{Step: "beta", Status: PlanInProgress}})
 	compactOnce(t, agent)
+	compactOnce(t, agent)
 
-	got := internalContextText(agent.Messages()[0])
-	if count := strings.Count(got, planContextHeader); count != 1 {
-		t.Fatalf("plan header appeared %d times, want 1:\n%s", count, got)
+	messages := agent.Messages()
+	count := 0
+	for _, message := range messages {
+		if isRetainedContextMessage(message) {
+			count++
+		}
 	}
-	if strings.Contains(got, "alpha") {
-		t.Fatalf("stale plan block survived the second compaction:\n%s", got)
+	if count != 1 {
+		t.Fatalf("retained context messages = %d, want 1", count)
 	}
-	want := "clock\n\n## Current plan\n1. [~] beta"
-	if got != want {
-		t.Fatalf("second-compaction internal context =\n%q\nwant\n%q", got, want)
+	want := retainedContextIntro + "\n\n## Current plan\n1. [~] beta"
+	if got := retainedText(messages); got != want {
+		t.Fatalf("retained context =\n%q\nwant\n%q", got, want)
+	}
+	if internalContextText(messages[0]) != "clock" {
+		t.Fatalf("internal context changed: %q", internalContextText(messages[0]))
 	}
 }
 
-func TestCompactPlanBlockHiddenWithoutRetainedInternalContext(t *testing.T) {
-	agent := NewAgent(&compactLifecycleClient{}, "compact-model", "system", Registry{})
+func TestCompactRetainedContextNotSummarized(t *testing.T) {
+	client := &compactLifecycleClient{}
+	agent := NewAgent(client, "compact-model", "system", Registry{})
 	agent.SetMessages([]provider.Message{
 		textMessage(provider.RoleUser, "do the thing"),
 		textMessage(provider.RoleAssistant, "working"),
 	})
 	agent.SetPlan([]PlanStep{{Step: "alpha", Status: PlanPending}})
 	compactOnce(t, agent)
+	if retainedText(agent.Messages()) == "" {
+		t.Fatalf("retained context missing without internal context: %#v", agent.Messages())
+	}
+	agent.SetMessages(append(agent.Messages(), textMessage(provider.RoleUser, "next")))
+	compactOnce(t, agent)
+	for _, message := range client.req.Messages {
+		for _, content := range message.Content {
+			if text, ok := content.(provider.TextBlock); ok && strings.Contains(text.Text, retainedContextIntro) {
+				t.Fatalf("retained context was sent for summarization")
+			}
+		}
+	}
+}
 
-	// No retained internal-context message means nowhere to merge the block:
-	// the transcript stays the bare summary.
-	for _, message := range agent.Messages() {
-		if strings.Contains(internalContextText(message), planContextHeader) {
-			t.Fatalf("plan block injected without a retained internal-context message: %#v", agent.Messages())
+func TestCompactTail(t *testing.T) {
+	for n, want := range map[int]int{0: 0, 1: 0, 2: 1, 5: 4, 50: 4} {
+		if got := CompactTail(n); got != want {
+			t.Fatalf("CompactTail(%d) = %d, want %d", n, got, want)
 		}
 	}
 }

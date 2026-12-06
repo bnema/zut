@@ -353,7 +353,7 @@ func (r *Runtime) Compact(ctx context.Context, customInstructions string) (Compa
 		r.mu.Unlock()
 	}()
 
-	summary, err := r.agent.Compact(subCtx, 4, nil)
+	summary, err := r.agent.Compact(subCtx, core.CompactTail(r.agent.MessageCount()), nil)
 	if err != nil {
 		return CompactResult{}, err
 	}
