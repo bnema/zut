@@ -62,6 +62,39 @@ func TestSkillCommandInvocationIsRetained(t *testing.T) {
 	require.Equal(t, []string{"tdd"}, retainedNames(agent))
 }
 
+func TestSkillCommandWithArmedPinsRetainsBoth(t *testing.T) {
+	h, agent := retainHarness(t, session.Deps{PreloadSkillPins: true, FreshConversation: true, SkillStore: pinStore(t, 2)})
+	prompt := skills.InvocationPrompt(&skills.Skill{Name: "tdd", Body: "red first"}, "add a test")
+	h.run(t, session.Input{Text: prompt, Origin: session.InputOriginUser})
+	require.ElementsMatch(t, []string{"tdd", "go"}, retainedNames(agent))
+}
+
+func TestSteeredSkillCommandIsRetained(t *testing.T) {
+	h, agent := retainHarness(t, session.Deps{FreshConversation: true})
+	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "start", Origin: session.InputOriginUser}))
+	first := h.next(t)
+	prompt := skills.InvocationPrompt(&skills.Skill{Name: "tdd", Body: "red first"}, "")
+	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: prompt, Mode: session.SubmitModeAuto, Origin: session.InputOriginUser}))
+	require.Equal(t, []string{"tdd"}, retainedNames(agent))
+	first.finish()
+	h.next(t).finish()
+	h.waitIdle(t)
+}
+
+func TestQueuedBatchRetainsEverySkillCommand(t *testing.T) {
+	h, agent := retainHarness(t, session.Deps{FreshConversation: true})
+	require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: "start", Origin: session.InputOriginUser}))
+	first := h.next(t)
+	for _, name := range []string{"one", "two"} {
+		prompt := skills.InvocationPrompt(&skills.Skill{Name: name, Body: "body"}, "")
+		require.NoError(t, h.c.Submit(h.ctx, session.Input{Text: prompt, Mode: session.SubmitModeQueue, Origin: session.InputOriginUser}))
+	}
+	first.finish()
+	h.next(t).finish()
+	h.waitIdle(t)
+	require.ElementsMatch(t, []string{"one", "two"}, retainedNames(agent))
+}
+
 func TestGeneratedPromptDoesNotRetainSkill(t *testing.T) {
 	h, agent := retainHarness(t, session.Deps{FreshConversation: true})
 	prompt := skills.InvocationPrompt(&skills.Skill{Name: "tdd", Body: "red first"}, "")

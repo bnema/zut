@@ -212,6 +212,7 @@ func TestResidentChildRegistryUsesExactToolListAndForbidsDelegation(t *testing.T
 		"subagent":    nil,
 		"update_goal": nil,
 		"plan":        nil,
+		"rules":       nil,
 	}
 	registry, err := residentChildRegistry(catalogue, []string{"read"})
 	if err != nil {
@@ -220,7 +221,7 @@ func TestResidentChildRegistryUsesExactToolListAndForbidsDelegation(t *testing.T
 	if len(registry) != 1 {
 		t.Fatalf("registry = %#v", registry)
 	}
-	for _, name := range []string{"subagent", "update_goal", "plan", "missing"} {
+	for _, name := range []string{"subagent", "update_goal", "plan", "rules", "missing"} {
 		_, err := residentChildRegistry(catalogue, []string{name})
 		if err == nil || !strings.Contains(err.Error(), name) {
 			t.Fatalf("residentChildRegistry(%q) error = %v", name, err)

@@ -1422,6 +1422,22 @@ func (r *Resolved) UseSandbox(s *tools.Sandbox) {
 	}
 }
 
+// liveSkillSheets resolves retained skills against the skill tool in ag's
+// current registry, so a tool refresh (/reload-ext, extension or MCP updates)
+// is reflected. built covers a registry without the skill tool, where /skill:
+// and pinned skills still work.
+func liveSkillSheets(ag *core.Agent, built *skills.Tool) core.SkillSheetResolver {
+	return skills.SheetResolver(func() []*skills.Skill {
+		if tool, ok := ag.ToolsSnapshot()["skill"].(*skills.Tool); ok {
+			return tool.Skills()
+		}
+		if built != nil {
+			return built.Skills()
+		}
+		return nil
+	})
+}
+
 // NewAgent constructs a core.Agent from r. Requires a credential.
 func (r Resolved) NewAgent() *core.Agent {
 	// Clone the registry: native mode removes the client tool, and
@@ -1446,11 +1462,7 @@ func (r Resolved) NewAgent() *core.Agent {
 	a.Reasoning = r.Reasoning
 	a.Temperature = r.Temperature
 	a.FastMode = r.FastMode
-	if r.SkillTool != nil {
-		// Sheets are rebuilt from the live skill set when compaction renders
-		// them, so a reloaded or edited skill is reflected.
-		a.SkillSheets = skills.SheetResolver(r.SkillTool.Skills)
-	}
+	a.SkillSheets = liveSkillSheets(a, r.SkillTool)
 	if worktree, ok := r.ToolRegistry["worktree"].(*tools.WorktreeTool); ok {
 		cwd := r.CWD
 		a.HostContext = func(ctx context.Context) string {

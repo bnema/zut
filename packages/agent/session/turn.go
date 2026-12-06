@@ -118,6 +118,7 @@ func (c *Controller) Submit(ctx context.Context, in Input) error {
 			// Armed pins expand at turn start; steering would bypass it, so
 			// the first eligible prompt queues instead.
 			if steer && c.turn.busy && c.turn.agent != nil && len(in.Hidden) == 0 && !c.skillPinsHoldSteer(in) {
+				c.retainInvokedSkill(c.turn.agent, in)
 				c.turn.next++
 				c.turn.agent.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: in.HostEvent, SubmissionSequence: c.turn.next})
 				c.publishQueue()
@@ -306,6 +307,8 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 	if !continuing {
 		ag.ResetRepetitionGuard()
 		c.applyScheduledGuard(ag, in.Origin)
+		// Read the invocation before pins rewrite the text.
+		c.retainInvokedSkill(ag, in)
 		if c.skillPinsPending(in) {
 			raw := in.Text
 			in.Text = c.consumeSkillPins(raw)
@@ -313,7 +316,6 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 				in.skillPinsRaw = &raw
 			}
 		}
-		c.retainInvokedSkill(ag, in)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.turn.cancel = cancel
@@ -490,6 +492,13 @@ func (c *Controller) startQueued() {
 	taken := append([]QueuedInput(nil), c.turn.queue[index:end]...)
 	c.turn.queue = append(c.turn.queue[:index], c.turn.queue[end:]...)
 	c.publishQueue()
+	// Merging hides every invocation header but the first, so record each
+	// item's /skill: invocation before the batch becomes one prompt.
+	if len(taken) > 1 {
+		for _, q := range taken[1:] {
+			c.retainInvokedSkill(c.turn.agent, q.Input)
+		}
+	}
 	if e := c.startTurn(mergeQueued(taken)); e != nil {
 		// Restore the items at their position so a failed start never loses input.
 		c.turn.queue = append(c.turn.queue[:index], append(taken, c.turn.queue[index:]...)...)

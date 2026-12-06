@@ -9,8 +9,8 @@ import (
 
 func TestParseFrontmatterRules(t *testing.T) {
 	block := &Skill{}
-	parseFrontmatter("name: x\nrules:\n  - Always sign commits.\n  - \"Never push to main\"\ndescription: d\n", block)
-	if got := block.Rules; len(got) != 2 || got[0] != "Always sign commits." || got[1] != "Never push to main" {
+	parseFrontmatter("name: x\nrules:\n  - Always sign commits, then push.\n  - \"Never push to main\"\ndescription: d\n", block)
+	if got := block.Rules; len(got) != 2 || got[0] != "Always sign commits, then push." || got[1] != "Never push to main" {
 		t.Fatalf("block rules = %q", got)
 	}
 	if block.Description != "d" {

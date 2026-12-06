@@ -160,6 +160,7 @@ func TestResidentChildSpecOmitsParentOnlyTools(t *testing.T) {
 		"subagent":       nil,
 		"update_goal":    nil,
 		"plan":           nil,
+		"rules":          nil,
 	}
 	spec, err := runtime.buildResidentChildSpec(context.Background(), tools.ResidentSpawnRequest{Task: "review"}, parent)
 	if err != nil {
@@ -171,7 +172,7 @@ func TestResidentChildSpecOmitsParentOnlyTools(t *testing.T) {
 	if !slices.Contains(spec.Tools, "read") {
 		t.Fatalf("generic child lost supported tool: %v", spec.Tools)
 	}
-	for _, name := range []string{"subagent", "update_goal", "plan"} {
+	for _, name := range []string{"subagent", "update_goal", "plan", "rules"} {
 		if slices.Contains(spec.Tools, name) {
 			t.Fatalf("generic child kept forbidden tool %q: %v", name, spec.Tools)
 		}

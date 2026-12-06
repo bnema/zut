@@ -55,6 +55,12 @@ func TestBuildSystemPromptAlwaysIncludesFinalWritingGuidance(t *testing.T) {
 	}
 }
 
+func TestBuildSystemPromptOmitsRulesGuidanceWithoutRulesTool(t *testing.T) {
+	if prompt := BuildSystemPrompt(SystemPromptOpts{Tools: []ToolSummary{{Name: "read"}}}); strings.Contains(prompt, rulesGuidance) {
+		t.Fatalf("rules guidance advertised without the rules tool:\n%s", prompt)
+	}
+}
+
 func TestBuildSystemPromptAlwaysIncludesPlanGuidance(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
@@ -66,7 +72,7 @@ func TestBuildSystemPromptAlwaysIncludesPlanGuidance(t *testing.T) {
 		{name: "with appended context", append: []string{"Use terse replies."}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			prompt := BuildSystemPrompt(SystemPromptOpts{Custom: tt.custom, Append: tt.append})
+			prompt := BuildSystemPrompt(SystemPromptOpts{Custom: tt.custom, Append: tt.append, Tools: []ToolSummary{{Name: "rules"}}})
 			if count := strings.Count(prompt, planGuidance); count != 1 {
 				t.Fatalf("plan guidance count = %d, want 1:\n%s", count, prompt)
 			}

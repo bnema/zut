@@ -523,12 +523,24 @@ func (a *sessionAssembly) wireAgentPersist(ag *core.Agent, method string) *core.
 	a.mu.Lock()
 	current := a.sess
 	a.live, a.authMethod = ag, method
+	// Session meta is written under a.mu, so copy the agent-owned state here.
+	var seed core.SessionMeta
+	if current != nil {
+		seed = core.SessionMeta{
+			Started:        current.Meta.Started,
+			Timezone:       current.Meta.Timezone,
+			TimezoneOffset: current.Meta.TimezoneOffset,
+			Plan:           &core.SessionPlan{Steps: current.Meta.PlanSteps()},
+			Rules:          &core.SessionRules{Rules: current.Meta.RuleList()},
+			Skills:         current.Meta.SkillList(),
+		}
+	}
 	a.mu.Unlock()
 	if current != nil {
-		ag.SetSessionTimeContext(current.Meta.Started, current.Meta.Timezone, current.Meta.TimezoneOffset)
+		ag.SetSessionTimeContext(seed.Started, seed.Timezone, seed.TimezoneOffset)
 		// A model swap or rescue builds a fresh agent: seed the agent-owned
 		// state from the session so it survives the swap and later compactions.
-		seedAgentSessionState(ag, &current.Meta)
+		seedAgentSessionState(ag, &seed)
 	}
 	ag.OnSkillsRetained = func(skills []core.RetainedSkill) {
 		var err error

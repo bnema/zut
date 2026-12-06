@@ -93,6 +93,17 @@ func TestAdvisorExtensionCannotClaimName(t *testing.T) {
 	}
 }
 
+// The rules name stays reserved even when the built-in is not registered.
+func TestRulesExtensionCannotClaimName(t *testing.T) {
+	project := pythonTestEnv(t)
+	r := resolvePython(t, pythonTestArgs(project))
+	delete(r.ToolRegistry, tools.RulesToolName)
+	r.MergeExtensionTools(pythonExtStub{infos: []ExtensionToolInfo{{Extension: "x", Name: tools.RulesToolName}}})
+	if _, ok := r.ToolRegistry[tools.RulesToolName]; ok {
+		t.Fatal("extension registered the reserved rules name")
+	}
+}
+
 func TestAdvisorToolTargetErrors(t *testing.T) {
 	pythonTestEnv(t)
 	reg := core.Registry{}

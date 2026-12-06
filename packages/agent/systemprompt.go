@@ -27,6 +27,15 @@ type SystemPromptOpts struct {
 	ZutDocsDir string
 }
 
+func hasToolSummary(tools []ToolSummary, name string) bool {
+	for _, tool := range tools {
+		if tool.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 // BuildSystemPrompt constructs the system prompt.
 //
 // Design note: kept intentionally small. Every byte here is part of
@@ -91,8 +100,10 @@ func BuildSystemPrompt(o SystemPromptOpts) string {
 	sb.WriteString("\n\n")
 	sb.WriteString(planGuidance)
 	sb.WriteString("\n\n")
-	sb.WriteString(rulesGuidance)
-	sb.WriteString("\n\n")
+	if hasToolSummary(o.Tools, "rules") {
+		sb.WriteString(rulesGuidance)
+		sb.WriteString("\n\n")
+	}
 	sb.WriteString(skillPriorityGuidance)
 	sb.WriteString("\n\n")
 	sb.WriteString(writingGuidance)

@@ -85,7 +85,7 @@ type Config struct {
 
 	// Tools is the list of tools to enable. Nil/empty enables the ordinary
 	// built-ins: read, write, edit, bash, python, worktree, grep, glob, ast, lsp,
-	// update_goal, and plan. The public-web capability is excluded unless this list
+	// update_goal, plan, and rules. The public-web capability is excluded unless this list
 	// explicitly contains "web_search"; that selector enables web_search,
 	// web_open, web_find, and web_click. Pass NoTools=true to disable everything.
 	Tools []string
