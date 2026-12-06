@@ -168,24 +168,32 @@ func TestPromptWithContextRecoveryRestoresProactiveCompactionOnPersistenceFailur
 }
 
 func TestPromptWithContextRecoveryDoesNotProactivelyCompactSoleTask(t *testing.T) {
-	client := &proactiveContextClient{}
-	agent := core.NewAgent(client, "model", "system", nil)
 	task := provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "exact sole task"}}}
-	agent.SetMessages([]provider.Message{task})
-	agent.SeedLastTurnUsage(provider.Usage{CacheReadTokens: 95})
+	retained := provider.Message{Role: provider.RoleDeveloper, Content: []provider.Content{provider.TextBlock{Text: "state"}}, Meta: map[string]string{"retained_context": "true"}}
+	for name, messages := range map[string][]provider.Message{
+		"task only":           {task},
+		"task after retained": {retained, task},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := &proactiveContextClient{}
+			agent := core.NewAgent(client, "model", "system", nil)
+			agent.SetMessages(messages)
+			agent.SeedLastTurnUsage(provider.Usage{CacheReadTokens: 95})
 
-	result, err := PromptWithContextRecovery(context.Background(), agent, "continue", nil, nil, ContextRecoveryOptions{ContextWindow: 100})
-	if err != nil {
-		t.Fatalf("PromptWithContextRecovery: %v", err)
-	}
-	if result.Compacted {
-		t.Fatal("sole task was proactively compacted")
-	}
-	client.mu.Lock()
-	requests := append([]provider.Request(nil), client.requests...)
-	client.mu.Unlock()
-	if len(requests) != 1 || !recoveryRequestContainsText(requests[0], "exact sole task") {
-		t.Fatalf("requests = %#v, want one direct request retaining the sole task", requests)
+			result, err := PromptWithContextRecovery(context.Background(), agent, "continue", nil, nil, ContextRecoveryOptions{ContextWindow: 100})
+			if err != nil {
+				t.Fatalf("PromptWithContextRecovery: %v", err)
+			}
+			if result.Compacted {
+				t.Fatal("sole task was proactively compacted")
+			}
+			client.mu.Lock()
+			requests := append([]provider.Request(nil), client.requests...)
+			client.mu.Unlock()
+			if len(requests) != 1 || !recoveryRequestContainsText(requests[0], "exact sole task") {
+				t.Fatalf("requests = %#v, want one direct request retaining the sole task", requests)
+			}
+		})
 	}
 }
 

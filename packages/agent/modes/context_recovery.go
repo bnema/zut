@@ -58,7 +58,7 @@ func PromptWithContextRecovery(ctx context.Context, ag *core.Agent, prompt strin
 		messages := ag.Messages()
 		// A sole transcript message is commonly the worker's only task.
 		// Replacing it before it has run loses the exact instruction.
-		if len(messages) > 1 {
+		if summarizableCount(messages) > 1 {
 			if err := ctx.Err(); err != nil {
 				return result, err
 			}
@@ -102,7 +102,7 @@ func PromptWithContextRecovery(ctx context.Context, ag *core.Agent, prompt strin
 		return result, ctxErr
 	}
 	messages := ag.Messages()
-	if len(messages) <= 1 {
+	if summarizableCount(messages) <= 1 {
 		// The failed prompt is the only message. Summarizing it would replace
 		// the user's task with an LLM-generated paraphrase.
 		return result, err
@@ -118,6 +118,19 @@ func PromptWithContextRecovery(ctx context.Context, ag *core.Agent, prompt strin
 		return result, ctxErr
 	}
 	return result, ag.Continue(ctx, sink)
+}
+
+// summarizableCount counts the messages compaction may summarize. Internal
+// and retained context are rebuilt rather than summarized, so they do not
+// count toward the sole-task guard.
+func summarizableCount(messages []provider.Message) int {
+	n := 0
+	for _, message := range messages {
+		if !core.IsInternalContextMessage(message) && !core.IsRetainedContextMessage(message) {
+			n++
+		}
+	}
+	return n
 }
 
 func compactContext(ctx context.Context, ag *core.Agent, messages []provider.Message, persist func([]provider.Message) error) ([]provider.Message, error) {

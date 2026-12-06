@@ -15,7 +15,7 @@ func codemodeSystemAddendum(reg core.Registry) string {
 When codemode is available (not jailed or permission-restricted), use it to batch 3+ dependent tool calls (grep → read matches, glob → filter → read, repeated bash) or post-process results in Python (filter, aggregate, diff). Return only a compact summary via zut.result(...)/print.
 Use direct tools for a single read/edit/write or when you need to see output before deciding.
 Workflow: zut.search(query) → zut.describe(name) → zut.call(name, **args) / zut.tools.<name>(**args). ToolResult has .text/.data/.is_error.
-Nested calls follow normal confirmations; not callable inside: subagent, ask_user_question, plan, rules, update_goal, schedule, sessions, codemode.
+Nested calls follow normal confirmations; not callable inside: subagent, ask_user_question, plan, rules, update_goal, schedule, sessions, advisor, codemode.
 Tiny non-MCP example (Python; after discovering/describing grep and read):
 hits = zut.tools.grep(pattern="TODO", path=".").data
 paths = list(dict.fromkeys(hit["path"] for hit in hits))[:3]

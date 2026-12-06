@@ -116,15 +116,21 @@ func TestRulesAndSkillsRoundTripThroughSessionAndCompaction(t *testing.T) {
 // TestLiveSkillSheetsFollowRegistryRefresh covers /reload-ext and other tool
 // refreshes: a skill only the new registry knows must resolve at compaction.
 func TestLiveSkillSheetsFollowRegistryRefresh(t *testing.T) {
-	built := skills.NewTool([]*skills.Skill{{Name: "old", Rules: []string{"old rule"}}})
-	ag := core.NewAgent(providermocks.NewMockClient(t), "m", "", core.Registry{})
-	resolve := liveSkillSheets(ag, built)
+	ag := core.NewAgent(providermocks.NewMockClient(t), "m", "", core.Registry{"skill": skills.NewTool([]*skills.Skill{{Name: "old", Rules: []string{"old rule"}}})})
+	resolve := liveSkillSheets(ag)
 	if sheet, ok := resolve(core.RetainedSkill{Name: "old"}); !ok || sheet.Text != "- old rule" {
-		t.Fatalf("without a skill tool, the build's set must resolve: %+v %v", sheet, ok)
+		t.Fatalf("initial skill not resolved: %+v %v", sheet, ok)
 	}
 	ag.SetPromptConfig("", core.Registry{"skill": skills.NewTool([]*skills.Skill{{Name: "new", Rules: []string{"new rule"}}})})
 	if sheet, ok := resolve(core.RetainedSkill{Name: "new"}); !ok || sheet.Text != "- new rule" {
 		t.Fatalf("refreshed skill not resolved: %+v %v", sheet, ok)
+	}
+	if _, ok := resolve(core.RetainedSkill{Name: "old"}); ok {
+		t.Fatal("skill removed by the refresh still resolves")
+	}
+	ag.SetPromptConfig("", core.Registry{})
+	if _, ok := resolve(core.RetainedSkill{Name: "new"}); ok {
+		t.Fatal("skill resolves after the skill tool was removed")
 	}
 }
 

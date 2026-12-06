@@ -355,7 +355,7 @@ zut.result({"go_files": len(r.data)})
 
 Each nested call passes through normal guards and confirmations. Nested calls
 cannot invoke `codemode`, `subagent`, `ask_user_question`, `plan`, `rules`,
-`update_goal`, `schedule`, or `sessions`. Limits: 200 nested calls per run, 1 MiB of text per
+`update_goal`, `schedule`, `sessions`, or `advisor`. Limits: 200 nested calls per run, 1 MiB of text per
 nested call (then a truncation marker), a 256 KiB JSON result, and an 8 MiB
 serialized request.
 
@@ -771,7 +771,7 @@ Lists discovered SKILL.md names, sources, descriptions; built-ins hidden. `enter
 
 A structured model summary replaces the transcript with one synthetic user message, preserving recent exchanges verbatim and resetting context. Use around 80%. Manual `/compact` never silently starts work.
 
-State that must not drift is not summarized. zut rebuilds it from agent state at every compaction and places it before the summary, word for word: active `rules`, the skills used in the session (their `rules` frontmatter or a truncated body, see [skills](docs/skills.md#skills-after-compaction)), and the first 12 `plan` steps. Repeated compactions therefore cannot reword or drop them.
+State that must not drift is not summarized. zut rebuilds it from agent state at every compaction and places it before the summary, word for word: active `rules`, the skills used in the session (their `rules` frontmatter or a truncated body, within the limits in [skills](docs/skills.md#skills-after-compaction)), and the first 12 `plan` steps. No model rewrites this block, so repeated compactions do not reword it.
 
 The chat marks the compaction with `── compacted · ~182k tokens · older messages not in model context · ctrl+o ──` (`ctrl+o` shows the summary). Earlier messages stay visible: when a compacted session is resumed or switched to, the end of its archived history appears dimmed above that line, within the usual resume tail of 80 messages, with a `N older messages` line when more exist. Archived messages are display-only; the model context is unchanged. The `/find` preview (`alt+enter`) shows all archived user and assistant text.
 

@@ -1424,15 +1424,12 @@ func (r *Resolved) UseSandbox(s *tools.Sandbox) {
 
 // liveSkillSheets resolves retained skills against the skill tool in ag's
 // current registry, so a tool refresh (/reload-ext, extension or MCP updates)
-// is reflected. built covers a registry without the skill tool, where /skill:
-// and pinned skills still work.
-func liveSkillSheets(ag *core.Agent, built *skills.Tool) core.SkillSheetResolver {
+// is reflected. Discovery registers the skill tool whenever skills exist, so
+// a registry without it has no skills to resolve.
+func liveSkillSheets(ag *core.Agent) core.SkillSheetResolver {
 	return skills.SheetResolver(func() []*skills.Skill {
 		if tool, ok := ag.ToolsSnapshot()["skill"].(*skills.Tool); ok {
 			return tool.Skills()
-		}
-		if built != nil {
-			return built.Skills()
 		}
 		return nil
 	})
@@ -1462,7 +1459,7 @@ func (r Resolved) NewAgent() *core.Agent {
 	a.Reasoning = r.Reasoning
 	a.Temperature = r.Temperature
 	a.FastMode = r.FastMode
-	a.SkillSheets = liveSkillSheets(a, r.SkillTool)
+	a.SkillSheets = liveSkillSheets(a)
 	if worktree, ok := r.ToolRegistry["worktree"].(*tools.WorktreeTool); ok {
 		cwd := r.CWD
 		a.HostContext = func(ctx context.Context) string {

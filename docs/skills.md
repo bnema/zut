@@ -232,12 +232,14 @@ are omitted from the model's startup context.
 
 zut records every skill used in a session: loaded by the `skill` tool,
 invoked with `/skill:<name>`, or preloaded as a pinned skill. Compaction
-summarizes the transcript, so the full skill text is gone afterwards. To keep
-its guidance, each compaction adds an **Active skills** section that zut
-builds from the skill files, newest first:
+summarizes the transcript, so the skill text is gone afterwards unless it sits
+in the few recent messages kept verbatim. To keep its guidance, each
+compaction adds an **Active skills** section that zut builds from the loaded
+skills, newest first:
 
 - the `rules` frontmatter list when the skill has one;
-- otherwise the first ~6,000 characters of the body, marked as truncated.
+- otherwise the body, cut to its first ~6,000 characters and marked as
+  truncated when longer.
 
 The section holds the 16 most recently used skills; older ones are dropped.
 Its guidance is limited to about 24,000 characters: skills past that budget,
