@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/bnema/zut/packages/agent/internal/sessionindex"
+	"github.com/bnema/zut/packages/agent/internal/sessionpins"
 	"github.com/bnema/zut/packages/agent/session"
 )
 
@@ -89,7 +90,8 @@ func (m *finderModel) SetLive(items []finderItem) {
 }
 
 // decorateLive marks raw items that are live and, for an empty query on a
-// live-listing source, prepends live sessions missing from raw.
+// live-listing source, adds live sessions missing from raw right after the
+// leading pinned rows (pinned live sessions join the pinned block).
 func (m *finderModel) decorateLive(raw []finderItem) []finderItem {
 	if len(m.live) == 0 {
 		return raw
@@ -114,13 +116,27 @@ func (m *finderModel) decorateLive(raw []finderItem) []finderItem {
 	if tokens, _ := sessionindex.ParseQuery(m.query.String()); !ok || !lister.ListsLive() || len(tokens) > 0 {
 		return out
 	}
-	var top []finderItem
+	var pinnedTop, top []finderItem
 	for _, item := range m.live {
-		if !seen[item.Key] {
+		if seen[item.Key] {
+			continue
+		}
+		if pin, ok := m.pins[sessionpins.Key(item.Key)]; ok {
+			item.Pinned, item.PinReason = true, pin.Reason
+			pinnedTop = append(pinnedTop, item)
+		} else {
 			top = append(top, item)
 		}
 	}
-	return append(top, out...)
+	n := 0
+	for n < len(out) && out[n].Pinned {
+		n++
+	}
+	merged := make([]finderItem, 0, len(out)+len(pinnedTop)+len(top))
+	merged = append(merged, out[:n]...)
+	merged = append(merged, pinnedTop...)
+	merged = append(merged, top...)
+	return append(merged, out[n:]...)
 }
 
 // loadFinderLive fetches daemon sessions once for the open finder and

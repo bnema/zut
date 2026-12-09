@@ -10,6 +10,7 @@ import (
 	"github.com/sahilm/fuzzy"
 
 	"github.com/bnema/zut/packages/agent/internal/sessionindex"
+	"github.com/bnema/zut/packages/agent/internal/sessionpins"
 )
 
 const (
@@ -21,9 +22,12 @@ const (
 
 // finderSessionSource is the "Sessions" tab: sessions containing every
 // query token somewhere in their text, ranked by title fit, hits and age.
+// An empty query lists pinned sessions first, then recent ones.
 type finderSessionSource struct {
 	index *sessionindex.Index
 	now   func() time.Time
+	// pins is nil when pinning is unavailable.
+	pins *sessionpins.Store
 }
 
 func (*finderSessionSource) ID() string    { return "sessions" }
@@ -32,16 +36,9 @@ func (*finderSessionSource) Title() string { return "Sessions" }
 func (s *finderSessionSource) Search(ctx context.Context, q finderQuery) (finderResults, error) {
 	tokens, here := sessionindex.ParseQuery(q.Text)
 	iq := finderIndexQuery(q, here, sessionindex.ModeSessions)
+	pins := loadFinderPins(s.pins)
 	if len(tokens) == 0 {
-		docs, err := s.index.Recent(ctx, iq.CWD, finderSessionLimit)
-		if err != nil {
-			return finderResults{}, err
-		}
-		items := make([]finderItem, 0, len(docs))
-		for _, doc := range docs {
-			items = append(items, finderMatchItem(sessionindex.SessionMatch{Doc: doc}))
-		}
-		return finderResults{Items: items}, nil
+		return s.recent(ctx, iq.CWD, pins)
 	}
 	res, err := s.index.Query(ctx, iq)
 	if err != nil {
@@ -49,23 +46,115 @@ func (s *finderSessionSource) Search(ctx context.Context, q finderQuery) (finder
 	}
 	matches := res.Sessions
 	fuzzyText := finderFuzzyText(q.Text)
-	// Sessions whose title or project matches but whose text does not.
-	recent, err := s.index.Recent(ctx, iq.CWD, finderRecentLimit)
+	// Sessions whose title, project or pin reason matches but whose text
+	// does not.
+	candidates, err := s.titleCandidates(ctx, iq.CWD, pins)
 	if err != nil {
 		return finderResults{}, err
 	}
-	matches = append(matches, finderTitleMatches(recent, matches, fuzzyText)...)
+	matches = append(matches, finderTitleMatches(candidates, matches, fuzzyText, pins)...)
 	items := make([]finderItem, 0, len(matches))
 	for _, match := range matches {
 		items = append(items, finderMatchItem(match))
 	}
+	finderApplyPins(items, pins)
 	rankFinderSessions(items, matches, fuzzyText, s.now())
 	return finderResults{Items: items, Partial: res.Partial}, nil
 }
 
+// recent lists pinned sessions (oldest pin first) and then recent ones,
+// newest first. Pinned sessions are listed even when they are older than
+// the recent window.
+func (s *finderSessionSource) recent(ctx context.Context, cwd string, pins map[string]sessionpins.Pin) (finderResults, error) {
+	limit := finderSessionLimit
+	if len(pins) > 0 {
+		limit = 0 // pinned docs may sit outside the window
+	}
+	docs, err := s.index.Recent(ctx, cwd, limit)
+	if err != nil {
+		return finderResults{}, err
+	}
+	var pinned, rest []finderItem
+	for _, doc := range docs {
+		if _, ok := pins[sessionpins.Key(doc.Path)]; ok {
+			pinned = append(pinned, finderMatchItem(sessionindex.SessionMatch{Doc: doc}))
+		} else if len(rest) < finderSessionLimit {
+			rest = append(rest, finderMatchItem(sessionindex.SessionMatch{Doc: doc}))
+		}
+	}
+	finderApplyPins(pinned, pins)
+	sort.SliceStable(pinned, func(a, b int) bool {
+		return pins[sessionpins.Key(pinned[a].Key)].PinnedAt.Before(pins[sessionpins.Key(pinned[b].Key)].PinnedAt)
+	})
+	return finderResults{Items: append(pinned, rest...)}, nil
+}
+
+// loadFinderPins reads the pins. A nil store or an unreadable pins file
+// means no pins: a broken pins file must not break search. /pin and alt+p
+// report the error.
+func loadFinderPins(store *sessionpins.Store) map[string]sessionpins.Pin {
+	if store == nil {
+		return nil
+	}
+	pins, err := store.Load()
+	if err != nil {
+		return nil
+	}
+	return pins
+}
+
+// titleCandidates returns the docs matched by title, project or pin
+// reason: the finderRecentLimit newest, plus pinned docs outside that
+// window. It reads the index once.
+func (s *finderSessionSource) titleCandidates(ctx context.Context, cwd string, pins map[string]sessionpins.Pin) ([]sessionindex.SessionDoc, error) {
+	if len(pins) == 0 {
+		return s.index.Recent(ctx, cwd, finderRecentLimit)
+	}
+	all, err := s.index.Recent(ctx, cwd, 0)
+	if err != nil || len(all) <= finderRecentLimit {
+		return all, err
+	}
+	out := all[:finderRecentLimit:finderRecentLimit]
+	for _, doc := range all[finderRecentLimit:] {
+		if _, ok := pins[sessionpins.Key(doc.Path)]; ok {
+			out = append(out, doc)
+		}
+	}
+	return out, nil
+}
+
+// finderReasonMatches reports whether every query word occurs in reason,
+// ignoring case.
+func finderReasonMatches(reason, query string) bool {
+	words := strings.Fields(strings.ToLower(query))
+	if reason == "" || len(words) == 0 {
+		return false
+	}
+	reason = strings.ToLower(reason)
+	for _, w := range words {
+		if !strings.Contains(reason, w) {
+			return false
+		}
+	}
+	return true
+}
+
+// finderApplyPins marks pinned items and sets their reason.
+func finderApplyPins(items []finderItem, pins map[string]sessionpins.Pin) {
+	if len(pins) == 0 {
+		return
+	}
+	for idx := range items {
+		if pin, ok := pins[sessionpins.Key(items[idx].Key)]; ok {
+			items[idx].Pinned, items[idx].PinReason = true, pin.Reason
+		}
+	}
+}
+
 // finderTitleMatches returns docs whose "project · title" label fuzzy
-// matches query with a positive score and that are not already in have.
-func finderTitleMatches(docs []sessionindex.SessionDoc, have []sessionindex.SessionMatch, query string) []sessionindex.SessionMatch {
+// matches query with a positive score, or whose pin reason contains every
+// query word, and that are not already in have.
+func finderTitleMatches(docs []sessionindex.SessionDoc, have []sessionindex.SessionMatch, query string, pins map[string]sessionpins.Pin) []sessionindex.SessionMatch {
 	if query == "" || len(docs) == 0 {
 		return nil
 	}
@@ -86,6 +175,12 @@ func finderTitleMatches(docs []sessionindex.SessionDoc, have []sessionindex.Sess
 		seen[doc.Path] = true
 		out = append(out, sessionindex.SessionMatch{Doc: doc})
 	}
+	for _, doc := range docs {
+		if pin, ok := pins[sessionpins.Key(doc.Path)]; ok && !seen[doc.Path] && finderReasonMatches(pin.Reason, query) {
+			seen[doc.Path] = true
+			out = append(out, sessionindex.SessionMatch{Doc: doc})
+		}
+	}
 	return out
 }
 
@@ -93,6 +188,7 @@ func finderTitleMatches(docs []sessionindex.SessionDoc, have []sessionindex.Sess
 // query token, grouped by session in index order (most recent first).
 type finderMessageSource struct {
 	index *sessionindex.Index
+	pins  *sessionpins.Store
 }
 
 func (*finderMessageSource) ID() string    { return "messages" }
@@ -111,6 +207,7 @@ func (s *finderMessageSource) Search(ctx context.Context, q finderQuery) (finder
 	for _, match := range res.Sessions {
 		items = append(items, finderMatchItem(match))
 	}
+	finderApplyPins(items, loadFinderPins(s.pins))
 	return finderResults{Items: items, Partial: res.Partial}, nil
 }
 

@@ -15,7 +15,7 @@ import (
 const (
 	finderSplitMinWidth   = 100 // side-by-side list and preview
 	finderPreviewMinWidth = 50  // below this: list plus one preview line
-	finderFooterHelp      = "enter open · alt+enter preview · tab source · ↑↓ pick · ^n/^p hit · ^r rename · ^d delete · @here this dir · esc close"
+	finderFooterHelp      = "enter open · alt+enter preview · tab source · ↑↓ pick · ^n/^p hit · ^r rename · ^d delete · @here this dir · esc close · alt+p pin"
 )
 
 // finderLayout is the row budget of one Render call.
@@ -131,7 +131,7 @@ func (m *finderModel) CursorPos() (row, col int) {
 	if !m.Active() {
 		return -1, -1
 	}
-	if m.mode == finderModeRename {
+	if m.mode == finderModeRename || m.mode == finderModePin {
 		return finderQueryRow, m.renameCaret
 	}
 	return finderQueryRow, m.query.Caret()
@@ -183,7 +183,7 @@ func (m *finderModel) status(th tui.Theme) (string, tui.TerminalColor) {
 }
 
 func (m *finderModel) renderQuery(th tui.Theme, w int) string {
-	if m.mode == finderModeRename {
+	if m.mode == finderModeRename || m.mode == finderModePin {
 		line, caret := m.renderRename(th, w)
 		m.renameCaret = caret
 		return line
@@ -196,7 +196,7 @@ func (m *finderModel) renderList(th tui.Theme, w, rows int) []string {
 	end := min(len(m.items), m.viewTop+rows)
 	visible := make([]pickerRow, 0, end-min(m.viewTop, end))
 	for i := m.viewTop; i < end; i++ {
-		visible = append(visible, m.items[i].row())
+		visible = append(visible, m.items[i].row(m.glyphs))
 	}
 	cols := pickerListColumns(visible)
 	for i, row := range visible {
@@ -218,9 +218,17 @@ func (m *finderModel) renderList(th tui.Theme, w, rows int) []string {
 	return out
 }
 
-// row is the list row of item: a live session gets the ● mark.
-func (item finderItem) row() pickerRow {
+// row is the list row of item: a live session gets the ● mark, and a
+// pinned one starts with the pin glyph and shows its reason as a note.
+func (item finderItem) row(glyphs tui.GlyphSet) pickerRow {
 	row := pickerRow{Label: item.Label, Detail: item.Detail, Count: item.Count}
+	if item.Pinned {
+		row.Label = glyphs.Pin + " " + item.Label
+		if item.PinReason != "" {
+			row.Note = glyphs.NoteSep + " " + item.PinReason
+			row.KeepNote = true
+		}
+	}
 	if item.Live {
 		row.Mark = "●"
 	}

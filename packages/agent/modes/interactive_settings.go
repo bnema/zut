@@ -241,6 +241,19 @@ func (i *Interactive) openSettingsDialog() {
 		{value: tui.InputStyleLines, label: "lines", desc: "draw separator lines above and below the input"},
 		{value: tui.InputStyleBlock, label: "block", desc: "render the input as a user-bubble-style block"},
 	}
+	glyphMode := tui.NormalizeGlyphMode(i.cfg.Glyphs)
+	glyphOptions := []settingsOption{
+		{value: tui.GlyphsAuto, label: "auto", desc: "ASCII on the Linux console and other limited terminals, Nerd Font elsewhere (needs a Nerd Font)"},
+		{value: tui.GlyphsNerd, label: "nerd font", desc: "Nerd Font pin mark; needs a Nerd Font in the terminal"},
+		{value: tui.GlyphsUnicode, label: "unicode", desc: "plain Unicode pin mark, no Nerd Font needed"},
+		{value: tui.GlyphsASCII, label: "ascii", desc: "ASCII pin mark and separator, for old terminals and consoles"},
+	}
+	glyphChoice := 0
+	for idx, opt := range glyphOptions {
+		if opt.value == glyphMode {
+			glyphChoice = idx
+		}
+	}
 	inputStyleChoice := 0
 	for idx, opt := range inputStyleOptions {
 		if opt.value == inputStyle {
@@ -362,6 +375,13 @@ func (i *Interactive) openSettingsDialog() {
 					options: inputStyleOptions,
 					choice:  inputStyleChoice,
 				},
+				{
+					key:     "glyphs",
+					label:   "symbols",
+					desc:    "choose the pin mark and its reason separator in /find",
+					options: glyphOptions,
+					choice:  glyphChoice,
+				},
 			},
 		},
 		reasoningItem,
@@ -395,6 +415,8 @@ func (i *Interactive) applySettingChange(act settingsAction) {
 		i.applyAutoCompactThresholdSetting(act.StringValue)
 	case act.Key == "tui_input_style":
 		i.applyTUIInputStyleSetting(act.StringValue)
+	case act.Key == "glyphs":
+		i.applyGlyphsSetting(act.StringValue)
 	default:
 		i.applySettingToggle(act.Key, act.Value)
 	}
@@ -760,6 +782,26 @@ func (i *Interactive) applySettingToggle(key string, value bool) {
 		i.mu.Unlock()
 	}
 }
+func (i *Interactive) applyGlyphsSetting(mode string) {
+	mode = tui.NormalizeGlyphMode(mode)
+	if store, ok := i.cfg.SettingsStore.(glyphsSettingsStore); ok {
+		if err := store.SetGlyphs(mode); err != nil {
+			i.mu.Lock()
+			i.statusErr = "settings: " + err.Error()
+			i.mu.Unlock()
+			return
+		}
+	}
+	i.mu.Lock()
+	i.cfg.Glyphs = mode
+	if i.finder != nil {
+		i.finder.glyphs = i.glyphs()
+	}
+	i.statusOK, i.statusErr = "symbols "+mode, ""
+	i.mu.Unlock()
+	i.invalidate()
+}
+
 func (i *Interactive) applyTUIInputStyleSetting(style string) {
 	defer func() {
 		i.requestRendererClear()

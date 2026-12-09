@@ -507,6 +507,7 @@ TUI and messaging commands ignore name case, not argument case. Type `/` in the 
 | `/goal <objective>` | Start an autonomous interactive mission. |
 | `/llama` | Manage the configured llama.cpp router and GGUF models. |
 | `/find` | Search sessions and messages across all projects (also `ctrl+f`). |
+| `/pin [reason]` | Pin the current session to the top of `/find`, or unpin it. |
 | `/fork` | Branch after a past user turn without starting a provider call. |
 | `/session` | Inspect, export, import, fork, or browse the current session. |
 | `/jump` | Scroll to a turn, optionally filtered with `/jump <text>`. |
@@ -576,7 +577,7 @@ Escapes always time out at 600 seconds (10 minutes). Command, merged output, and
 `/find` or `ctrl+f` opens the Finder, a search over every saved session of the active normal or Zutfile-agent namespace.
 
 Tabs (`tab` switches):
-- **Sessions**: sessions that contain every search word, plus sessions whose project or title fuzzy-matches the query. An empty query lists recent sessions. In daemon mode, running sessions are marked `●`.
+- **Sessions**: sessions that contain every search word, plus sessions whose project, title or pin reason fuzzy-matches the query. An empty query lists [pinned sessions](#pinned-sessions) first, then recent sessions. In daemon mode, running sessions are marked `●`.
 - **Messages**: messages that contain every search word, grouped by session.
 
 The preview beside the list shows each match with its role and time. For a session without matches, it shows the session's directory, start and last activity, message counts, model and cost, its first request, and its last reply.
@@ -592,6 +593,7 @@ Keys:
 - `enter`: open the session (resume, switch, fork, or attach, as below). The chat shows it from its end; picking the session that is already open closes the Finder.
 - `alt+enter`: preview the session without opening it.
 - `ctrl+r`: rename; `ctrl+d` then `y`: delete.
+- `alt+p` (`Option+P` with Option-as-Meta on macOS): pin (type an optional reason, then `enter`), or unpin a pinned session.
 - `esc`: close.
 
 The active session cannot be deleted. Sessions running elsewhere in the daemon cannot be renamed or deleted from the Finder; in daemon mode, rename and delete wait until the running-session list is known. Sessions open in zut processes running without the daemon are not detected.
@@ -616,6 +618,17 @@ Resume switches the workspace to the recorded cwd before replay, updating tools,
 The search index lives in `search/` next to `sessions/` (`$ZUT_HOME/search` by default) and holds words from session transcripts. It updates incrementally each time the Finder opens, so sessions removed outside zut (`zut sessions prune`, `rm`) keep their words in `search/` until the next Finder open. Deleting a session from the Finder removes its words right away. Deleting it is safe; it is rebuilt on the next open.
 
 Tree-navigation branches appear only in `/session tree`. Unavailable with `--no-session`. Fresh interactive sessions get a concise model title after the first real prompt; resume restores it (see AI terminal titles).
+
+#### Pinned sessions
+
+Pin a session to keep it at the top of `/find`:
+- `/pin` pins the current session; `/pin <reason>` pins it with a note, for example `/pin resume after the release`.
+- On a pinned session, `/pin` unpins it and `/pin <reason>` replaces the reason.
+- In the Finder, `alt+p` pins the selected session or unpins it.
+
+With an empty query, pinned sessions come first (oldest pin first) with the pin mark and their reason. A search ranks them like any other session and hides the ones that do not match; a pinned session also matches when its reason contains every search word.
+
+Pins live in `pins.json` beside `sessions/` and `search/` (`$ZUT_HOME/pins.json` by default; each Zutfile agent has its own). They are not part of session files, so they do not travel with an exported session. If `pins.json` is damaged, `/find` shows no pins and `/pin` reports the error; delete the file to start over. A session is saved after its first message; `/pin` needs a saved session.
 
 ### `/session`
 
@@ -722,7 +735,16 @@ Without spawn permission, metadata is omitted; the proactive interactive primary
 - **auto-compact threshold:** `off`, `70%`, `80%`, `85%` (default), `90%`, or `95%` of advertised model context; `auto_compact_threshold`. Controls before/after interactive-turn compaction. Accounting includes uncached input plus provider cache reads/writes, so cached turns still qualify. See `/compact` for recovery, handoff, and cancellation rules; `off` disables only percentage triggers.
 - **jail new sessions by default:** off by default; `jail_by_default` confines new interactive, print, JSON, RPC, and background agents to their cwd and updates the current interactive session immediately. `/jail` and `/unjail` apply to the current session and the sessions that follow it (`/clear`, fork, resume), not to the default.
 - **show loaded resources at startup:** off by default; immediate; `show_instructions_at_startup`. Compact sections above the transcript list the active Zutfile agent (`zut run`), loaded `AGENTS.md` paths, extensions, and user-installed skills, excluding built-ins.
-- **TUI settings:** the status layout around the input is fixed; older `tui_status_position` and `tui_working_position` keys are ignored. **Input style:** `plain` (default prompt line), `lines` (separators above/below), or `block` (user-bubble style). Immediate; key `tui_input_style`.
+- **TUI settings:** the status layout around the input is fixed; older `tui_status_position` and `tui_working_position` keys are ignored. **Input style:** `plain` (default prompt line), `lines` (separators above/below), or `block` (user-bubble style). Immediate; key `tui_input_style`. **Symbols:** the pin mark and its reason separator in `/find`. Immediate; key `glyphs`:
+
+  | Value | Pin | Separator |
+  |---|---|---|
+  | `auto` (default) | `ascii` on the Linux console and other limited terminals, `nerd` elsewhere | |
+  | `nerd` | Nerd Font `nf-md-pin` (U+F0403) | `·` |
+  | `unicode` | `▲` | `·` |
+  | `ascii` | `*` | `-` |
+
+  `auto` needs a Nerd Font outside limited terminals; pick `unicode` or `ascii` otherwise. Limited terminals are a `TERM` of `linux`, `ansi`, `cons25` or `dumb`, a name starting with `linux-` or `cons25-` or ending in `.linux`, `vt` followed by a digit, or a name ending in `-m` or `-mono`. tmux and screen report their own `TERM`, so set `glyphs` explicitly there.
 - **reasoning level:** off, minimum, low, medium, high, xhigh, max; saved in `config.json`, effective next call. Selector shows only distinct supported levels; non-reasoning models offer only `off`. Opt-in `max` is native on GPT-5.6 and adaptive-thinking Claude; other backends clamp to highest accepted effort. `/reasoning` opens it; `Ctrl+R` cycles supported levels.
 - **color theme:** `auto` follows terminal foreground/background, ANSI palette, color depth, and supported live appearance changes. Fixed dark/light palettes and JSON overlays from `$ZUT_HOME/themes` or loaded extensions are available. Active custom files safely reload; invalid edits retain the last valid appearance, persistent deletion resets to auto. See [docs/themes.md](docs/themes.md).
 - **model profiles:** nine shared provider/model/reasoning/fast-mode favorites. `enter` opens a slot's `/model` picker; `left`/`right` selects reasoning without changing the live model; `enter` saves; `backspace` clears. Active-slot edits apply/save model and reasoning immediately; `/fast` applies/saves its fast preference. Other-slot assignments leave the live model unchanged, even during a turn. Clearing the active slot detaches it without changing the live model. See [Model profiles](#model-profiles).
@@ -1335,7 +1357,7 @@ While the agent works, `enter` steers text and screenshots into its active turn.
 Recall keys: `Alt+↑` (`Option+↑` on macOS); `Alt+Shift+↑` in Vev (pane navigation owns `Alt+↑`); `Option+Shift+↑` in macOS VS Code terminals. The `$TERM_PROGRAM`-aware hint appears only when a user message can be recovered.
 
 Busy slash commands:
-- Immediate: `/help`, `/info`, `/jump`, `/btw`, `/find`, `/skills`, `/reasoning`, `/settings`, `/jail`, `/unjail`, `/exit`.
+- Immediate: `/help`, `/info`, `/jump`, `/btw`, `/find`, `/pin`, `/skills`, `/reasoning`, `/settings`, `/jail`, `/unjail`, `/exit`.
 - Cancel the turn first: `/clear`, `/compact`, `/login`, `/logout`, `/model`, `/reload-ext`, `/cd`, `/llama`, `/fork`, `/session fork`. The command waits for the turn, compaction or `!command` to stop, then runs; `esc` drops it, and a failed cancel drops it with an error. Running background agents alone do not hold it back.
 
 ## Keys (interactive mode)

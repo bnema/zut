@@ -241,12 +241,22 @@ func renderPickerTabsOverflow(th tui.Theme, labels []string, active, w int) stri
 }
 
 // pickerRow is one list row: "▸ group · label note   detail  count mark".
+// A KeepNote row keeps 1/pickerKeepNoteShare of the label space for its
+// note once the label space reaches pickerKeepNoteMinWidth cells.
+const (
+	pickerKeepNoteMinWidth = 24
+	pickerKeepNoteShare    = 3
+)
+
 type pickerRow struct {
 	Label  string // a "group · rest" label shows its group in the accent color
 	Note   string // dimmed text right after the label, dropped first
 	Detail string // right-aligned dimmed column
 	Count  int    // right-aligned count column, hidden when 0
 	Mark   string // one-cell badge in the accent color, blank when empty
+	// KeepNote keeps up to a third of the label space for Note by
+	// truncating the label, instead of dropping the note first.
+	KeepNote bool
 }
 
 // pickerColumns are the widths of the right-aligned detail and count
@@ -302,9 +312,13 @@ func renderPickerRow(th tui.Theme, row pickerRow, selected bool, cols pickerColu
 	note := sanitizeSessionTreeText(row.Note)
 	labelW := runewidth.StringWidth(label)
 	noteW := 0
-	if note != "" && labelW+2 < avail {
+	switch {
+	case note != "" && labelW+2 < avail:
 		noteW = avail - labelW
-	} else {
+	case note != "" && row.KeepNote && avail >= pickerKeepNoteMinWidth:
+		noteW = min(runewidth.StringWidth(note)+1, avail/pickerKeepNoteShare)
+		labelW = avail - noteW
+	default:
 		labelW = avail
 	}
 	label = pickerFit(label, labelW)
