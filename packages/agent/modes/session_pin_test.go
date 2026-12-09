@@ -3,6 +3,7 @@ package modes
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -10,10 +11,23 @@ import (
 	"github.com/mattn/go-runewidth"
 	"github.com/stretchr/testify/require"
 
-	"github.com/bnema/zut/packages/agent/internal/sessionindex"
 	"github.com/bnema/zut/packages/agent/internal/sessionpins"
 	"github.com/bnema/zut/packages/tui"
 )
+
+func testPinStore(t *testing.T, root string) *sessionpins.Store {
+	t.Helper()
+	store, err := sessionpins.Open(root)
+	require.NoError(t, err)
+	return store
+}
+
+func loadTestPins(t *testing.T, root string) map[string]sessionpins.Pin {
+	t.Helper()
+	pins, err := testPinStore(t, root).Load()
+	require.NoError(t, err)
+	return pins
+}
 
 func TestFinderAltPKeys(t *testing.T) {
 	m := openFinderWithItems(t,
@@ -57,9 +71,6 @@ func TestFinderPinnedRowRendersGlyphAndReason(t *testing.T) {
 		line := stripANSIBytes(renderPickerRow(tui.Dark, row, false, pickerListColumns([]pickerRow{row}), 60))
 		require.Contains(t, line, set.Pin+" zut · title "+set.NoteSep+" come back", set.Mode)
 	}
-	row := item.row(tui.ASCIIGlyphs())
-	require.True(t, strings.HasPrefix(row.Label, "* "), row.Label)
-	require.Equal(t, "- come back", row.Note)
 	require.Equal(t, "zut · title", finderItem{Key: "b", Label: "zut · title"}.row(tui.NerdGlyphs()).Label)
 }
 
@@ -71,8 +82,8 @@ func TestFinderSessionSourcePinsEmptyQueryOnly(t *testing.T) {
 	now := time.Now()
 	require.NoError(t, os.Chtimes(old, now.Add(-72*time.Hour), now.Add(-72*time.Hour)))
 	require.NoError(t, os.Chtimes(newer, now.Add(-time.Hour), now.Add(-time.Hour)))
-	pins := sessionpins.Open(root)
-	_, err := pins.Set(old, "release blocker")
+	pins := testPinStore(t, root)
+	_, err := pins.Set(context.Background(), old, "release blocker")
 	require.NoError(t, err)
 	src := &finderSessionSource{index: newFinderTestIndex(t, root), now: time.Now, pins: pins}
 	ctx := context.Background()
@@ -114,23 +125,19 @@ func TestFinderPinLocalSession(t *testing.T) {
 	require.Equal(t, []string{path, other}, finderKeys(i.finder.items), "pinned session moves to the top")
 	require.Equal(t, path, i.finder.items[i.finder.cursor].Key, "cursor follows the pinned session")
 
-	stored, err := sessionpins.Open(root).Load()
-	require.NoError(t, err)
-	require.Equal(t, "keep an eye", stored[path].Reason)
+	require.Equal(t, "keep an eye", loadTestPins(t, root)[path].Reason)
 
 	i.handleKey(ctx, tui.Key{Kind: tui.KeyRune, Rune: 'p', Alt: true})
 	require.Equal(t, "unpinned session: first", i.statusOK)
 	driveFinderLoop(t, i, func() bool { return !i.finder.loading })
 	require.Equal(t, []string{other, path}, finderKeys(i.finder.items))
-	stored, err = sessionpins.Open(root).Load()
-	require.NoError(t, err)
-	require.Empty(t, stored)
+	require.Empty(t, loadTestPins(t, root))
 }
 
 func TestFinderDeleteDropsPin(t *testing.T) {
 	root := t.TempDir()
 	path := writeFinderSession(t, root, "/work/a", "doomed", "x")
-	_, err := sessionpins.Open(root).Set(path, "")
+	_, err := testPinStore(t, root).Set(context.Background(), path, "")
 	require.NoError(t, err)
 	i := newFinderActionInteractive(t, root, "")
 	openSettledFinder(t, i, "", 1)
@@ -144,46 +151,42 @@ func TestFinderDeleteDropsPin(t *testing.T) {
 		docs, err := i.finderIndex.Recent(ctx, "", 0)
 		return err == nil && len(docs) == 0 && !i.finderUpdating
 	})
-	b, err := os.ReadFile(sessionpins.Open(root).Path())
-	require.NoError(t, err)
-	require.NotContains(t, string(b), path)
+	require.Empty(t, loadTestPins(t, root))
 }
 
 func TestPinCommandToggles(t *testing.T) {
 	root := t.TempDir()
 	path := writeFinderSession(t, root, "/work/a", "current", "x")
 	i := newFinderActionInteractive(t, root, path)
-	load := func() map[string]sessionpins.Pin {
-		pins, err := sessionpins.Open(root).Load()
-		require.NoError(t, err)
-		return pins
-	}
+	load := func() map[string]sessionpins.Pin { return loadTestPins(t, root) }
+	ctx := context.Background()
 
-	i.runPinCommand("  why it matters ")
+	i.runPinCommand(ctx, "  why it matters ")
 	require.Equal(t, "session pinned: why it matters", i.statusOK)
 	require.Equal(t, "why it matters", load()[path].Reason)
 
-	i.runPinCommand("new reason")
+	i.runPinCommand(ctx, "new reason")
 	require.Equal(t, "pin reason updated: new reason", i.statusOK)
 	require.Equal(t, "new reason", load()[path].Reason)
 
-	i.runPinCommand("")
+	i.runPinCommand(ctx, "")
 	require.Equal(t, "session unpinned", i.statusOK)
 	require.Empty(t, load())
 
-	i.runPinCommand("")
+	i.runPinCommand(ctx, "")
 	require.Equal(t, "session pinned", i.statusOK)
 	require.Contains(t, load(), path)
 }
 
 func TestPinCommandNeedsSavedSession(t *testing.T) {
 	root := t.TempDir()
+	ctx := context.Background()
 	i := newFinderActionInteractive(t, root, "")
-	i.runPinCommand("x")
+	i.runPinCommand(ctx, "x")
 	require.Contains(t, i.statusErr, "not saved")
 
 	i = newFinderActionInteractive(t, root, root+"/sessions/missing.jsonl")
-	i.runPinCommand("x")
+	i.runPinCommand(ctx, "x")
 	require.Contains(t, i.statusErr, "first message")
 }
 
@@ -215,8 +218,8 @@ func TestGlyphsSettingAppliesToFinder(t *testing.T) {
 func TestFinderSearchSurvivesCorruptPinsFile(t *testing.T) {
 	root := t.TempDir()
 	path := writeFinderSession(t, root, "/work/a", "title", "deploy text")
-	pins := sessionpins.Open(root)
-	require.NoError(t, os.WriteFile(pins.Path(), []byte("{"), 0o600))
+	pins := testPinStore(t, root)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "pins.json"), []byte("{"), 0o600))
 	src := &finderSessionSource{index: newFinderTestIndex(t, root), now: time.Now, pins: pins}
 	for _, q := range []string{"", "deploy"} {
 		res, err := src.Search(context.Background(), finderQuery{Text: q})
@@ -252,27 +255,51 @@ func TestFinderUnindexedLiveRowsStayBelowPins(t *testing.T) {
 	require.Equal(t, "/s/live-pinned.jsonl", act.Item.Key)
 }
 
-func TestFinderPinnedOutsideRecentWindow(t *testing.T) {
+func TestFinderReasonMatchesLongReasonWithoutHidingTitle(t *testing.T) {
+	root := t.TempDir()
+	pinned := writeFinderSession(t, root, "/work/gordon", "api cleanup", "x")
+	_, err := testPinStore(t, root).Set(context.Background(), pinned, "resume after the release is cut next week")
+	require.NoError(t, err)
+	src := &finderSessionSource{index: newFinderTestIndex(t, root), now: time.Now, pins: testPinStore(t, root)}
+	for _, q := range []string{"api", "gordon", "resume", "release cut", "WEEK"} {
+		res, err := src.Search(context.Background(), finderQuery{Text: q})
+		require.NoError(t, err, q)
+		require.Equal(t, []string{pinned}, finderKeys(res.Items), q)
+		require.True(t, res.Items[0].Pinned, q)
+	}
+	res, err := src.Search(context.Background(), finderQuery{Text: "release banana"})
+	require.NoError(t, err)
+	require.Empty(t, res.Items, "every query word must be in the reason")
+}
+
+func TestFinderTitleCandidatesIncludeOldPins(t *testing.T) {
 	root := t.TempDir()
 	old := writeFinderSession(t, root, "/work/a", "old", "x")
-	recent := writeFinderSession(t, root, "/work/b", "recent", "y")
-	index := newFinderTestIndex(t, root)
-	pins := map[string]sessionpins.Pin{old: {Reason: "needle"}}
-	window, err := index.Recent(context.Background(), "", 0)
-	require.NoError(t, err)
-	var onlyRecent []sessionindex.SessionDoc
-	for _, doc := range window {
-		if doc.Path == recent {
-			onlyRecent = append(onlyRecent, doc)
-		}
+	past := time.Now().Add(-1000 * time.Hour)
+	require.NoError(t, os.Chtimes(old, past, past))
+	for n := 0; n < finderRecentLimit; n++ {
+		writeFinderSession(t, root, "/work/b", "recent", "y")
 	}
-	extra := finderPinnedOutside(context.Background(), index, "", onlyRecent, pins)
-	require.Len(t, extra, 1)
-	require.Equal(t, old, extra[0].Path)
-	require.Empty(t, finderPinnedOutside(context.Background(), index, "", window, pins), "nothing to add when every pin is in the window")
-	matches := finderTitleMatches(append(onlyRecent, extra...), nil, "needle", pins)
-	require.Len(t, matches, 1)
-	require.Equal(t, old, matches[0].Doc.Path)
+	_, err := testPinStore(t, root).Set(context.Background(), old, "needle")
+	require.NoError(t, err)
+	src := &finderSessionSource{index: newFinderTestIndex(t, root), now: time.Now, pins: testPinStore(t, root)}
+	res, err := src.Search(context.Background(), finderQuery{Text: "needle"})
+	require.NoError(t, err)
+	require.Equal(t, []string{old}, finderKeys(res.Items))
+
+	res, err = src.Search(context.Background(), finderQuery{})
+	require.NoError(t, err)
+	require.Equal(t, old, res.Items[0].Key, "old pin first on an empty query")
+	require.Len(t, res.Items, finderSessionLimit+1, "recent rows stay capped")
+}
+
+func TestPinCommandReportsCorruptPinsFile(t *testing.T) {
+	root := t.TempDir()
+	path := writeFinderSession(t, root, "/work/a", "current", "x")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "pins.json"), []byte("{"), 0o600))
+	i := newFinderActionInteractive(t, root, path)
+	i.runPinCommand(context.Background(), "x")
+	require.Contains(t, i.statusErr, "parse pins")
 }
 
 func TestFinderPinReasonStaysVisibleWithLongTitle(t *testing.T) {

@@ -18,18 +18,18 @@ func (i *Interactive) glyphs() tui.GlyphSet {
 // sessionPins returns the pins store of the active session namespace, or
 // nil when sessions are disabled.
 func (i *Interactive) sessionPins() *sessionpins.Store {
-	root := i.sessionsRoot()
-	if strings.TrimSpace(root) == "" {
+	store, err := sessionpins.Open(i.sessionsRoot())
+	if err != nil {
 		return nil
 	}
-	return sessionpins.Open(root)
+	return store
 }
 
 // runPinCommand handles /pin [reason] for the current session:
 //   - not pinned: pin it, with the optional reason;
 //   - pinned, no reason: unpin it;
 //   - pinned, with a reason: replace the reason.
-func (i *Interactive) runPinCommand(args string) {
+func (i *Interactive) runPinCommand(ctx context.Context, args string) {
 	store := i.sessionPins()
 	path := i.currentSessionPath()
 	if store == nil || path == "" {
@@ -38,6 +38,10 @@ func (i *Interactive) runPinCommand(args string) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		i.setFinderStatusErr("pin: the session is saved after its first message; send one first")
+		return
+	}
+	if _, err := core.ManagedSessionMeta(ctx, i.sessionsRoot(), path); err != nil {
+		i.setFinderStatusErr("pin: this session is not listed in /find: " + err.Error())
 		return
 	}
 	pins, err := store.Load()
@@ -49,19 +53,19 @@ func (i *Interactive) runPinCommand(args string) {
 	_, pinned := pins[sessionpins.Key(path)]
 	switch {
 	case pinned && reason == "":
-		if err := store.Remove(path); err != nil {
+		if err := store.Remove(ctx, path); err != nil {
 			i.setFinderStatusErr("unpin: " + err.Error())
 			return
 		}
 		i.setFinderStatusOK("session unpinned")
 	case pinned:
-		if _, err := store.Set(path, reason); err != nil {
+		if _, err := store.Set(ctx, path, reason); err != nil {
 			i.setFinderStatusErr("pin: " + err.Error())
 			return
 		}
 		i.setFinderStatusOK("pin reason updated: " + reason)
 	default:
-		if _, err := store.Set(path, reason); err != nil {
+		if _, err := store.Set(ctx, path, reason); err != nil {
 			i.setFinderStatusErr("pin: " + err.Error())
 			return
 		}
@@ -77,28 +81,28 @@ func (i *Interactive) runPinCommand(args string) {
 // Finder and refreshes the list so pinned sessions move to the top. Pins
 // live outside session files, so running sessions can be pinned too.
 func (i *Interactive) finderSetPin(ctx context.Context, item finderItem, pin bool, reason string) {
+	verb := "pin"
+	if !pin {
+		verb = "unpin"
+	}
 	if _, err := core.ManagedSessionMeta(ctx, i.sessionsRoot(), item.Key); err != nil {
-		i.setFinderStatusErr("finder: refusing to pin " + friendlyPath(item.Key) + ": " + err.Error())
+		i.setFinderStatusErr("finder: refusing to " + verb + " " + friendlyPath(item.Key) + ": " + err.Error())
 		return
 	}
 	store := i.sessionPins()
 	if store == nil {
-		i.setFinderStatusErr("pin: sessions are disabled")
+		i.setFinderStatusErr(verb + ": sessions are disabled")
 		return
 	}
 	reason = sessionpins.NormalizeReason(reason)
 	var err error
 	if pin {
-		_, err = store.Set(item.Key, reason)
+		_, err = store.Set(ctx, item.Key, reason)
 	} else {
-		err = store.Remove(item.Key)
+		err = store.Remove(ctx, item.Key)
 	}
 	if err != nil {
-		verb := "pin: "
-		if !pin {
-			verb = "unpin: "
-		}
-		i.setFinderStatusErr(verb + err.Error())
+		i.setFinderStatusErr(verb + ": " + err.Error())
 		return
 	}
 	i.mu.Lock()
@@ -108,19 +112,15 @@ func (i *Interactive) finderSetPin(ctx context.Context, item finderItem, pin boo
 		act = i.finder.Refresh()
 	}
 	i.mu.Unlock()
-	if pin {
-		i.setFinderStatusOK("pinned session: " + finderPinSubject(item))
-	} else {
-		i.setFinderStatusOK("unpinned session: " + finderPinSubject(item))
-	}
+	i.setFinderStatusOK(verb + "ned session: " + finderPinSubject(item))
 	i.dispatchFinderSearch(ctx, act, 0)
 }
 
 // forgetSessionPin drops a deleted session's pin. Failures are ignored:
-// readers skip pins whose file is gone and the next write prunes them.
-func (i *Interactive) forgetSessionPin(path string) {
+// pins are joined against existing sessions, and the next write prunes them.
+func (i *Interactive) forgetSessionPin(ctx context.Context, path string) {
 	if store := i.sessionPins(); store != nil {
-		_ = store.Remove(path)
+		_ = store.Remove(ctx, path)
 	}
 }
 

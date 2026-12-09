@@ -88,6 +88,9 @@ func (m *finderModel) handleRenameKey(k tui.Key) finderAction {
 			m.rename = append(m.rename, k.Rune)
 		}
 	}
+	if m.mode == finderModePin && len(m.rename) > sessionpins.MaxReasonRunes {
+		m.rename = m.rename[:sessionpins.MaxReasonRunes]
+	}
 	return finderAction{}
 }
 
@@ -365,7 +368,7 @@ func (i *Interactive) finderDeleteNow(ctx context.Context, item finderItem) {
 	}
 	index, retry := i.finderIndex, i.finderRetryDelay
 	i.mu.Unlock()
-	i.forgetSessionPin(item.Key)
+	i.forgetSessionPin(ctx, item.Key)
 	i.setFinderStatusOK("deleted session: " + friendlyPath(item.Key))
 	if index == nil {
 		return

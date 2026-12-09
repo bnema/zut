@@ -437,7 +437,7 @@ func (i *Interactive) executeSlash(ctx context.Context, cmd, head, args string) 
 	case "/find":
 		i.openFinder(ctx)
 	case "/pin":
-		i.runPinCommand(args)
+		i.runPinCommand(ctx, args)
 	case "/fork":
 		i.portOpenFork()
 	case "/jump":

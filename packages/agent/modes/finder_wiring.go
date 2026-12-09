@@ -49,10 +49,11 @@ func (i *Interactive) openFinder(ctx context.Context) {
 		i.setFinderStatusErr("finder unavailable")
 		return
 	}
+	pins := loadFinderPins(i.sessionPins())
 	i.mu.Lock()
 	i.finder = newFinderModel(i.cfg.CWD, sources...)
 	i.finder.glyphs = i.glyphs()
-	i.finder.pins = loadFinderPins(i.sessionPins())
+	i.finder.pins = pins
 	i.finderSnippets.reset()
 	act := i.finder.Open(0)
 	i.mu.Unlock()

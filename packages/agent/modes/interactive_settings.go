@@ -243,10 +243,10 @@ func (i *Interactive) openSettingsDialog() {
 	}
 	glyphMode := tui.NormalizeGlyphMode(i.cfg.Glyphs)
 	glyphOptions := []settingsOption{
-		{value: tui.GlyphsAuto, label: "auto", desc: "ASCII on the Linux console and other limited terminals, Nerd Font elsewhere"},
-		{value: tui.GlyphsNerd, label: "nerd font", desc: "Nerd Font symbols; needs a Nerd Font in the terminal"},
-		{value: tui.GlyphsUnicode, label: "unicode", desc: "plain Unicode symbols, no Nerd Font needed"},
-		{value: tui.GlyphsASCII, label: "ascii", desc: "ASCII only, for old terminals and consoles"},
+		{value: tui.GlyphsAuto, label: "auto", desc: "ASCII on the Linux console and other limited terminals, Nerd Font elsewhere (needs a Nerd Font)"},
+		{value: tui.GlyphsNerd, label: "nerd font", desc: "Nerd Font pin mark; needs a Nerd Font in the terminal"},
+		{value: tui.GlyphsUnicode, label: "unicode", desc: "plain Unicode pin mark, no Nerd Font needed"},
+		{value: tui.GlyphsASCII, label: "ascii", desc: "ASCII pin mark and separator, for old terminals and consoles"},
 	}
 	glyphChoice := 0
 	for idx, opt := range glyphOptions {
@@ -378,7 +378,7 @@ func (i *Interactive) openSettingsDialog() {
 				{
 					key:     "glyphs",
 					label:   "symbols",
-					desc:    "choose the symbol set, such as the pin mark in /find",
+					desc:    "choose the pin mark and its reason separator in /find",
 					options: glyphOptions,
 					choice:  glyphChoice,
 				},

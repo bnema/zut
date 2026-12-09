@@ -593,7 +593,7 @@ Keys:
 - `enter`: open the session (resume, switch, fork, or attach, as below). The chat shows it from its end; picking the session that is already open closes the Finder.
 - `alt+enter`: preview the session without opening it.
 - `ctrl+r`: rename; `ctrl+d` then `y`: delete.
-- `alt+p`: pin (type an optional reason, then `enter`), or unpin a pinned session.
+- `alt+p` (`Option+P` with Option-as-Meta on macOS): pin (type an optional reason, then `enter`), or unpin a pinned session.
 - `esc`: close.
 
 The active session cannot be deleted. Sessions running elsewhere in the daemon cannot be renamed or deleted from the Finder; in daemon mode, rename and delete wait until the running-session list is known. Sessions open in zut processes running without the daemon are not detected.
@@ -626,7 +626,9 @@ Pin a session to keep it at the top of `/find`:
 - On a pinned session, `/pin` unpins it and `/pin <reason>` replaces the reason.
 - In the Finder, `alt+p` pins the selected session or unpins it.
 
-With an empty query, pinned sessions come first (oldest pin first) with the pin mark and their reason. A search ranks them like any other session and hides the ones that do not match. Pins live in `pins.json` next to the session index, so they do not travel with an exported session. A session is saved after its first message; `/pin` needs a saved session.
+With an empty query, pinned sessions come first (oldest pin first) with the pin mark and their reason. A search ranks them like any other session and hides the ones that do not match; a pinned session also matches when its reason contains every search word.
+
+Pins live in `pins.json` beside `sessions/` and `search/` (`$ZUT_HOME/pins.json` by default; each Zutfile agent has its own). They are not part of session files, so they do not travel with an exported session. If `pins.json` is damaged, `/find` shows no pins and `/pin` reports the error; delete the file to start over. A session is saved after its first message; `/pin` needs a saved session.
 
 ### `/session`
 
@@ -733,14 +735,16 @@ Without spawn permission, metadata is omitted; the proactive interactive primary
 - **auto-compact threshold:** `off`, `70%`, `80%`, `85%` (default), `90%`, or `95%` of advertised model context; `auto_compact_threshold`. Controls before/after interactive-turn compaction. Accounting includes uncached input plus provider cache reads/writes, so cached turns still qualify. See `/compact` for recovery, handoff, and cancellation rules; `off` disables only percentage triggers.
 - **jail new sessions by default:** off by default; `jail_by_default` confines new interactive, print, JSON, RPC, and background agents to their cwd and updates the current interactive session immediately. `/jail` and `/unjail` apply to the current session and the sessions that follow it (`/clear`, fork, resume), not to the default.
 - **show loaded resources at startup:** off by default; immediate; `show_instructions_at_startup`. Compact sections above the transcript list the active Zutfile agent (`zut run`), loaded `AGENTS.md` paths, extensions, and user-installed skills, excluding built-ins.
-- **TUI settings:** the status layout around the input is fixed; older `tui_status_position` and `tui_working_position` keys are ignored. **Input style:** `plain` (default prompt line), `lines` (separators above/below), or `block` (user-bubble style). Immediate; key `tui_input_style`. **Symbols:** the glyph set used for marks such as the pin; key `glyphs`:
+- **TUI settings:** the status layout around the input is fixed; older `tui_status_position` and `tui_working_position` keys are ignored. **Input style:** `plain` (default prompt line), `lines` (separators above/below), or `block` (user-bubble style). Immediate; key `tui_input_style`. **Symbols:** the pin mark and its reason separator in `/find`. Immediate; key `glyphs`:
 
-  | Value | Pin |
-  |---|---|
-  | `auto` (default) | `ascii` on the Linux console and other limited terminals (`TERM` of `linux`, `ansi`, `cons25`, `dumb`, `vt` followed by a digit, or a monochrome name), `nerd` elsewhere |
-  | `nerd` | Nerd Font `nf-md-pin` (U+F0403); needs a Nerd Font |
-  | `unicode` | `▲` |
-  | `ascii` | `*` |
+  | Value | Pin | Separator |
+  |---|---|---|
+  | `auto` (default) | `ascii` on the Linux console and other limited terminals, `nerd` elsewhere | |
+  | `nerd` | Nerd Font `nf-md-pin` (U+F0403) | `·` |
+  | `unicode` | `▲` | `·` |
+  | `ascii` | `*` | `-` |
+
+  `auto` needs a Nerd Font outside limited terminals; pick `unicode` or `ascii` otherwise. Limited terminals are a `TERM` of `linux`, `ansi`, `cons25` or `dumb`, a name starting with `linux-` or `cons25-` or ending in `.linux`, `vt` followed by a digit, or a name ending in `-m` or `-mono`. tmux and screen report their own `TERM`, so set `glyphs` explicitly there.
 - **reasoning level:** off, minimum, low, medium, high, xhigh, max; saved in `config.json`, effective next call. Selector shows only distinct supported levels; non-reasoning models offer only `off`. Opt-in `max` is native on GPT-5.6 and adaptive-thinking Claude; other backends clamp to highest accepted effort. `/reasoning` opens it; `Ctrl+R` cycles supported levels.
 - **color theme:** `auto` follows terminal foreground/background, ANSI palette, color depth, and supported live appearance changes. Fixed dark/light palettes and JSON overlays from `$ZUT_HOME/themes` or loaded extensions are available. Active custom files safely reload; invalid edits retain the last valid appearance, persistent deletion resets to auto. See [docs/themes.md](docs/themes.md).
 - **model profiles:** nine shared provider/model/reasoning/fast-mode favorites. `enter` opens a slot's `/model` picker; `left`/`right` selects reasoning without changing the live model; `enter` saves; `backspace` clears. Active-slot edits apply/save model and reasoning immediately; `/fast` applies/saves its fast preference. Other-slot assignments leave the live model unchanged, even during a turn. Clearing the active slot detaches it without changing the live model. See [Model profiles](#model-profiles).
