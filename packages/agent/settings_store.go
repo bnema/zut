@@ -202,6 +202,18 @@ func (configSettingsStore) SetTUIInputStyle(style string) error {
 	})
 }
 
+func (configSettingsStore) SetGlyphs(mode string) error {
+	return config.Update(func(c *config.Config) error {
+		mode = tui.NormalizeGlyphMode(mode)
+		if mode == tui.GlyphsAuto {
+			c.Glyphs = ""
+		} else {
+			c.Glyphs = mode
+		}
+		return nil
+	})
+}
+
 func (configSettingsStore) SetReasoning(level string) error {
 	return config.Update(func(c *config.Config) error {
 		c.Reasoning = provider.NormalizeReasoning(level)

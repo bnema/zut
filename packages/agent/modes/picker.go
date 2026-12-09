@@ -247,6 +247,9 @@ type pickerRow struct {
 	Detail string // right-aligned dimmed column
 	Count  int    // right-aligned count column, hidden when 0
 	Mark   string // one-cell badge in the accent color, blank when empty
+	// KeepNote keeps up to a third of the label space for Note by
+	// truncating the label, instead of dropping the note first.
+	KeepNote bool
 }
 
 // pickerColumns are the widths of the right-aligned detail and count
@@ -302,9 +305,13 @@ func renderPickerRow(th tui.Theme, row pickerRow, selected bool, cols pickerColu
 	note := sanitizeSessionTreeText(row.Note)
 	labelW := runewidth.StringWidth(label)
 	noteW := 0
-	if note != "" && labelW+2 < avail {
+	switch {
+	case note != "" && labelW+2 < avail:
 		noteW = avail - labelW
-	} else {
+	case note != "" && row.KeepNote && avail >= 24:
+		noteW = min(runewidth.StringWidth(note)+1, avail/3)
+		labelW = avail - noteW
+	default:
 		labelW = avail
 	}
 	label = pickerFit(label, labelW)

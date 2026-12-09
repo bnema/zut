@@ -51,6 +51,8 @@ func (i *Interactive) openFinder(ctx context.Context) {
 	}
 	i.mu.Lock()
 	i.finder = newFinderModel(i.cfg.CWD, sources...)
+	i.finder.glyphs = i.glyphs()
+	i.finder.pins = loadFinderPins(i.sessionPins())
 	i.finderSnippets.reset()
 	act := i.finder.Open(0)
 	i.mu.Unlock()
@@ -104,6 +106,10 @@ func (i *Interactive) handleFinderKey(ctx context.Context, k tui.Key) {
 		i.finderRename(ctx, act.Item, act.Title)
 	case finderActionDelete:
 		i.finderDelete(ctx, act.Item)
+	case finderActionPin:
+		i.finderSetPin(ctx, act.Item, true, act.Title)
+	case finderActionUnpin:
+		i.finderSetPin(ctx, act.Item, false, "")
 	}
 	i.requestFinderSnippets(ctx)
 	i.requestFinderCard(ctx)
@@ -214,9 +220,10 @@ func (i *Interactive) defaultFinderSources() ([]finderSource, error) {
 	if err != nil {
 		return nil, err
 	}
+	pins := i.sessionPins()
 	return []finderSource{
-		&finderSessionSource{index: index, now: time.Now},
-		&finderMessageSource{index: index},
+		&finderSessionSource{index: index, now: time.Now, pins: pins},
+		&finderMessageSource{index: index, pins: pins},
 	}, nil
 }
 

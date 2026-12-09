@@ -186,6 +186,9 @@ type InteractiveConfig struct {
 
 	// TUIInputStyle controls the main input rendering: plain or lines.
 	TUIInputStyle string
+	// Glyphs is the glyph mode (auto, nerd, unicode, ascii); see
+	// tui.ResolveGlyphs. Empty means auto.
+	Glyphs string
 
 	// QuickModelShortcuts mirrors the daemon's model profile slots (Ctrl+1..9;
 	// Cmd+1..9 may also work when the terminal forwards Super) and
@@ -319,6 +322,10 @@ type SettingsStore interface {
 
 type terminalAlertsSettingsStore interface {
 	SetTerminalAlertsEnabled(enabled bool) error
+}
+
+type glyphsSettingsStore interface {
+	SetGlyphs(mode string) error
 }
 
 type terminalTitleSettingsStore interface {

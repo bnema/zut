@@ -11,6 +11,7 @@ import (
 	"github.com/mattn/go-runewidth"
 
 	"github.com/bnema/zut/packages/agent/internal/sessionindex"
+	"github.com/bnema/zut/packages/agent/internal/sessionpins"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/tui"
 )
@@ -27,8 +28,25 @@ func (m *finderModel) startRename() {
 	m.rename = []rune(core.NormalizeSessionTitle(item.Title))
 }
 
-// handleRenameKey edits the rename field. Enter returns a Rename action for
-// the item the rename started on; esc and ctrl+c cancel.
+// togglePin unpins the selected session right away, or opens the reason
+// field to pin it.
+func (m *finderModel) togglePin() finderAction {
+	item, ok := m.selected()
+	if !ok {
+		return finderAction{}
+	}
+	if item.Pinned {
+		return finderAction{Kind: finderActionUnpin, Item: item}
+	}
+	m.mode = finderModePin
+	m.renameKey = item.Key
+	m.rename = nil
+	return finderAction{}
+}
+
+// handleRenameKey edits the rename or pin reason field. Enter returns a
+// Rename or Pin action for the item the edit started on; esc and ctrl+c
+// cancel.
 func (m *finderModel) handleRenameKey(k tui.Key) finderAction {
 	switch k.Kind {
 	case tui.KeyEsc, tui.KeyCtrlC:
@@ -37,11 +55,15 @@ func (m *finderModel) handleRenameKey(k tui.Key) finderAction {
 		if k.Alt {
 			break // alt+enter is the preview key, not a save
 		}
+		kind := finderActionRename
+		if m.mode == finderModePin {
+			kind = finderActionPin
+		}
 		title, key := string(m.rename), m.renameKey
 		m.mode, m.rename, m.renameKey = finderModeList, nil, ""
 		for _, item := range m.items {
 			if item.Key == key {
-				return finderAction{Kind: finderActionRename, Item: item, Title: title}
+				return finderAction{Kind: kind, Item: item, Title: title}
 			}
 		}
 	case tui.KeyBackspace:
@@ -69,13 +91,20 @@ func (m *finderModel) handleRenameKey(k tui.Key) finderAction {
 	return finderAction{}
 }
 
-const finderRenameHelp = " · enter save · esc cancel"
+const (
+	finderRenameHelp = " · enter save · esc cancel"
+	finderPinHelp    = " · enter pin (reason optional) · esc cancel"
+)
 
-// renderRename draws the rename field in w cells, keeping the end of the
-// text (where the caret is) visible. It returns the caret column.
+// renderRename draws the rename or pin reason field in w cells, keeping
+// the end of the text (where the caret is) visible. It returns the caret
+// column.
 func (m *finderModel) renderRename(th tui.Theme, w int) (string, int) {
 	prompt := " rename: "
 	help := finderRenameHelp
+	if m.mode == finderModePin {
+		prompt, help = " pin reason: ", finderPinHelp
+	}
 	text := string(m.rename)
 	room := w - runewidth.StringWidth(prompt)
 	if runewidth.StringWidth(text)+1+runewidth.StringWidth(help) > room {
@@ -150,6 +179,26 @@ func finderRetitle(items []finderItem, key, title string) {
 		}
 		items[idx].Title = title
 		items[idx].Label = project + " · " + title
+	}
+}
+
+// SetItemPin updates the pin state of key in the shown rows. The caller
+// refreshes the search afterwards so pinned rows move to the top.
+func (m *finderModel) SetItemPin(key string, pinned bool, reason string) {
+	if pinned {
+		if m.pins == nil {
+			m.pins = map[string]sessionpins.Pin{}
+		}
+		m.pins[sessionpins.Key(key)] = sessionpins.Pin{Reason: reason}
+	} else {
+		delete(m.pins, sessionpins.Key(key))
+	}
+	for _, items := range [][]finderItem{m.raw, m.items} {
+		for idx := range items {
+			if items[idx].Key == key {
+				items[idx].Pinned, items[idx].PinReason = pinned, reason
+			}
+		}
 	}
 }
 
@@ -316,6 +365,7 @@ func (i *Interactive) finderDeleteNow(ctx context.Context, item finderItem) {
 	}
 	index, retry := i.finderIndex, i.finderRetryDelay
 	i.mu.Unlock()
+	i.forgetSessionPin(item.Key)
 	i.setFinderStatusOK("deleted session: " + friendlyPath(item.Key))
 	if index == nil {
 		return

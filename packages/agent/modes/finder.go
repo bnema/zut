@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/bnema/zut/packages/agent/internal/sessionpins"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 )
@@ -42,6 +43,9 @@ type finderItem struct {
 	Title  string // raw title, prefilled when renaming
 	// LiveCWD is the daemon session's working directory when Live.
 	LiveCWD string
+	// Pinned marks a pinned session; PinReason is its optional note.
+	Pinned    bool
+	PinReason string
 }
 
 // finderHit is one match inside an item; Ref is opaque to the model and
@@ -63,6 +67,8 @@ const (
 	finderActionRename
 	finderActionDelete
 	finderActionClose
+	finderActionPin
+	finderActionUnpin
 )
 
 // finderAction tells the caller what to do after a key. For Search, the
@@ -76,7 +82,7 @@ type finderAction struct {
 	Query  finderQuery
 	Item   finderItem
 	Hit    int    // Preview: index into Item.Hits, -1 when the item has no hits
-	Title  string // new title for Rename
+	Title  string // new title for Rename, reason for Pin
 }
 
 // finderMode is what keys currently drive.
@@ -86,6 +92,8 @@ const (
 	finderModeList finderMode = iota
 	finderModeRename
 	finderModeConfirmDelete
+	// finderModePin edits the pin reason in the rename field.
+	finderModePin
 )
 
 // finderModel holds finder state and key handling; it does no rendering
@@ -143,10 +151,16 @@ type finderModel struct {
 	renameKey string
 	// renameCaret is the caret column computed by the last Render.
 	renameCaret int
+
+	// glyphs are the symbols drawn for pins.
+	glyphs tui.GlyphSet
+	// pins marks live sessions that have no index row yet; sources mark
+	// indexed rows themselves.
+	pins map[string]sessionpins.Pin
 }
 
 func newFinderModel(cwd string, tabs ...finderSource) *finderModel {
-	return &finderModel{cwd: cwd, tabs: tabs}
+	return &finderModel{cwd: cwd, tabs: tabs, glyphs: tui.NerdGlyphs()}
 }
 
 // Open activates the finder on the given tab with an empty query and
@@ -326,7 +340,7 @@ func (m *finderModel) ApplySnippets(version uint64, key string, texts map[int]st
 
 // HandleKey advances the finder and returns the action to apply.
 func (m *finderModel) HandleKey(k tui.Key) finderAction {
-	if m.mode == finderModeRename {
+	if m.mode == finderModeRename || m.mode == finderModePin {
 		return m.handleRenameKey(k)
 	}
 	if m.mode == finderModeConfirmDelete {
@@ -374,6 +388,9 @@ func (m *finderModel) HandleKey(k tui.Key) finderAction {
 				return finderAction{Kind: finderActionPreview, Item: item, Hit: m.hitIndex(item)}
 			}
 			return finderAction{}
+		}
+		if k.Kind == tui.KeyRune && k.Alt && !k.Ctrl && (k.Rune == 'p' || k.Rune == 'P') {
+			return m.togglePin()
 		}
 		if m.query.Edit(k) {
 			return m.search()

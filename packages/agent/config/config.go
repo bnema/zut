@@ -154,6 +154,11 @@ type Config struct {
 	// "plain" (default), "lines", and "block".
 	TUIInputStyle string `json:"tui_input_style,omitempty"`
 
+	// Glyphs selects the symbols the TUI draws (for example the pin mark):
+	// "auto" (default: ASCII on the Linux console and other limited
+	// terminals, Nerd Font otherwise), "nerd", "unicode", or "ascii".
+	Glyphs string `json:"glyphs,omitempty"`
+
 	// PythonInterpreter selects the Python 3 executable for the python tool.
 	// It is one executable path, not a command line: absolute paths are used
 	// directly, relative paths resolve against the session working directory.
