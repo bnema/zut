@@ -40,8 +40,8 @@ func (i *Interactive) runPinCommand(ctx context.Context, args string) {
 		i.setFinderStatusErr("pin: the session is saved after its first message; send one first")
 		return
 	}
-	if _, err := core.ManagedSessionMeta(ctx, i.sessionsRoot(), path); err != nil {
-		i.setFinderStatusErr("pin: this session is not listed in /find: " + err.Error())
+	if !core.SessionListable(ctx, i.sessionsRoot(), path) {
+		i.setFinderStatusErr("pin: this session is not listed in /find")
 		return
 	}
 	pins, err := store.Load()

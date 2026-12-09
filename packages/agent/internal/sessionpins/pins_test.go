@@ -2,6 +2,7 @@ package sessionpins
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -207,7 +208,7 @@ func TestWriteHonorsHeldLockAndContext(t *testing.T) {
 	defer held.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := s.Set(ctx, path, ""); err == nil {
-		t.Fatal("Set succeeded while another owner held the lock")
+	if _, err := s.Set(ctx, path, ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Set while another owner held the lock = %v, want context.Canceled", err)
 	}
 }

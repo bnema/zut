@@ -168,8 +168,11 @@ func (s *Store) read() (map[string]Pin, error) {
 	}
 	pins := make(map[string]Pin, len(f.Pins))
 	for rel, pin := range f.Pins {
+		if rel == "" || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, `\`) {
+			continue
+		}
 		rel = filepath.FromSlash(rel)
-		if rel == "" || filepath.IsAbs(rel) {
+		if filepath.IsAbs(rel) || filepath.VolumeName(rel) != "" {
 			continue
 		}
 		key := filepath.Join(s.root, rel)
