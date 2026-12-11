@@ -322,6 +322,15 @@ Sources: [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-a
 [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol), and
 [pricing](https://developers.openai.com/api/docs/pricing).
 
+## GPT-6.3 Astra
+
+`gpt-6.3-astra` is available through `openai` (Responses API) and
+`openai-codex` with the same working budget, maximum output, reasoning efforts,
+and rates as `gpt-6.2-astra`. zut sends a fixed reasoning effort; it does not
+use OpenAI's persistent reasoning mode.
+
+Source: [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra).
+
 ## Session identity and caching
 
 zut supplies every provider request with a root cache identity, a

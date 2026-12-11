@@ -51,6 +51,7 @@ func TestGPT6xFamilyCapabilities(t *testing.T) {
 		{"gpt-6.1-sol", 4, 15, 0.2, 5},
 		{"gpt-6.2-astra", 16, 60, 0.8, 20},
 		{"gpt-6.2-sol", 4, 15, 0.2, 5},
+		{"gpt-6.3-astra", 16, 60, 0.8, 20},
 	} {
 		for _, name := range []string{"openai", "openai-codex"} {
 			t.Run(name+"/"+tc.id, func(t *testing.T) {
