@@ -300,6 +300,8 @@ const openCodeGoBootstrapModel = "kimi-k2.6"
 // error or use whatever the user passed.
 func defaultModelForProvider(prov string) string {
 	switch prov {
+	case provider.ProviderAnthropic:
+		return provider.DefaultModel.ID
 	case provider.ProviderOpenAI:
 		return "gpt-5"
 	case provider.ProviderOpenAICodex:
@@ -937,8 +939,9 @@ func resolveModelEntry(args Args, cfg config.Config, provName, model string, cus
 			}
 			// Don't repair config — the routed model id may be valid upstream.
 		} else if args.ResidentChild && strings.TrimSpace(args.Model) != "" {
-			// Sub-agents never substitute a different model: the parent
-			// asked for this one, and a silent swap hides the mistake.
+			// Resident children, including resumed or restarted ones, never
+			// substitute a different model: the requested one is part of
+			// their spec, and a silent swap hides the mistake.
 			return provider.Model{}, "", false, fmt.Errorf("model %q is not in the %s catalogue", model, provName)
 		} else {
 			fallback := defaultModelForResolve(provName, args)
