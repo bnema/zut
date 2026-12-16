@@ -619,7 +619,10 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 	if provName == provider.ProviderGitHubCopilot && credErr == nil {
 		restoreCopilotSavedModel(args, model, cred)
 	}
-	resolvedModel, model, repairConfigDelta := resolveModelEntry(args, cfg, provName, model, customProviderConfig)
+	resolvedModel, model, repairConfigDelta, err := resolveModelEntry(args, cfg, provName, model, customProviderConfig)
+	if err != nil {
+		return Resolved{}, err
+	}
 	if repairConfigDelta {
 		cfg.Model = model
 		repairConfig = true
@@ -852,7 +855,7 @@ func initialModel(args Args, cfg config.Config, provName string, autoFellBack bo
 	return model, nil
 }
 
-func resolveModelEntry(args Args, cfg config.Config, provName, model string, customProviderConfig *provider.CustomProviderConfig) (provider.Model, string, bool) {
+func resolveModelEntry(args Args, cfg config.Config, provName, model string, customProviderConfig *provider.CustomProviderConfig) (provider.Model, string, bool, error) {
 	repairConfigDelta := false
 	if isDiscoverableCustomProvider(provName) {
 		if _, ferr := provider.FindModel(provName, model); ferr != nil {
@@ -933,6 +936,10 @@ func resolveModelEntry(args Args, cfg config.Config, provName, model string, cus
 				Source:        "gateway",
 			}
 			// Don't repair config — the routed model id may be valid upstream.
+		} else if args.ResidentChild && strings.TrimSpace(args.Model) != "" {
+			// Sub-agents never substitute a different model: the parent
+			// asked for this one, and a silent swap hides the mistake.
+			return provider.Model{}, "", false, fmt.Errorf("model %q is not in the %s catalogue", model, provName)
 		} else {
 			fallback := defaultModelForResolve(provName, args)
 			fm, ferr := findModelForResolve(provName, fallback, args.modelCatalog)
@@ -963,7 +970,7 @@ func resolveModelEntry(args Args, cfg config.Config, provName, model string, cus
 			model = fm.ID
 		}
 	}
-	return resolvedModel, model, repairConfigDelta
+	return resolvedModel, model, repairConfigDelta, nil
 }
 
 func repairPersistedConfig(cfg *config.Config, profileSlot int, args Args, provName, model string, resolvedModel provider.Model) {

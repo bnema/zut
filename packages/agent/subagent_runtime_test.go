@@ -66,12 +66,12 @@ func TestResidentChildSpecSnapshotsCurrentProviderTransportSettings(t *testing.T
 	})
 	t.Cleanup(func() { _ = runtime.Close(context.Background()) })
 	runtime.SetProviderSettings("https://current.example/v1", true)
-	runtime.SetModel("gpt-current")
+	runtime.SetModel("gpt-5")
 	spec, err := runtime.buildResidentChildSpec(context.Background(), tools.ResidentSpawnRequest{Task: "review"}, core.Registry{"read": nil})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if spec.BaseURL != "https://current.example/v1" || !spec.InsecureTLS || spec.Model != "gpt-current" {
+	if spec.BaseURL != "https://current.example/v1" || !spec.InsecureTLS || spec.Model != "gpt-5" {
 		t.Fatalf("resident spec transport/model = %q insecure=%t model=%q", spec.BaseURL, spec.InsecureTLS, spec.Model)
 	}
 }
@@ -462,7 +462,7 @@ func TestSubagentRuntimeNoSessionScope(t *testing.T) {
 	newRuntime := func() *subagentRuntime {
 		rt := newSubagentRuntime(subagentRuntimeConfig{
 			Args: Args{NoSess: true, NoSkill: true, NoContextFiles: true, NoLSP: true},
-			Root: root, RepoRoot: root, Provider: "openai", Model: "test",
+			Root: root, RepoRoot: root, Provider: "openai", Model: "gpt-5",
 		})
 		t.Cleanup(func() { _ = rt.Close(context.Background()) })
 		return rt
@@ -544,7 +544,7 @@ func TestSubagentRuntimeKeepsSpawnedChildAcrossSessionSwitch(t *testing.T) {
 	rt := &subagentRuntime{resident: manager}
 	rt.SetActiveSession(t.Context(), &core.Session{ID: "original"})
 	facade := rt.InjectTools(core.Registry{})[tools.SubagentToolName].(*tools.SubagentTool)
-	spec := subagents.ResidentChildSpec{ID: "worker", SessionID: "worker-session", ParentSessionID: "original", Provider: "openai", Model: "test", Required: true}
+	spec := subagents.ResidentChildSpec{ID: "worker", SessionID: "worker-session", ParentSessionID: "original", Provider: "openai", Model: "gpt-5", Required: true}
 	if _, err := manager.Spawn(t.Context(), spec, "task"); err != nil {
 		t.Fatal(err)
 	}
