@@ -545,7 +545,16 @@ var Catalog = []Model{
 }
 
 // DefaultModel is used when the user does not specify one.
-var DefaultModel = Catalog[0] // claude-sonnet-4-5
+var DefaultModel = mustCatalogModel("anthropic", "claude-sonnet-5-5")
+
+func mustCatalogModel(providerID, id string) Model {
+	for _, m := range Catalog {
+		if m.Provider == providerID && m.ID == id {
+			return m
+		}
+	}
+	panic("provider: default model " + providerID + "/" + id + " missing from Catalog")
+}
 
 // ----- active (merged) catalog -----
 //

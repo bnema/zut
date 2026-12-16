@@ -14,3 +14,18 @@ func TestAnthropicCatalogHaiku55(t *testing.T) {
 		t.Fatalf("unexpected pricing: %+v", m)
 	}
 }
+
+func TestDefaultModelIsSonnet55(t *testing.T) {
+	if DefaultModel.Provider != "anthropic" || DefaultModel.ID != "claude-sonnet-5-5" {
+		t.Fatalf("DefaultModel = %s/%s", DefaultModel.Provider, DefaultModel.ID)
+	}
+	found := false
+	for _, m := range Catalog {
+		if m.Provider == DefaultModel.Provider && m.ID == DefaultModel.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("DefaultModel is not a Catalog entry")
+	}
+}

@@ -5,7 +5,7 @@
 //
 // Lifecycle:
 //
-//	rt, err := sdk.New(sdk.Config{Provider: "anthropic", Model: "claude-sonnet-4-5"})
+//	rt, err := sdk.New(sdk.Config{Provider: "anthropic", Model: "claude-sonnet-5-5"})
 //	if err != nil { ... }
 //	defer rt.Close()
 //
