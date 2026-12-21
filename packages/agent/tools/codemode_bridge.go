@@ -215,6 +215,7 @@ func (b *codemodeBridge) handle(ctx context.Context, line []byte) codemodeReply 
 		Query       string          `json:"query"`
 		Limit       int             `json:"limit"`
 		Value       json.RawMessage `json:"value"`
+		Files       []editArgs      `json:"files"`
 	}
 	if len(req.Params) != 0 {
 		if bytes.Equal(bytes.TrimSpace(req.Params), []byte("null")) || json.Unmarshal(req.Params, &p) != nil {
@@ -242,25 +243,9 @@ func (b *codemodeBridge) handle(ctx context.Context, line []byte) codemodeReply 
 		if req.Method == "describe" {
 			return codemodeReply{Result: map[string]any{"name": tool.Name(), "description": tool.Description(), "schema": tool.Schema(), "signature": codemodeSignature(tool.Name(), tool.Schema())}}
 		}
-		if b.calls >= 200 {
-			return codemodeFailure("limit", "codemode permits at most 200 tool calls")
-		}
-		b.calls++
-		out := b.inv.Invoke(ctx, name, p.Args)
-		text := codemodeText(out.Result.Content)
-		if out.Denied {
-			b.denied++
-			return codemodeFailure("denied", text)
-		}
-		if out.Result.IsError {
-			b.errors++
-		}
-		b.mergeContext(out.Result.Context)
-		data, err := json.Marshal(out.Result.Data)
-		if err != nil {
-			data = []byte("null")
-		}
-		return codemodeReply{Result: map[string]any{"id": out.ID, "is_error": out.Result.IsError, "text": text, "data": json.RawMessage(data)}}
+		return b.invoke(ctx, name, p.Args)
+	case "edit_files":
+		return b.editFiles(ctx, p.Files)
 	case "save_snippet", "snippets", "snippet", "delete_snippet":
 		if b.snippets == nil {
 			return codemodeFailure("not_allowed", "snippet storage unavailable")

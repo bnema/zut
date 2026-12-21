@@ -5,6 +5,7 @@ import types
 import traceback
 import threading
 import difflib
+import shlex
 
 
 class CodemodeError(Exception):
@@ -78,8 +79,84 @@ def _rpc(method, params):
     return reply["result"]
 
 
+# Directory chosen with cd(); None keeps the session directory. Tools run in the
+# host process, so their arguments are rewritten instead of relying on chdir.
+_cwd = None
+_PATH_TOOLS = {"read", "write", "edit", "grep", "glob", "ast", "lsp"}
+
+
+def _in_cwd(name, args):
+    if _cwd is None:
+        return args
+    name = name.lower()
+    if name == "bash" and isinstance(args.get("command"), str):
+        if os.name == "nt":
+            prefix = 'cd /d "' + _cwd + '" && '
+        else:
+            prefix = "cd " + shlex.quote(_cwd) + " || exit\n"
+        return dict(args, command=prefix + args["command"])
+    if name in _PATH_TOOLS:
+        if isinstance(args.get("path"), str):
+            return dict(args, path=os.path.join(_cwd, args["path"]))
+        if name in ("grep", "glob"):
+            return dict(args, path=_cwd)
+    return args
+
+
+def cd(path):
+    """Run later zut calls and Python file access in path."""
+    global _cwd
+    os.chdir(os.path.expanduser(path))
+    _cwd = os.getcwd()
+    return _cwd
+
+
+class ShellResult:
+    def __init__(self, result, tail):
+        data = result.data or {}
+        self.code = data.get("exit_code", -1)
+        self.timed_out = data.get("timed_out", False)
+        # Without data the command never ran; keep the tool's explanation.
+        self.output = data.get("output", result.text)
+        self._tail = tail
+
+    def __bool__(self):
+        return self.code == 0 and not self.timed_out
+
+    def __str__(self):
+        lines = self.output.rstrip("\n").split("\n")
+        if self._tail is not None and len(lines) > self._tail:
+            hidden = len(lines) - self._tail
+            lines = ["... (%d earlier lines)" % hidden] + lines[hidden:]
+        status = "timed out" if self.timed_out else "exit " + str(self.code)
+        return "\n".join(lines + ["[" + status + "]"]).lstrip("\n")
+
+    __repr__ = __str__
+
+
+def sh(command, timeout=120, tail=None):
+    """Run a shell command. A non-zero exit is returned, not raised."""
+    if tail is not None and tail < 1:
+        raise ValueError("tail must be at least 1")
+    return ShellResult(call("bash", check=False, command=command, timeout=timeout), tail)
+
+
+def edit(files):
+    """Apply {path: [(old, new) or (old, new, "all")]} after checking every file."""
+    request = []
+    for path, pairs in files.items():
+        edits = []
+        for pair in pairs:
+            if isinstance(pair, str) or len(pair) not in (2, 3) or (len(pair) == 3 and pair[2] != "all"):
+                raise ValueError(str(path) + ': each edit must be (old, new) or (old, new, "all")')
+            edits.append({"oldText": pair[0], "newText": pair[1], "replaceAll": len(pair) == 3})
+        path = os.fspath(path)
+        request.append({"path": path if _cwd is None else os.path.join(_cwd, path), "edits": edits})
+    return [ToolResult(value) for value in _rpc("edit_files", {"files": request})]
+
+
 def call(name, /, check=True, **args):
-    result = ToolResult(_rpc("call", {"name": name, "args": args}))
+    result = ToolResult(_rpc("call", {"name": name, "args": _in_cwd(name, args)}))
     if check and result.is_error:
         raise ToolError(result)
     return result
@@ -189,7 +266,7 @@ def result(value):
 
 
 zut = types.ModuleType("zut")
-for _name in ("call", "search", "describe", "help", "result", "ToolResult", "ToolDenied",
+for _name in ("call", "cd", "sh", "edit", "ShellResult", "search", "describe", "help", "result", "ToolResult", "ToolDenied",
               "ToolError", "CodemodeError", "SearchResults", "save_snippet", "snippets",
               "snippet", "delete_snippet", "run_snippet"):
     setattr(zut, _name, globals()[_name])

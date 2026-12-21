@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/bnema/zut/packages/agent/lsp"
@@ -22,8 +23,9 @@ type EditTool struct {
 }
 
 type editOp struct {
-	OldText string `json:"oldText"`
-	NewText string `json:"newText"`
+	OldText    string `json:"oldText"`
+	NewText    string `json:"newText"`
+	ReplaceAll bool   `json:"replaceAll,omitempty"`
 }
 
 type editArgs struct {
@@ -31,7 +33,7 @@ type editArgs struct {
 	Edits []editOp `json:"edits"`
 }
 
-const editSchema = `{"type":"object","properties":{"path":{"type":"string","description":"File to modify, given as an absolute path or one relative to the working directory."},"edits":{"type":"array","description":"A set of non-overlapping substitutions, all located in the file content as it existed before this call.","items":{"type":"object","properties":{"oldText":{"type":"string","description":"A verbatim excerpt from the file being modified with enough surrounding text to identify exactly one location, without intersecting another edit."},"newText":{"type":"string","description":"Content that will replace the matched excerpt."}},"required":["oldText","newText"]}}},"required":["path","edits"]}`
+const editSchema = `{"type":"object","properties":{"path":{"type":"string","description":"File to modify, given as an absolute path or one relative to the working directory."},"edits":{"type":"array","description":"A set of non-overlapping substitutions, all located in the file content as it existed before this call.","items":{"type":"object","properties":{"oldText":{"type":"string","description":"A verbatim excerpt from the file being modified with enough surrounding text to identify exactly one location, without intersecting another edit."},"newText":{"type":"string","description":"Content that will replace the matched excerpt."},"replaceAll":{"type":"boolean","description":"Replace every occurrence of oldText instead of requiring exactly one."}},"required":["oldText","newText"]}}},"required":["path","edits"]}`
 
 func (t *EditTool) Name() string { return "edit" }
 func (t *EditTool) Description() string {
@@ -128,6 +130,18 @@ func (t *EditTool) plan(raw json.RawMessage) (editPlan, error) {
 		if matches.count == 0 {
 			return editPlan{}, fmt.Errorf("edit %d: oldText not found in %s; inspect that file again and use a verbatim excerpt with matching spaces and line breaks", i+1, a.Path)
 		}
+		if e.ReplaceAll {
+			for from := 0; ; {
+				relative := strings.Index(body[from:], oldText)
+				if relative < 0 {
+					break
+				}
+				start := from + relative
+				from = start + len(oldText)
+				spans = append(spans, span{start: start, end: from, replacement: newText})
+			}
+			continue
+		}
 		if matches.count > 1 {
 			return editPlan{}, fmt.Errorf("edit %d: oldText matches %d times (must be unique) in %s at %s; read %s with a bounded context window around those lines, then retry with a verbatim excerpt containing enough surrounding text to identify exactly one location", i+1, matches.count, a.Path, formatMatchLines(matches.lines, matches.count), a.Path)
 		}
@@ -138,19 +152,12 @@ func (t *EditTool) plan(raw json.RawMessage) (editPlan, error) {
 		})
 	}
 
-	// Apply atomically (sorted by position so offsets stay valid as we splice).
-	// Check for overlaps.
-	for i := 0; i < len(spans); i++ {
-		for j := i + 1; j < len(spans); j++ {
-			if spans[i].start < spans[j].end && spans[j].start < spans[i].end {
-				return editPlan{}, fmt.Errorf("edits overlap; merge them into one edit")
-			}
-		}
-	}
-	// Sort ascending.
+	// Sort by position so offsets stay valid while splicing. Spans are never
+	// empty, so only neighbors can overlap.
+	slices.SortFunc(spans, func(a, b span) int { return a.start - b.start })
 	for i := 1; i < len(spans); i++ {
-		for j := i; j > 0 && spans[j-1].start > spans[j].start; j-- {
-			spans[j-1], spans[j] = spans[j], spans[j-1]
+		if spans[i].start < spans[i-1].end {
+			return editPlan{}, fmt.Errorf("edits overlap; merge them into one edit")
 		}
 	}
 	var out strings.Builder
