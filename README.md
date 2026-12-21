@@ -299,7 +299,7 @@ With `/jail`, filesystem tools, `grep`, `glob`, `ast`, and LSP workspace edits r
 ### Experimental: codemode
 
 `codemode` runs Python that calls zut tools and combines their results in one
-invocation. When registered, it adds conditional system-prompt guidance on batching, discovery, and compact results, including a non-MCP example.
+invocation. When registered, it adds conditional system-prompt guidance on editing then testing, batching, discovery, and compact results.
 Enable it in `$ZUT_HOME/config.json`:
 
 ```json
@@ -309,18 +309,40 @@ Enable it in `$ZUT_HOME/config.json`:
 Or use `/settings` → `codemode (experimental)`. The setting applies to new
 sessions. An existing Python 3.8+ interpreter is required; discovery and the
 `python_interpreter` setting are the same as for `python`. Each invocation
-requires nonblank `code` and a positive integer `timeout` in seconds, including
-discovery and execution. Prints go to merged stdout/stderr, with the same
+takes a short `title` shown to the user, nonblank `code`, and a positive integer
+`timeout` in seconds, including discovery and execution. Prints go to merged stdout/stderr, with the same
 50 KiB/2,000-line output caps as `python`.
 
-In the interactive TUI, Python headers show the first non-import code line and
-line count. Codemode shows nested calls as they start and finish (✓ success,
-✗ error, ⊘ denied), with the last eight calls and a call counter retained above
-the output. Attached clients receive the same live activity; model-visible
-results are unchanged.
+In the interactive TUI, the header shows the title (or, without one, the first
+non-import code line and line count). While the program runs, its steps appear
+with their duration: files read, files edited with `+added -removed`, commands.
+A finished program folds to a one-line summary; failed steps stay open with the
+end of their output, and a failed program says how many files stay changed.
+`ctrl+o` shows every step with its diff, the Python code, and the output sent to
+the agent. Steps are saved with the session (at most 100 steps and 64 KiB of
+diffs) and never sent to the model. A warning appears when the code seems to
+write files or start processes without zut; this is a text match and can miss
+cases.
+
+Every result also lists for the model the files changed through zut, with line
+counts and LSP diagnostics, even when the program crashed or timed out.
 
 The Python API is available as `zut` (also via `import zut`):
 
+- `zut.edit({path: [(old, new), (old, new, "all")]})` edits several files. All
+  edits are checked before the first write, so missing or ambiguous text changes
+  nothing. Each file is then a normal guarded `edit` call: a refusal or write
+  failure part-way stops there and names the files already changed. `"all"`
+  replaces every occurrence.
+- `zut.sh(command, timeout=120, tail=None)` runs `bash` and returns `.code`,
+  `.output`, and `.timed_out`. It is false on failure instead of raising; printing
+  it shows the last `tail` lines and the exit code.
+- `zut.cd(path)` sets the directory for later zut file, search, and `bash` calls
+  and for Python file access. It lasts until the program ends.
+- `with zut.trial():` restores files changed by `edit`, `write`, and `ast` calls
+  when the block ends, including after a crash or timeout. It does not undo shell
+  commands or direct Python writes, and overwrites anything else written to the
+  same files meanwhile.
 - `zut.call(name, /, check=True, **args)` returns a `ToolResult` with `.text`,
   `.data`, `.is_error`, and `.id`. `name` is positional-only; `check` is reserved,
   not forwarded as a tool argument.
@@ -329,14 +351,17 @@ The Python API is available as `zut` (also via `import zut`):
 - `zut.search(query, limit=10)` lists matching tool names and summaries;
   `zut.describe(name)` returns the description and schema.
 - `zut.result(value)` sets the JSON result printed after Python output.
-- Saved snippets are global under `$ZUT_HOME/codemode/snippets` (0700 directory,
+- Saved snippets live under `$ZUT_HOME/codemode/snippets` (0700 directories,
   0600 `.py` files with a metadata comment header). `zut.save_snippet(name,
-  code=None, description="")` saves code, defaulting to the current program;
+  code=None, description=..., scope="project")` saves code, defaulting to the
+  current program; the description is required. Project snippets are shared by all
+  worktrees of a repository; `scope="global"` shares one everywhere. A project
+  snippet hides a global one with the same name;
   names use 1–64 letters, digits, `_`, `.`, or `-`, and code is capped at 256 KiB
   (descriptions: 1 KiB). `zut.snippets()` lists names, descriptions and timestamps;
   `zut.snippet(name)` reads code; `zut.delete_snippet(name)` removes it.
-  `zut.run_snippet(name, **inputs)` executes in fresh globals containing `zut`
-  and an `inputs` dict, returning the snippet's `result` variable (or `None`).
+  `zut.run_snippet(name, **inputs)` executes in fresh globals containing `zut`,
+  each input as a variable, and an `inputs` dict, returning the snippet's `result` variable (or `None`).
   Nested calls retain the same limits and guards. Storage operations require
   unrestricted, unjailed admission and reject symlink escapes. Search includes
   saved snippets (`kind: "snippet"`) and tools (`kind: "tool"`), retaining its
@@ -354,8 +379,9 @@ zut.result({"go_files": len(r.data)})
 ```
 
 Each nested call passes through normal guards and confirmations. Nested calls
-cannot invoke `codemode`, `subagent`, `ask_user_question`, `plan`, `rules`,
-`update_goal`, `schedule`, `sessions`, or `advisor`. Limits: 200 nested calls per run, 1 MiB of text per
+cannot invoke `codemode`, `ask_user_question`, `plan`, `rules`, `update_goal`,
+`schedule`, or `advisor`; `subagent` allows only `status`, and `sessions` only
+`list` and `tree`. Limits: 200 nested calls per run, 1 MiB of text per
 nested call (then a truncation marker), a 256 KiB JSON result, and an 8 MiB
 serialized request.
 
@@ -369,7 +395,9 @@ for each request as background servers connect (long lists are summarized).
 
 Codemode has the same unrestricted host filesystem, network, and process access
 as `python`; it is not a sandbox. It is unavailable while jailed, with restricted
-permissions, in sub-agents or packaged agents, or in a strict orchestrator.
+permissions, in packaged agents, or in a strict orchestrator. Sub-agents receive
+it when the parent session has it and their own tools include `bash`, `edit`, and
+`write`; their MCP tools stay directly callable.
 
 ### Advisor
 

@@ -277,6 +277,10 @@ The `protocol_version` field in the `hello` response is the major version of thi
 Live tool snapshots may additionally include `calls`, an optional array of at
 most eight recent nested-call display records: `id`, `name`, optional
 `args_summary`, legacy `args`, `done`, `is_error`, `denied`, and `summary`.
+Optional `started_at` times a call, and optional `step` describes a finished one:
+`name`, `target`, `is_error`, `denied`, `duration_ms`, `exit_code`, `added`,
+`removed`, and the bounded end of a failed call's `output`. A live tool may also
+carry `started_at`.
 New snapshots omit raw `args`; `args_summary` and `summary` are capped at 200
 bytes at a UTF-8 boundary. Started calls have `done: false`; results update the
 same ID while it remains in the tail. Denied-before-start calls may have no args.
