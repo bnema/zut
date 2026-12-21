@@ -18,9 +18,13 @@ func TestClaude55CatalogAndThinking(t *testing.T) {
 		{"opus/anthropic", "anthropic", "claude-opus-5-5", NewAnthropic("synthetic-key", "").(*anthropicClient), 500000, pricing{4, 20, 0.2, 5}},
 		{"opus/anthropic-oauth", "anthropic", "claude-opus-5-5", NewAnthropicOAuth("synthetic-token", "").(*anthropicClient), 500000, pricing{4, 20, 0.2, 5}},
 		{"opus/github-copilot", "github-copilot", "claude-opus-5.5", copilotAnthropic, 1000000, pricing{4, 20, 0.2, 5}},
+		{"opus56/anthropic", "anthropic", "claude-opus-5-6", NewAnthropic("synthetic-key", "").(*anthropicClient), 1000000, pricing{4, 20, 0.2, 5}},
+		{"opus56/anthropic-oauth", "anthropic", "claude-opus-5-6", NewAnthropicOAuth("synthetic-token", "").(*anthropicClient), 1000000, pricing{4, 20, 0.2, 5}},
 		{"sonnet/anthropic", "anthropic", "claude-sonnet-5-5", NewAnthropic("synthetic-key", "").(*anthropicClient), 1000000, pricing{2, 10, 0.2, 2.5}},
 		{"sonnet/anthropic-oauth", "anthropic", "claude-sonnet-5-5", NewAnthropicOAuth("synthetic-token", "").(*anthropicClient), 1000000, pricing{2, 10, 0.2, 2.5}},
 		{"sonnet/github-copilot", "github-copilot", "claude-sonnet-5.5", copilotAnthropic, 1000000, pricing{2, 10, 0.1, 2.5}},
+		{"sonnet56/anthropic", "anthropic", "claude-sonnet-5-6", NewAnthropic("synthetic-key", "").(*anthropicClient), 1000000, pricing{2, 10, 0.1, 2.5}},
+		{"sonnet56/anthropic-oauth", "anthropic", "claude-sonnet-5-6", NewAnthropicOAuth("synthetic-token", "").(*anthropicClient), 1000000, pricing{2, 10, 0.1, 2.5}},
 		{"fable52/anthropic", "anthropic", "claude-fable-5-2", NewAnthropic("synthetic-key", "").(*anthropicClient), 1000000, pricing{8, 40, 0.2, 10}},
 		{"fable52/anthropic-oauth", "anthropic", "claude-fable-5-2", NewAnthropicOAuth("synthetic-token", "").(*anthropicClient), 1000000, pricing{8, 40, 0.2, 10}},
 	} {
