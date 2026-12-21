@@ -53,7 +53,7 @@ func codemodeRows(t *testing.T, v *View, activity *provider.ToolActivity, isErro
 		{Role: provider.RoleAssistant, Content: []provider.Content{provider.ToolCallBlock{ID: "p", Name: "codemode", Arguments: json.RawMessage(`{"title":"Fix the separator","code":"zut.cd('x')\nzut.sh('make')"}`)}}},
 		{Role: provider.RoleTool, Content: []provider.Content{provider.ToolResultBlock{CallID: "p", IsError: isError, Activity: activity,
 			Timing:  &provider.ToolTiming{Duration: 14 * time.Second},
-			Content: []provider.Content{provider.TextBlock{Text: "raw output"}}}}},
+			Content: []provider.Content{provider.TextBlock{Text: "raw output\nfiles changed:\n  a.go +1 -1"}}}}},
 	}
 	rows := v.Build(width)
 	for _, row := range rows {
@@ -89,7 +89,7 @@ func TestCodemodeResultFolded(t *testing.T) {
 
 func TestCodemodeResultExpanded(t *testing.T) {
 	got := codemodeRows(t, &View{ExpandAll: true}, &provider.ToolActivity{Dir: "/work/tree", Steps: codemodeTestSteps()}, false, 80)
-	requireCodemodeRows(t, got, []string{"in /work/tree", "✓ Read      a.go", "✓ Read      b.go", "✓ Edited    pkg/a.go  +12 -3", "old", "new", "✓ Ran       go test ./...  9s", "Python code (2 lines)", "zut.sh('make')", "Output sent to the agent (1 line)", "raw output"},
+	requireCodemodeRows(t, got, []string{"in /work/tree", "✓ Read      a.go", "✓ Read      b.go", "✓ Edited    pkg/a.go  +12 -3", "old", "new", "✓ Ran       go test ./...  9s", "Python code (2 lines)", "zut.sh('make')", "Output sent to the agent (3 lines)", "raw output", "files changed:\n        a.go +1 -1"},
 		[]string{"ctrl+o"})
 }
 

@@ -139,7 +139,13 @@ func (v *View) renderCodemodeResult(activity *provider.ToolActivity, args json.R
 	}
 	if output = strings.TrimSpace(output); output != "" {
 		body = append(body, "", v.codemodeSection("Output sent to the agent", output))
-		body = append(body, v.renderToolText(output, width, v.Theme.ToolOut, "", 1)...)
+		// Plain rows: the text mixes program output with zut's own report, so
+		// the diff and file detection used for other tools would misread it.
+		for _, line := range splitLines(sanitizeText(output, terminalTabStop)) {
+			for _, row := range wrapLine(line, max(4, width-4), "") {
+				body = append(body, "    "+v.Theme.FGColor(v.Theme.ToolOut, row))
+			}
+		}
 	}
 	return body
 }
