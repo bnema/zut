@@ -7,6 +7,10 @@ func TestAnthropicAdvisorCompatible(t *testing.T) {
 		exec, adv string
 		want      bool
 	}{
+		{"claude-sonnet-5-6", "claude-opus-5-6", true},
+		{"claude-sonnet-5-6", "claude-sonnet-5-6", true},
+		{"claude-opus-5-6", "claude-opus-5-6", true},
+		{"claude-sonnet-5-6", "claude-opus-4-8", false},
 		{"claude-sonnet-5-5", "claude-opus-5-5", true},
 		{"claude-sonnet-5-5", "claude-sonnet-5-5", true},
 		{"claude-sonnet-5-5", "claude-opus-4-8", false},
