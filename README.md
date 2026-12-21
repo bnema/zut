@@ -791,7 +791,7 @@ Lists discovered SKILL.md names, sources, descriptions; built-ins hidden. `enter
 
 ### `/compact`
 
-A structured model summary replaces the transcript with one synthetic user message, preserving recent exchanges verbatim and resetting context. Use around 80%. Manual `/compact` never silently starts work.
+A structured model summary replaces the transcript with one synthetic user message, preserving recent exchanges verbatim and resetting context. Use around 80%. Manual `/compact` never silently starts work. When the provider probably still has the conversation in its prompt cache, zut tries to reuse it; an unusable reply costs a second request (see [providers](docs/providers.md)).
 
 State that must not drift is not summarized. zut rebuilds it from agent state at every compaction and places it before the summary, word for word: active `rules`, the skills used in the session (their `rules` frontmatter or a truncated body, within the limits in [skills](docs/skills.md#skills-after-compaction)), and the first 12 `plan` steps. No model rewrites this block, so repeated compactions do not reword it.
 

@@ -103,6 +103,23 @@ the Claude Code CLI, so a pause of more than five minutes does not rewrite the
 cached conversation. Subagents, the advisor, and API-key requests keep the
 default 5-minute cache, because 1-hour cache writes cost more.
 
+Compaction tries to reuse the prompt cache with any provider that reports at
+least half of the last turn's prompt as cached. The summary request then
+continues the live conversation with one more message, so the provider can read
+most of it from its cache. A cache hit is likely, not guaranteed. zut sends the
+conversation as text in a separate request instead when:
+
+- the reply is not a complete summary, or the provider rejects that request.
+  Known rate-limit, quota, login, and outage errors are reported instead. The
+  second request can be billed on top of the first;
+- the provider reports no caching, or too little;
+- the cache has probably expired (30 seconds before 5 minutes, or before the 1
+  hour described above);
+- the model, settings, or earlier messages changed, or the session was just
+  resumed;
+- the provider is GitHub Copilot, where a rejected reply would cost a second
+  premium request.
+
 With Anthropic OAuth or OpenAI Codex, the status above the input shows the
 remaining weekly allowance (`weekly N%`). zut reads it from the rate-limit data each
 provider sends with a model response: Anthropic's
