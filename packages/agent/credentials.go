@@ -515,19 +515,13 @@ func loadOAuthToken(providerName string) *auth.OAuthToken {
 	return nil
 }
 
-// refreshIfExpired returns a usable OAuth token for the given provider,
+// refreshIfExpiredContext returns a usable OAuth token for the given provider,
 // refreshing it synchronously when it's past (or near) expiry. The
 // refreshed token is persisted to auth.json.
 //
 // Failures return the original token unchanged — the caller then makes
 // a request with the stale access_token, which will 401. That's still
 // better than crashing at credential-resolution time.
-func refreshIfExpired(providerName string, tok *auth.OAuthToken) (*auth.OAuthToken, error) {
-	return refreshIfExpiredContext(context.Background(), providerName, tok)
-}
-
-// refreshIfExpiredContext uses the caller's cancellation deadline while
-// refreshing an expired OAuth token.
 func refreshIfExpiredContext(parent context.Context, providerName string, tok *auth.OAuthToken) (*auth.OAuthToken, error) {
 	if tok == nil {
 		return &auth.OAuthToken{}, fmt.Errorf("nil token")
