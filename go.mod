@@ -5,8 +5,8 @@ go 1.27
 require (
 	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/google/uuid v1.6.0
-	github.com/klauspost/compress v1.20.5
-	github.com/mattn/go-runewidth v0.0.32
+	github.com/klauspost/compress v1.21.0
+	github.com/mattn/go-runewidth v0.0.33
 	github.com/sahilm/fuzzy v0.1.3
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/image v0.49.0
