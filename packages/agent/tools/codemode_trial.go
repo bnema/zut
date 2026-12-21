@@ -1,10 +1,12 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"slices"
@@ -25,6 +27,8 @@ type codemodeTrial struct {
 	// order lists resolved targets in capture order.
 	order []string
 	size  int64
+	// fresh lists targets saved during the current call.
+	fresh []string
 	// The state to return to when everything is restored.
 	before         []codemodeChange
 	added, removed int
@@ -45,50 +49,60 @@ func codemodeResolve(cwd, path string) string {
 	return path
 }
 
-// checkExecution refuses calls codemode must not run and captures originals
-// for an open trial. It runs after guards and confirmation, on the arguments
-// that will be executed.
-func (b *codemodeBridge) checkExecution(ctx context.Context) func(core.Tool, json.RawMessage) error {
-	return func(tool core.Tool, args json.RawMessage) error {
-		if refusal := codemodeActionError(tool.Name(), args); refusal != nil {
-			return errors.New(refusal.Message)
-		}
-		if b.trial == nil {
-			return nil
-		}
-		return b.trial.capture(ctx, tool, b.cwd, args)
+type mutationHookKey struct{}
+
+// beforeMutation lets an open trial save files right before a tool changes
+// them. An error means the change must not happen.
+func beforeMutation(ctx context.Context, paths ...string) error {
+	if hook, ok := ctx.Value(mutationHookKey{}).(func([]string) error); ok {
+		return hook(paths)
 	}
+	return ctx.Err()
 }
 
-// capture stores the files a call is about to change, or refuses the call when
-// they could not be restored.
-func (t *codemodeTrial) capture(ctx context.Context, tool core.Tool, cwd string, args json.RawMessage) error {
-	var paths []string
-	switch tool.Name() {
-	case "edit", "ast":
-		previewer, ok := tool.(core.ToolPreviewer)
-		if !ok {
-			return fmt.Errorf("trial: %s changes cannot be undone", tool.Name())
-		}
-		preview, err := previewer.Preview(ctx, args)
-		if err != nil {
-			return err
-		}
-		paths = preview.Context.Mutates
-	case "write":
-		var write writeArgs
-		if err := json.Unmarshal(args, &write); err != nil {
-			return fmt.Errorf("invalid args: %w", err)
-		}
-		if write.Path != "" {
-			paths = []string{resolvePath(cwd, write.Path)}
-		}
-	case "lsp":
+// readRegularFile reads a file without blocking on a pipe or device and
+// without exceeding limit bytes.
+func readRegularFile(path string, limit int64) ([]byte, fs.FileInfo, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer file.Close()
+	content, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if int64(len(content)) > limit {
+		return nil, nil, fmt.Errorf("%s is larger than %d MiB", path, limit>>20)
+	}
+	return content, info, nil
+}
+
+// checkExecution refuses calls codemode must not run. It runs after guards and
+// confirmation, on the arguments that will be executed.
+func (b *codemodeBridge) checkExecution(tool core.Tool, args json.RawMessage) error {
+	if refusal := codemodeActionError(tool.Name(), args); refusal != nil {
+		return errors.New(refusal.Message)
+	}
+	if b.trial != nil && tool.Name() == "lsp" {
 		var request lspArgs
-		if json.Unmarshal(args, &request) != nil || request.Apply != nil && *request.Apply {
+		if json.Unmarshal(args, &request) != nil || request.applies() || request.Action == "request" {
 			return errors.New("trial: lsp changes cannot be undone; apply them outside the trial")
 		}
 	}
+	return nil
+}
+
+// capture saves files a call is about to change, or refuses the change when
+// they could not be restored.
+func (t *codemodeTrial) capture(paths []string) error {
 	for _, path := range paths {
 		if err := t.captureFile(path); err != nil {
 			return fmt.Errorf("trial: cannot save %s before changing it: %w", path, err)
@@ -102,8 +116,8 @@ func (t *codemodeTrial) captureFile(path string) error {
 	if t.originals[target] != nil {
 		return nil
 	}
-	info, err := os.Stat(path)
 	original := &codemodeOriginal{}
+	content, info, err := readRegularFile(path, codemodeMaxTrialBytes-t.size)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		if _, err := os.Lstat(path); err == nil {
@@ -111,21 +125,40 @@ func (t *codemodeTrial) captureFile(path string) error {
 		}
 	case err != nil:
 		return err
-	case !info.Mode().IsRegular():
-		return errors.New("it is not a regular file")
-	case t.size+info.Size() > codemodeMaxTrialBytes:
-		return fmt.Errorf("a trial keeps at most %d MiB", codemodeMaxTrialBytes>>20)
 	default:
-		content, err := os.ReadFile(target)
-		if err != nil {
-			return err
-		}
-		t.size += int64(len(content))
 		original = &codemodeOriginal{content: content, mode: info.Mode().Perm(), existed: true}
 	}
+	t.size += int64(len(content))
 	t.originals[target] = original
 	t.order = append(t.order, target)
+	t.fresh = append(t.fresh, target)
 	return nil
+}
+
+// settle ends one call: files it saved but left unchanged leave the trial, so
+// ending the trial never touches them.
+func (t *codemodeTrial) settle() {
+	for _, target := range t.fresh {
+		if original := t.originals[target]; original.matches(target) {
+			delete(t.originals, target)
+			t.size -= int64(len(original.content))
+			t.order = slices.DeleteFunc(t.order, func(name string) bool { return name == target })
+		}
+	}
+	t.fresh = nil
+}
+
+// matches reports whether target still holds the original content.
+func (o *codemodeOriginal) matches(target string) bool {
+	info, err := os.Lstat(target)
+	if err != nil {
+		return !o.existed && errors.Is(err, fs.ErrNotExist)
+	}
+	if !o.existed || !info.Mode().IsRegular() || info.Size() != int64(len(o.content)) {
+		return false
+	}
+	content, _, err := readRegularFile(target, info.Size())
+	return err == nil && bytes.Equal(content, o.content)
 }
 
 func (b *codemodeBridge) beginTrial() codemodeReply {
@@ -223,7 +256,7 @@ func (b *codemodeBridge) restore(target string, original *codemodeOriginal) erro
 				return err
 			}
 		}
-		if current, err := os.ReadFile(target); err == nil && string(current) == string(original.content) {
+		if original.matches(target) {
 			return nil
 		}
 	}

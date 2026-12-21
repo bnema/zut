@@ -349,7 +349,7 @@ The Python API is available as `zut` (also via `import zut`):
 - `with zut.trial():` restores files changed by `edit`, `write`, and `ast` calls
   when the block ends, including after a crash or timeout. A file that could not
   be restored makes the whole result an error. Calls whose changes cannot be
-  undone (LSP edits, dangling symlinks, special files, more than 64 MiB of
+  undone (LSP edits and raw requests, dangling symlinks, special files, more than 64 MiB of
   originals) are refused inside the block. A trial does not undo shell commands or
   direct Python writes, covers calls from every thread, and overwrites anything
   else written to the same files meanwhile.

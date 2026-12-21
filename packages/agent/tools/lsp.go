@@ -55,6 +55,15 @@ type lspArgs struct {
 	RunCLI  *bool           `json:"run_cli,omitempty"`
 }
 
+// applies reports whether returned edits are written. A rename applies unless
+// told otherwise.
+func (a lspArgs) applies() bool {
+	if a.Apply == nil {
+		return a.Action == "rename"
+	}
+	return *a.Apply
+}
+
 const lspSchema = `{"type":"object","properties":{"action":{"type":"string","enum":["diagnostics","definition","references","hover","symbols","rename","code_actions","type_definition","implementation","status","reload","capabilities","request"]},"path":{"type":"string","description":"File path relative to the workspace, required for document actions."},"line":{"type":"integer","minimum":1,"description":"1-based line for a document action."},"column":{"type":"integer","minimum":1,"description":"1-based column for a document action."},"query":{"type":"string","description":"Workspace symbol query; symbols uses document symbols when omitted."},"new_name":{"type":"string","description":"New identifier for rename."},"server":{"type":"string","description":"Optional server id for request or capabilities."},"method":{"type":"string","description":"Raw LSP method for request."},"params":{"type":"object","description":"Raw JSON-RPC params for request."},"apply":{"type":"boolean","description":"Apply a returned rename/code-action WorkspaceEdit. Only files inside the workspace are accepted."},"timeout_ms":{"type":"integer","minimum":1,"maximum":120000,"description":"Request timeout in milliseconds (default 30000, maximum 120000)."},"max":{"type":"integer","minimum":1,"maximum":50},"run_cli":{"type":"boolean","description":"Run configured CLI linters for diagnostics (default true)."}},"required":["action"]}`
 
 func (t *LSPTool) Name() string { return "lsp" }
@@ -200,11 +209,7 @@ func (t *LSPTool) executeLanguageAction(ctx context.Context, cwd, path string, a
 		}
 	}
 	responses := t.Manager.RequestAll(ctx, cwd, path, method, params)
-	apply := args.Apply != nil && *args.Apply
-	if args.Action == "rename" && args.Apply == nil {
-		apply = true
-	}
-	text, applyCount, modifiedPaths, applyErr := formatResponses(cwd, responses, args.Action, apply, t.Manager)
+	text, applyCount, modifiedPaths, applyErr := formatResponses(cwd, responses, args.Action, args.applies(), t.Manager)
 	if applyCount > 0 {
 		text += fmt.Sprintf("\nApplied %d workspace edit(s).", applyCount)
 	}

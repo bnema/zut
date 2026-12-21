@@ -69,7 +69,7 @@ func (t *EditTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	if err != nil {
 		return core.ToolResult{}, err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := beforeMutation(ctx, plan.path); err != nil {
 		return core.ToolResult{}, err
 	}
 	if err := os.WriteFile(plan.path, plan.final, 0o644); err != nil {
@@ -97,7 +97,7 @@ func (t *EditTool) plan(raw json.RawMessage) (editPlan, error) {
 		return editPlan{}, err
 	}
 
-	orig, err := os.ReadFile(path)
+	orig, _, err := readRegularFile(path, maxEditedBytes)
 	if err != nil {
 		return editPlan{}, err
 	}
@@ -134,6 +134,9 @@ func (t *EditTool) plan(raw json.RawMessage) (editPlan, error) {
 			return editPlan{}, fmt.Errorf("edit %d: oldText not found in %s; inspect that file again and use a verbatim excerpt with matching spaces and line breaks", i+1, a.Path)
 		}
 		if e.ReplaceAll {
+			if matches.count > maxEditMatches {
+				return editPlan{}, fmt.Errorf("edit %d: oldText matches %d times in %s; at most %d can be replaced in one call", i+1, matches.count, a.Path, maxEditMatches)
+			}
 			for from := 0; ; {
 				relative := strings.Index(body[from:], oldText)
 				if relative < 0 {
@@ -184,6 +187,9 @@ func (t *EditTool) plan(raw json.RawMessage) (editPlan, error) {
 
 	// Restore line endings.
 	if nl == "\r\n" {
+		if size+strings.Count(newBody, "\n") > maxEditedBytes {
+			return editPlan{}, fmt.Errorf("the edited file would exceed %d MiB", maxEditedBytes>>20)
+		}
 		newBody = strings.ReplaceAll(newBody, "\n", "\r\n")
 	}
 	final := append([]byte{}, bom...)
@@ -202,6 +208,8 @@ func (t *EditTool) plan(raw json.RawMessage) (editPlan, error) {
 
 // maxEditedBytes bounds the result, which replaceAll can expand greatly.
 const maxEditedBytes = 32 * 1024 * 1024
+
+const maxEditMatches = 100_000
 
 const maxReportedMatchLines = 5
 

@@ -65,6 +65,21 @@ func TestResidentChildCodemode(t *testing.T) {
 			}
 		})
 	}
+	// A stored child is checked again when it is rebuilt.
+	runtime := newSubagentRuntime(subagentRuntimeConfig{Args: Args{CWD: t.TempDir()}, Root: t.TempDir()})
+	t.Cleanup(func() { _ = runtime.Close(context.Background()) })
+	if runtime.codemodeAdmitted() {
+		t.Fatal("admitted without a parent tool")
+	}
+	live := tools.NewSandbox(t.TempDir())
+	runtime.PrepareRegistry(parent(live))
+	if !runtime.codemodeAdmitted() {
+		t.Fatal("unjailed parent refused")
+	}
+	live.Lock()
+	if runtime.codemodeAdmitted() {
+		t.Fatal("jailed parent admitted")
+	}
 	// An inconsistent stored list never yields codemode alone.
 	inconsistent := core.Registry{"read": nil, "codemode": &tools.CodemodeTool{}}
 	if registry, err := residentChildRegistry(inconsistent, []string{"read", "codemode"}); err != nil || registry["codemode"] != nil {

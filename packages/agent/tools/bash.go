@@ -114,6 +114,7 @@ func (t *BashTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 
 	// Writer to both the buffer (trimmed) and progress callback.
 	captured := &bytes.Buffer{}
+	total := 0
 	var tail []byte // The last bytes, kept because captured stops at its cap.
 	readerDone := make(chan struct{})
 
@@ -124,6 +125,7 @@ func (t *BashTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 			n, err := pr.Read(buf)
 			if n > 0 {
 				chunk := buf[:n]
+				total += n
 				if tail = append(tail, chunk...); len(tail) > 2*bashTailBytes {
 					tail = append(tail[:0], tail[len(tail)-bashTailBytes:]...)
 				}
@@ -211,11 +213,15 @@ func (t *BashTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	timedOut := errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	data := map[string]any{"exit_code": exitCode, "output": trimmed, "timed_out": timedOut}
 	if truncBytes || truncLines {
-		end := string(tail[max(0, len(tail)-bashTailBytes):])
-		if _, rest, ok := strings.Cut(end, "\n"); ok {
-			end = rest
+		// tail continues output, after a gap when truncated is set.
+		end := tail[max(0, len(tail)-bashTailBytes):]
+		gap := total - len(end) - len(trimmed)
+		if gap <= 0 {
+			end = end[min(-gap, len(end)):]
+		} else if _, rest, ok := bytes.Cut(end, []byte("\n")); ok {
+			end = rest // The first line is cut.
 		}
-		data["truncated"], data["tail"] = true, strings.ToValidUTF8(end, "")
+		data["truncated"], data["tail"] = gap > 0, strings.ToValidUTF8(string(end), "")
 	}
 	isErr := exitCode != 0 || runCtx.Err() != nil
 	return core.ToolResult{

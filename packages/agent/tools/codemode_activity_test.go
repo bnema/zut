@@ -84,7 +84,7 @@ func TestCodemodeActivityIsBounded(t *testing.T) {
 		a.record(core.NestedOutcome{Result: core.ToolResult{Context: provider.ToolContext{Mutates: []string{fmt.Sprintf("/x/%d", i)}},
 			Details: map[string]any{"diagnostics_summary": strings.Repeat("d", 1024)}}}, 0)
 	}
-	if text := a.summary("/x"); len(text) > codemodeMaxDiagnosticsBytes+8*1024 || !strings.Contains(text, "more") {
+	if text := a.summary("/x"); len(text) > codemodeMaxDiagnosticsBytes+8*1024 || !strings.Contains(text, "more") || !strings.Contains(text, "ddd") || !strings.Contains(text, "diagnostics omitted") {
 		t.Fatalf("summary of %d bytes", len(text))
 	}
 }
@@ -93,6 +93,10 @@ func codemodeEditRig(t *testing.T) (string, *CodemodeTool, []core.Tool) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	// The creation mode depends on the umask.
+	if err := os.Chmod(filepath.Join(dir, "a.txt"), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	return dir, &CodemodeTool{CWD: dir, Env: os.Environ(), Interpreter: codemodePython(t)},
@@ -142,8 +146,12 @@ with zut.trial():
 			if err != nil || string(got) != "kept\n" {
 				t.Fatalf("a.txt = %q, %v", got, err)
 			}
-			if info, err := os.Stat(filepath.Join(dir, "a.txt")); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o640 {
-				t.Fatalf("a.txt mode = %v, %v", info.Mode(), err)
+			info, err := os.Stat(filepath.Join(dir, "a.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if runtime.GOOS != "windows" && info.Mode().Perm() != 0o640 {
+				t.Fatalf("a.txt mode = %v", info.Mode())
 			}
 			if got := result.Context.Mutates; len(got) != 1 || filepath.Base(got[0]) != "a.txt" {
 				t.Fatalf("mutates = %v", got)
@@ -204,6 +212,8 @@ func TestCodemodeTrialRefusesWhatItCannotRestore(t *testing.T) {
     r = zut.tools.write(check=False, path="dangling", content="x")
     assert r.is_error and "dangling symlink" in r.text, r.text
     r = zut.tools.lsp(check=False, action="rename", path="a.txt", line=1, column=1, new_name="b", apply=True)
+    assert r.is_error and "cannot be undone" in r.text, r.text
+    r = zut.tools.lsp(check=False, action="rename", path="a.txt", line=1, column=1, new_name="b")
     assert r.is_error and "cannot be undone" in r.text, r.text
     zut.edit({"a.txt": [("one", "two")]})
     zut.edit({"alias": [("two", "three")]})`)
@@ -291,5 +301,70 @@ func TestCodemodeCancelledBatchStopsWriting(t *testing.T) {
 	b := newCodemodeBridge(&bridgeTestInvoker{}, "")
 	if reply := b.invoke(ctx, "edit", nil); reply.Error == nil || b.calls != 0 {
 		t.Fatalf("reply = %+v after %d calls", reply, b.calls)
+	}
+}
+
+func TestCodemodeTrialRestoresASTRewrite(t *testing.T) {
+	dir := t.TempDir()
+	const source = "package p\n\nvar _ = old(1)\n"
+	for _, name := range []string{"a.go", "b.go"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ast := &ASTTool{CWD: dir, Env: os.Environ()}
+	if !ast.Available() {
+		t.Skip("ast-grep absent")
+	}
+	tool := &CodemodeTool{CWD: dir, Env: os.Environ(), Interpreter: codemodePython(t)}
+	result, text := runCodemodeCode(t, tool, []core.Tool{ast}, `with zut.trial():
+    zut.tools.ast(pattern="old($A)", rewrite="new($A)", language="go", path=".")
+    assert "new(1)" in open("a.go").read() and "new(1)" in open("b.go").read()`)
+	if result.IsError {
+		t.Fatal(text)
+	}
+	for _, name := range []string{"a.go", "b.go"} {
+		if got, _ := os.ReadFile(filepath.Join(dir, name)); string(got) != source {
+			t.Fatalf("%s = %q", name, got)
+		}
+	}
+}
+
+func TestCodemodeEditRefusesHardLinkAliases(t *testing.T) {
+	dir, tool, children := codemodeEditRig(t)
+	if err := os.Link(filepath.Join(dir, "a.txt"), filepath.Join(dir, "same.txt")); err != nil {
+		t.Skip(err)
+	}
+	result, text := runCodemodeCode(t, tool, children, `try:
+    zut.edit({"a.txt": [("one", "1")], "same.txt": [("one", "2")]})
+    raise SystemExit("aliases accepted")
+except zut.CodemodeError as e:
+    assert "listed twice" in str(e), e`)
+	if result.IsError {
+		t.Fatal(text)
+	}
+}
+
+func TestWriteCountsRespectReadScope(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("1\n2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	write := func(sandbox *Sandbox) map[string]any {
+		result, err := (&WriteTool{CWD: dir, Sandbox: sandbox}).Execute(context.Background(), json.RawMessage(`{"path":"a.txt","content":"1\n"}`), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Details.(map[string]any)
+	}
+	if details := write(nil); details["removed"] != 1 || details["added"] != 0 {
+		t.Fatalf("details = %v", details)
+	}
+	writeOnly := NewSandbox(dir)
+	permissions := &PermissionSet{}
+	permissions.FS.Write = []string{dir}
+	writeOnly.SetPermissions(permissions)
+	if details := write(writeOnly); details["removed"] != nil {
+		t.Fatalf("counts disclosed an unreadable file: %v", details)
 	}
 }

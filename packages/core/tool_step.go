@@ -74,10 +74,13 @@ func nestedStep(name string, args json.RawMessage, result ToolResult, denied boo
 func nestedOutput(result ToolResult) string {
 	// Prefer the raw output: a shell result's text also echoes the command.
 	if data, ok := result.Data.(map[string]any); ok {
-		if tail, ok := data["tail"].(string); ok && tail != "" {
-			return tail
+		output, _ := data["output"].(string)
+		// The end of an output too long to keep whole.
+		end, _ := data["tail"].(string)
+		if cut, _ := data["truncated"].(bool); cut {
+			output = ""
 		}
-		if output, ok := data["output"].(string); ok && strings.TrimSpace(output) != "" {
+		if output += end; strings.TrimSpace(output) != "" {
 			return output
 		}
 	}

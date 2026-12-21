@@ -130,7 +130,8 @@ class ShellResult:
         self.output = data.get("output", result.text)
         self.truncated = data.get("truncated", False)
         if self.truncated:
-            self.output += "\n... [output truncated] ...\n" + data["tail"]
+            self.output += "\n... [output truncated] ...\n"
+        self.output += data.get("tail", "")
         self._tail = tail
 
     def __bool__(self):

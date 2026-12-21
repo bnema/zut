@@ -65,13 +65,15 @@ func (a *codemodeActivity) record(out core.NestedOutcome, trial int) {
 		target := codemodeResolve("", path)
 		step.targets = append(step.targets, target)
 		change := a.change(path, target)
+		if len(mutates) == 1 {
+			change.diagnostics = diagnostics
+		}
 		if len(mutates) > 1 || step.Added+step.Removed == 0 {
 			change.uncounted = true
 			continue
 		}
 		change.added += step.Added
 		change.removed += step.Removed
-		change.diagnostics = diagnostics
 	}
 	if len(mutates) > 0 {
 		a.added += step.Added

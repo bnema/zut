@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 
 	"github.com/bnema/zut/packages/core"
@@ -20,12 +22,16 @@ func (b *codemodeBridge) invoke(ctx context.Context, name string, args json.RawM
 		return codemodeFailure("closed", err.Error())
 	}
 	b.calls++
-	trial := 0
+	callCtx, trial := core.WithNestedCheck(ctx, b.checkExecution), 0
 	if b.trial != nil {
 		trial = b.trial.id
+		callCtx = context.WithValue(callCtx, mutationHookKey{}, b.trial.capture)
 	}
-	out := b.inv.Invoke(core.WithNestedCheck(ctx, b.checkExecution(ctx)), name, args)
+	out := b.inv.Invoke(callCtx, name, args)
 	b.activity.record(out, trial)
+	if b.trial != nil {
+		b.trial.settle()
+	}
 	text := codemodeText(out.Result.Content)
 	if out.Denied {
 		b.denied++
@@ -62,13 +68,20 @@ func (b *codemodeBridge) editFiles(ctx context.Context, files []editArgs) codemo
 	}
 	requests := make([]json.RawMessage, len(files))
 	seen := make(map[string]bool, len(files))
+	var infos []os.FileInfo
 	var problems []string
 	for i, file := range files {
 		if err := ctx.Err(); err != nil {
 			return codemodeFailure("closed", err.Error())
 		}
 		target := codemodeResolve(b.cwd, file.Path)
-		if seen[target] {
+		duplicate := seen[target]
+		if info, err := os.Stat(target); err == nil {
+			// Hard links name one file twice.
+			duplicate = duplicate || slices.ContainsFunc(infos, func(other os.FileInfo) bool { return os.SameFile(info, other) })
+			infos = append(infos, info)
+		}
+		if duplicate {
 			problems = append(problems, fmt.Sprintf("%s: listed twice; merge its edits", file.Path))
 			continue
 		}

@@ -95,7 +95,7 @@ func (t *ASTTool) Execute(ctx context.Context, raw json.RawMessage, _ func(strin
 	if args.Rewrite == "" {
 		return plan.result, nil
 	}
-	if written, err := t.applyRewrite(plan.changes); err != nil {
+	if written, err := t.applyRewrite(ctx, plan.changes); err != nil {
 		if len(written) == 0 {
 			return core.ToolResult{}, err
 		}
@@ -110,7 +110,7 @@ func (t *ASTTool) Execute(ctx context.Context, raw json.RawMessage, _ func(strin
 }
 
 // applyRewrite returns the files written, also when a later one fails.
-func (t *ASTTool) applyRewrite(changes []astChange) ([]string, error) {
+func (t *ASTTool) applyRewrite(ctx context.Context, changes []astChange) ([]string, error) {
 	// Validate the entire plan before starting any writes, so a stale plan
 	// is rejected without touching any file.
 	for _, change := range changes {
@@ -118,8 +118,18 @@ func (t *ASTTool) applyRewrite(changes []astChange) ([]string, error) {
 			return nil, err
 		}
 	}
+	paths := make([]string, len(changes))
+	for i, change := range changes {
+		paths[i] = change.path
+	}
+	if err := beforeMutation(ctx, paths...); err != nil {
+		return nil, err
+	}
 	var written []string
 	for _, change := range changes {
+		if err := ctx.Err(); err != nil {
+			return written, err
+		}
 		// Validate again immediately before replacing each file: earlier
 		// writes take time, and a symlink may have been retargeted.
 		target, err := t.validateASTChange(change)

@@ -42,6 +42,8 @@ type subagentRuntime struct {
 	fastMode           bool
 	repoRoot           string
 	contextWindow      int
+	// codemode is the parent session's current codemode tool, if any.
+	codemode core.Tool
 
 	activeProvider  func() string
 	activeModel     func() string
@@ -147,7 +149,11 @@ func newSubagentRuntime(cfg subagentRuntimeConfig) *subagentRuntime {
 			rt.root = root
 		}
 		rt.resident = subagents.NewResidentManagerWithPolicy(root, cfg.Policy, func(spec subagents.ResidentChildSpec, journal *subagents.ResidentJournal) (subagents.ResidentRuntime, error) {
-			return newResidentChildRunner(residentChildArgs(rt.args, rt.credentialProvider, spec), spec, journal)
+			args := residentChildArgs(rt.args, rt.credentialProvider, spec)
+			// Also checked here because a stored child can resume after the
+			// parent was jailed.
+			args.residentCodemode = args.residentCodemode && rt.codemodeAdmitted()
+			return newResidentChildRunner(args, spec, journal)
 		})
 		rt.resident.SetCompletionObserver(cfg.ResidentCompletion)
 		rt.resident.SetAcceptedObserver(cfg.OnResidentSpawned)
@@ -480,9 +486,7 @@ func (rt *subagentRuntime) buildResidentChildSpec(_ context.Context, request too
 		}
 	}
 	childTools = expandWebCapabilityTools(childTools, allTools, permitted)
-	// A jailed parent cannot run codemode, so it cannot hand it out either.
-	parent, ok := catalogue["codemode"].(*tools.CodemodeTool)
-	offered := ok && tools.CodemodeAdmission(parent.Sandbox) == nil
+	offered := codemodeAdmittedBy(catalogue["codemode"])
 	_, available := resolved.ToolRegistry["codemode"]
 	// Codemode composes the child's own tools and gives Python the same host
 	// access as bash, so it follows bash, edit, and write instead of being
@@ -609,10 +613,24 @@ func (rt *subagentRuntime) InjectTools(reg core.Registry) core.Registry {
 	return reg
 }
 
+// codemodeAdmitted reports whether the parent session itself may run codemode
+// now. A parent without the tool, or jailed, cannot hand it to a child.
+func (rt *subagentRuntime) codemodeAdmitted() bool {
+	rt.settingsMu.RLock()
+	defer rt.settingsMu.RUnlock()
+	return codemodeAdmittedBy(rt.codemode)
+}
+
+func codemodeAdmittedBy(tool core.Tool) bool {
+	codemode, ok := tool.(*tools.CodemodeTool)
+	return ok && codemode != nil && tools.CodemodeAdmission(codemode.Sandbox) == nil
+}
+
 func (rt *subagentRuntime) PrepareRegistry(reg core.Registry) core.Registry {
 	reg = rt.InjectTools(reg)
 	if rt != nil {
 		rt.settingsMu.Lock()
+		rt.codemode = reg["codemode"]
 		rt.browsingStore = tools.ReuseBrowsingStore(reg, rt.browsingStore)
 		rt.settingsMu.Unlock()
 	}
