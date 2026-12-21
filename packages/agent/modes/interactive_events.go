@@ -27,47 +27,6 @@ func eventAffectsPresentation(ev core.AgentEvent) bool {
 	}
 }
 
-// nestedToolLines bounds the temporary parent-panel body independently of results.
-type nestedToolLines struct {
-	lines   []string
-	earlier int
-	session.LiveTool
-}
-
-func (n *nestedToolLines) append(line string) {
-	n.lines = append(n.lines, line)
-	if len(n.lines) > 8 {
-		n.lines = n.lines[1:]
-		n.earlier++
-	}
-}
-func (n *nestedToolLines) text() string {
-	prefix := ""
-	if n.earlier > 0 {
-		prefix = fmt.Sprintf("… %d earlier\n", n.earlier)
-	}
-	return prefix + strings.Join(n.lines, "")
-}
-func (i *Interactive) restoreNestedToolLinesLocked(tc *tui.ToolCallView, nested []string) {
-	for _, line := range nested {
-		i.appendNestedToolLineLocked(tc, line)
-	}
-}
-func (i *Interactive) appendNestedToolLineLocked(tc *tui.ToolCallView, line string) {
-	if i.nestedToolLines == nil {
-		i.nestedToolLines = make(map[string]*nestedToolLines)
-	}
-	n := i.nestedToolLines[tc.ID]
-	if n == nil {
-		n = &nestedToolLines{}
-		i.nestedToolLines[tc.ID] = n
-	}
-	n.append(line)
-	tc.Result = n.text()
-	tc.NestedActivity = true
-	i.bumpToolRevisionLocked(tc)
-}
-
 func planProgress(plan []core.PlanStep) (current, total int) {
 	total = len(plan)
 	for idx, step := range plan {
@@ -123,7 +82,7 @@ func (i *Interactive) handleEvent(ev core.AgentEvent) {
 		// will populate fresh entries for this turn's tools.
 		i.toolCalls = map[string]*tui.ToolCallView{}
 		i.toolOrder = nil
-		i.nestedToolLines = nil
+		i.nestedTools = nil
 	case core.EvTextDelta:
 		// The pacer paints buffered text a few runes per tick so every
 		// provider has the same typewriter feel regardless of chunk size.
@@ -190,20 +149,26 @@ func (i *Interactive) handleEvent(ev core.AgentEvent) {
 			i.toolOrder = append(i.toolOrder, e.ID)
 			i.stream.Gate(e.ID)
 		}
+	case core.EvToolExecutionStarted:
+		if tc, ok := i.toolCalls[e.ID]; ok && tc.Name == "codemode" {
+			i.nestedToolLocked(e.ID).StartedAt = i.clock()
+		}
 	case core.EvNestedToolStarted:
 		if tc, ok := i.toolCalls[e.ParentID]; ok && !tc.Done {
-			n := i.nestedStateLocked(tc)
-			n.StartNestedCall(e.ID, e.Name, tui.ShortArgs(e.Name, e.Args))
-			tc.Result = nestedCallsText(n.LiveTool)
-			tc.NestedActivity = true
+			n := i.nestedToolLocked(e.ParentID)
+			target := e.Target
+			if target == "" {
+				target = tui.ShortArgs(e.Name, e.Args)
+			}
+			n.StartNestedCall(e.ID, e.Name, target, i.clock())
+			tc.Activity, tc.Running, _ = n.NestedActivity()
 			i.bumpToolRevisionLocked(tc)
 		}
 	case core.EvNestedToolResult:
 		if tc, ok := i.toolCalls[e.ParentID]; ok && !tc.Done {
-			n := i.nestedStateLocked(tc)
-			n.FinishNestedCall(e.ID, e.Name, e.IsError, e.Denied, e.Summary)
-			tc.Result = nestedCallsText(n.LiveTool)
-			tc.NestedActivity = true
+			n := i.nestedToolLocked(e.ParentID)
+			n.FinishNestedCall(e)
+			tc.Activity, tc.Running, _ = n.NestedActivity()
 			i.bumpToolRevisionLocked(tc)
 		}
 	case core.EvToolResult:
@@ -221,20 +186,8 @@ func (i *Interactive) handleEvent(ev core.AgentEvent) {
 				}
 			}
 			tc.Result = text.String()
-			if n := i.nestedToolLines[e.ID]; n != nil && (tc.Name == "codemode" || tc.Name == "python") {
-				tc.Recap = nestedCallsText(n.LiveTool)
-				if tc.Recap == "" {
-					tc.Recap = n.text()
-				}
-			}
-			if tc.Recap != "" {
-				if i.nestedRecaps == nil {
-					i.nestedRecaps = make(map[string]string)
-				}
-				i.nestedRecaps[e.ID] = tc.Recap
-				i.nestedRecapRevision++
-			}
-			delete(i.nestedToolLines, e.ID)
+			tc.Activity, tc.Running, tc.Timing = e.Result.Activity, nil, e.Result.Timing
+			delete(i.nestedTools, e.ID)
 			i.bumpToolRevisionLocked(tc)
 		}
 	case core.EvPlanUpdate:
@@ -467,9 +420,8 @@ func (i *Interactive) hydrateLocked(snap session.Snapshot) {
 	}
 	// Live turn: rebuild streamed text and tool panels as of snap.Seq.
 	i.toolCalls = map[string]*tui.ToolCallView{}
-	i.resetNestedRecapsLocked()
 	i.toolOrder = nil
-	i.nestedToolLines = nil
+	i.nestedTools = nil
 	if snap.Live.AssistantText != "" || len(snap.Live.Tools) > 0 {
 		i.startStreamLocked()
 		i.stream.Push(snap.Live.AssistantText)
@@ -480,28 +432,17 @@ func (i *Interactive) hydrateLocked(snap session.Snapshot) {
 		if len(lt.Args) > 0 && lt.State != "composing" {
 			tc.Args = tui.ShortArgs(lt.Name, lt.Args)
 		}
-		if len(lt.Calls) > 0 {
-			n := i.nestedStateLocked(tc)
-			n.LiveTool = lt
+		if lt.Result == nil && (len(lt.Calls) > 0 || !lt.StartedAt.IsZero()) {
+			n := i.nestedToolLocked(lt.ID)
+			*n = lt
 			n.Calls = append([]session.NestedCall(nil), lt.Calls...)
-			for j := range n.Calls {
-				if n.Calls[j].ArgsSummary == "" {
-					n.Calls[j].ArgsSummary = session.NestedDisplayText(tui.ShortArgs(n.Calls[j].Name, n.Calls[j].Args))
-				}
-			}
 			n.RestoreNestedCalls()
-			tc.Result = nestedCallsText(n.LiveTool)
-			tc.NestedActivity = true
-		} else {
-			i.restoreNestedToolLinesLocked(tc, lt.Nested)
+			tc.Activity, tc.Running, _ = n.NestedActivity()
 		}
 		if lt.Result != nil {
 			tc.Done = true
 			tc.Error = lt.Result.IsError
-			if tc.Name == "codemode" || tc.Name == "python" {
-				tc.Recap = tc.Result
-				i.nestedRecaps[tc.ID] = tc.Recap
-			}
+			tc.Activity, tc.Timing = lt.Result.Activity, lt.Result.Timing
 			tc.Result = toolResultText(*lt.Result)
 		}
 		i.bumpToolRevisionLocked(tc)
@@ -687,7 +628,7 @@ func (i *Interactive) applyPortAgentTranscriptLocked(ev core.AgentEvent) {
 			i.portToolMsg = &provider.Message{Role: provider.RoleTool, Time: time.Now()}
 		}
 		i.portToolMsg.Content = append(i.portToolMsg.Content, provider.ToolResultBlock{
-			CallID: e.ID, Content: e.Result.Content, IsError: e.Result.IsError, Timing: e.Result.Timing, Context: e.Result.Context,
+			CallID: e.ID, Content: e.Result.Content, IsError: e.Result.IsError, Timing: e.Result.Timing, Context: e.Result.Context, Activity: e.Result.Activity,
 		})
 	}
 }
@@ -1158,96 +1099,28 @@ func (i *Interactive) showStartupOutput() {
 	i.invalidate()
 }
 
-func (i *Interactive) nestedStateLocked(tc *tui.ToolCallView) *nestedToolLines {
-	if i.nestedToolLines == nil {
-		i.nestedToolLines = make(map[string]*nestedToolLines)
+// nestedToolLocked returns the live nested-call state of a running tool.
+func (i *Interactive) nestedToolLocked(id string) *session.LiveTool {
+	if i.nestedTools == nil {
+		i.nestedTools = make(map[string]*session.LiveTool)
 	}
-	if i.nestedToolLines[tc.ID] == nil {
-		i.nestedToolLines[tc.ID] = &nestedToolLines{}
+	if i.nestedTools[id] == nil {
+		i.nestedTools[id] = &session.LiveTool{}
 	}
-	return i.nestedToolLines[tc.ID]
+	return i.nestedTools[id]
 }
 
-func nestedCallsText(state session.LiveTool) string {
-	calls := state.Calls
-	if len(calls) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	start := 0
-	if state.CallsEarlier > 0 {
-		start = state.CallsEarlier
-		fmt.Fprintf(&b, "… %d earlier\n", start)
-	}
-	errors, denied, running := state.CallsErrors, state.CallsDenied, state.CallsRunning
-	for _, c := range calls {
-		glyph := "⠋"
-		if c.Done {
-			glyph = "✓"
+// timedToolViewLocked copies tc for rendering with its current run times.
+func (i *Interactive) timedToolViewLocked(tc *tui.ToolCallView) tui.ToolCallView {
+	view := *tc
+	if n := i.nestedTools[tc.ID]; n != nil && !tc.Done {
+		now := i.clock()
+		if !n.StartedAt.IsZero() {
+			view.Elapsed = now.Sub(n.StartedAt)
 		}
-		if c.IsError {
-			glyph = "✗"
-		}
-		if c.Denied {
-			glyph = "⊘"
-		}
-		line := glyph + " ↳ " + c.Name
-		if args := c.ArgsSummary; args != "" {
-			line += " " + args
-		}
-		if c.Summary != "" {
-			line += " · " + strings.Join(strings.Fields(c.Summary), " ")
-		}
-		fmt.Fprintln(&b, line)
-	}
-	unit := "calls"
-	if state.CallsTotal == 1 {
-		unit = "call"
-	}
-	fmt.Fprintf(&b, "%d %s", state.CallsTotal, unit)
-	if running > 0 {
-		fmt.Fprintf(&b, " · %d running", running)
-	}
-	if errors > 0 {
-		unit := "errors"
-		if errors == 1 {
-			unit = "error"
-		}
-		fmt.Fprintf(&b, " · %d %s", errors, unit)
-	}
-	if denied > 0 {
-		fmt.Fprintf(&b, " · %d denied", denied)
-	}
-	return b.String()
-}
-
-// resetNestedRecapsLocked drops display-only state when a session is replaced.
-func (i *Interactive) resetNestedRecapsLocked() {
-	i.nestedRecaps = make(map[string]string)
-	i.nestedRecapRevision++
-}
-
-// pruneNestedRecapsLocked uses the authoritative transcript, not the temporary
-// stream display limit. Calls still in flight may not have reached it yet.
-func (i *Interactive) pruneNestedRecapsLocked(messages []provider.Message) {
-	if len(i.nestedRecaps) == 0 {
-		return
-	}
-	keep := make(map[string]bool)
-	for _, message := range messages {
-		for _, block := range message.Content {
-			switch block := block.(type) {
-			case provider.ToolCallBlock:
-				keep[block.ID] = true
-			case provider.ToolResultBlock:
-				keep[block.CallID] = true
-			}
+		if _, running, since := n.NestedActivity(); len(running) > 0 && !since.IsZero() {
+			view.StepElapsed = now.Sub(since)
 		}
 	}
-	for id := range i.nestedRecaps {
-		if !keep[id] && (i.toolCalls[id] == nil || !i.busy) {
-			delete(i.nestedRecaps, id)
-			i.nestedRecapRevision++
-		}
-	}
+	return view
 }

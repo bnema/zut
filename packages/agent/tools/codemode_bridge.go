@@ -247,6 +247,7 @@ func (b *codemodeBridge) handle(ctx context.Context, line []byte) codemodeReply 
 		Code        *string         `json:"code"`
 		Description string          `json:"description"`
 		Scope       string          `json:"scope"`
+		Path        string          `json:"path"`
 		Args        json.RawMessage `json:"args"`
 		Query       string          `json:"query"`
 		Limit       int             `json:"limit"`
@@ -283,6 +284,9 @@ func (b *codemodeBridge) handle(ctx context.Context, line []byte) codemodeReply 
 			return codemodeReply{Error: refusal}
 		}
 		return b.invoke(ctx, name, p.Args)
+	case "cd":
+		b.activity.dir = p.Path
+		return codemodeReply{Result: struct{}{}}
 	case "trial_begin":
 		return b.beginTrial()
 	case "trial_end":

@@ -844,7 +844,7 @@ func TestNestedCallsBoundedState(t *testing.T) {
 	large := strings.Repeat("界", 1000)
 	for j := 0; j < 1000; j++ {
 		id := fmt.Sprint(j)
-		state.StartNestedCall(id, "bash", large)
+		state.StartNestedCall(id, "bash", large, time.Time{})
 	}
 	require.Len(t, state.Calls, 8)
 	require.Len(t, state.activeCalls, 1000)
@@ -852,7 +852,7 @@ func TestNestedCallsBoundedState(t *testing.T) {
 	require.Equal(t, 1000, state.CallsRunning)
 	require.Equal(t, 992, state.CallsEarlier)
 	for j := 0; j < 1000; j++ {
-		state.FinishNestedCall(fmt.Sprint(j), "bash", j%2 == 0, j%3 == 0, large)
+		state.FinishNestedCall(core.EvNestedToolResult{ID: fmt.Sprint(j), Name: "bash", IsError: j%2 == 0, Denied: j%3 == 0, Summary: large, Step: &provider.ToolStep{Name: "bash", Diff: large}})
 	}
 	require.Empty(t, state.activeCalls)
 	require.Zero(t, state.CallsRunning)
@@ -866,8 +866,9 @@ func TestNestedCallsBoundedState(t *testing.T) {
 		require.True(t, utf8.ValidString(call.ArgsSummary))
 		require.True(t, utf8.ValidString(call.Summary))
 		require.True(t, call.Done)
+		require.Empty(t, call.Step.Diff, "live snapshots must not carry diffs")
 	}
-	state.FinishNestedCall("denied", "bash", true, true, "denied before start")
+	state.FinishNestedCall(core.EvNestedToolResult{ID: "denied", Name: "bash", IsError: true, Denied: true, Summary: "denied before start"})
 	require.Equal(t, 1001, state.CallsTotal)
 	require.Equal(t, 335, state.CallsDenied)
 	require.Len(t, state.Calls, 8)
@@ -876,7 +877,7 @@ func TestNestedCallsBoundedState(t *testing.T) {
 func TestNestedCallsSnapshotReconnectOutsideTail(t *testing.T) {
 	var state LiveTool
 	for j := 0; j < 20; j++ {
-		state.StartNestedCall(fmt.Sprint(j), "bash", "pwd")
+		state.StartNestedCall(fmt.Sprint(j), "bash", "pwd", time.Time{})
 	}
 	snap := cloneTurn(LiveTurn{Tools: []LiveTool{state}})
 	require.Len(t, snap.Tools[0].Calls, 8)
@@ -886,7 +887,7 @@ func TestNestedCallsSnapshotReconnectOutsideTail(t *testing.T) {
 	var restored LiveTool
 	require.NoError(t, json.Unmarshal(encoded, &restored))
 	restored.RestoreNestedCalls()
-	restored.FinishNestedCall("0", "bash", true, false, "failed")
+	restored.FinishNestedCall(core.EvNestedToolResult{ID: "0", Name: "bash", IsError: true, Summary: "failed"})
 	require.Equal(t, 20, restored.CallsTotal)
 	require.Equal(t, 19, restored.CallsRunning)
 	require.Equal(t, 1, restored.CallsErrors)

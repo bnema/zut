@@ -654,13 +654,14 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 		t := c.tool(e.ID)
 		t.Name = e.Name
 		t.State = "running"
+		t.StartedAt = c.deps.Clock()
 		c.turn.projection.Activity = Activity{Kind: "tool", Tool: e.Name, Since: c.deps.Clock()}
 	case core.EvNestedToolStarted:
 		c.turn.projection.Activity.Tool = e.Name
 		for idx := range c.turn.live.Tools {
 			p := &c.turn.live.Tools[idx]
 			if p.ID == e.ParentID {
-				p.StartNestedCall(e.ID, e.Name, string(e.Args))
+				p.StartNestedCall(e.ID, e.Name, e.Target, c.deps.Clock())
 				break
 			}
 		}
@@ -670,7 +671,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 			if parent.ID != e.ParentID {
 				continue
 			}
-			parent.FinishNestedCall(e.ID, e.Name, e.IsError, e.Denied, e.Summary)
+			parent.FinishNestedCall(e)
 			status := "ok"
 			if e.IsError {
 				status = "error"

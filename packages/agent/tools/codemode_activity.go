@@ -38,6 +38,7 @@ type codemodeStep struct {
 // codemodeActivity records nested calls for the user interface and for the
 // change summary returned to the model.
 type codemodeActivity struct {
+	dir       string
 	steps     []codemodeStep
 	omitted   int
 	diffBytes int
@@ -121,7 +122,7 @@ func (a *codemodeActivity) summary(cwd string) string {
 // result builds the persisted display record. failure is the reason the
 // program stopped, or empty when it succeeded.
 func (a *codemodeActivity) result(code, failure string) *provider.ToolActivity {
-	activity := &provider.ToolActivity{Omitted: a.omitted, Untracked: codemodeUntracked.MatchString(code)}
+	activity := &provider.ToolActivity{Dir: a.dir, Omitted: a.omitted, Untracked: codemodeUntracked.MatchString(code)}
 	for _, step := range a.steps {
 		activity.Steps = append(activity.Steps, step.ToolStep)
 	}

@@ -108,6 +108,7 @@ def cd(path):
     global _cwd
     os.chdir(os.path.expanduser(path))
     _cwd = os.getcwd()
+    _rpc("cd", {"path": _cwd})
     return _cwd
 
 

@@ -3,6 +3,8 @@ package provider
 // ToolActivity is display-only metadata about the nested calls a tool ran. It
 // is persisted with the tool result and never sent to a model.
 type ToolActivity struct {
+	// Dir is the directory the program chose, if it left the session's.
+	Dir   string     `json:"dir,omitempty"`
 	Steps []ToolStep `json:"steps,omitempty"`
 	// Omitted counts steps dropped to keep the record bounded.
 	Omitted int `json:"omitted,omitempty"`

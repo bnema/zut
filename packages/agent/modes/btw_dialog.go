@@ -627,6 +627,7 @@ func (d *btwDialog) handleAgentEvent(turnIdx int, generation uint64, ev core.Age
 				}
 			}
 			tool.Result = text.String()
+			tool.Activity, tool.Timing = e.Result.Activity, e.Result.Timing
 		}
 	}
 }

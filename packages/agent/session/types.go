@@ -242,9 +242,11 @@ type LiveTool struct {
 	CallsEarlier int          `json:"calls_earlier,omitempty"`
 	CallsActive  []string     `json:"calls_active,omitempty"`
 	activeCalls  map[string]struct{}
-	Nested       []string         `json:"nested,omitempty"`
-	Progress     string           `json:"progress"`
-	Result       *core.ToolResult `json:"result"`
+	Nested       []string `json:"nested,omitempty"`
+	Progress     string   `json:"progress"`
+	// StartedAt is when execution began; zero while the call is pending.
+	StartedAt time.Time        `json:"started_at,omitzero"`
+	Result    *core.ToolResult `json:"result"`
 }
 
 // Input is a terminal-free session contract payload.
@@ -499,6 +501,10 @@ type NestedCall struct {
 	IsError     bool            `json:"is_error,omitempty"`
 	Denied      bool            `json:"denied,omitempty"`
 	Summary     string          `json:"summary,omitempty"`
+	StartedAt   time.Time       `json:"started_at,omitzero"`
+	// Step describes a finished call without its diff, which is only kept
+	// with the final result.
+	Step *provider.ToolStep `json:"step,omitempty"`
 }
 
 // NestedDisplayText bounds retained display text at a UTF-8 boundary.
@@ -524,7 +530,7 @@ func (t *LiveTool) appendNestedCall(call NestedCall) {
 }
 
 // StartNestedCall retains only a bounded display record, never raw arguments.
-func (t *LiveTool) StartNestedCall(id, name, argsSummary string) {
+func (t *LiveTool) StartNestedCall(id, name, target string, at time.Time) {
 	if t.activeCalls == nil {
 		t.activeCalls = make(map[string]struct{})
 	}
@@ -534,33 +540,59 @@ func (t *LiveTool) StartNestedCall(id, name, argsSummary string) {
 	t.activeCalls[id] = struct{}{}
 	t.CallsTotal++
 	t.CallsRunning++
-	t.appendNestedCall(NestedCall{ID: id, Name: name, ArgsSummary: NestedDisplayText(argsSummary)})
+	t.appendNestedCall(NestedCall{ID: id, Name: name, ArgsSummary: NestedDisplayText(target), StartedAt: at})
 }
 
 // FinishNestedCall accounts for results even after their display record expires.
-func (t *LiveTool) FinishNestedCall(id, name string, isError, denied bool, summary string) {
-	_, started := t.activeCalls[id]
+func (t *LiveTool) FinishNestedCall(e core.EvNestedToolResult) {
+	step := provider.ToolStep{Name: e.Name, IsError: e.IsError, Denied: e.Denied}
+	if e.Step != nil {
+		step = *e.Step
+		step.Diff = ""
+	}
+	_, started := t.activeCalls[e.ID]
 	if started {
-		delete(t.activeCalls, id)
+		delete(t.activeCalls, e.ID)
 		t.CallsRunning--
 	} else {
 		t.CallsTotal++
 	}
-	if denied {
+	if e.Denied {
 		t.CallsDenied++
-	} else if isError {
+	} else if e.IsError {
 		t.CallsErrors++
 	}
 	for j := range t.Calls {
 		call := &t.Calls[j]
-		if started && call.ID == id {
-			call.Done, call.IsError, call.Denied, call.Summary = true, isError, denied, NestedDisplayText(summary)
+		if started && call.ID == e.ID {
+			if step.Target == "" {
+				step.Target = call.ArgsSummary
+			}
+			call.Done, call.IsError, call.Denied, call.Summary, call.Step = true, e.IsError, e.Denied, NestedDisplayText(e.Summary), &step
 			return
 		}
 	}
 	if !started {
-		t.appendNestedCall(NestedCall{ID: id, Name: name, Done: true, IsError: isError, Denied: denied, Summary: NestedDisplayText(summary)})
+		t.appendNestedCall(NestedCall{ID: e.ID, Name: e.Name, Done: true, IsError: e.IsError, Denied: e.Denied, Summary: NestedDisplayText(e.Summary), Step: &step})
 	}
+}
+
+// NestedActivity projects the retained calls for display: the finished ones,
+// the ones still running, and when the latest of those started.
+func (t *LiveTool) NestedActivity() (done *provider.ToolActivity, running []provider.ToolStep, since time.Time) {
+	done = &provider.ToolActivity{Omitted: t.CallsEarlier}
+	for _, call := range t.Calls {
+		switch {
+		case !call.Done:
+			running = append(running, provider.ToolStep{Name: call.Name, Target: call.ArgsSummary})
+			since = call.StartedAt
+		case call.Step != nil:
+			done.Steps = append(done.Steps, *call.Step)
+		default:
+			done.Steps = append(done.Steps, provider.ToolStep{Name: call.Name, Target: call.ArgsSummary, IsError: call.IsError, Denied: call.Denied})
+		}
+	}
+	return done, running, since
 }
 
 // RestoreNestedCalls initializes display counters and active IDs from a snapshot.
