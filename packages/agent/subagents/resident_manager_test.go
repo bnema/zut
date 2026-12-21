@@ -554,7 +554,11 @@ func TestResidentManagerCapturesFailedWorktreePatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(time.Second)
-	for manager.Snapshot()[0].State == ResidentRunning || manager.Snapshot()[0].State == ResidentQueued {
+	for {
+		state := manager.Snapshot()[0].State
+		if state != ResidentRunning && state != ResidentQueued {
+			break
+		}
 		if time.Now().After(deadline) {
 			t.Fatal("turn did not finish")
 		}
