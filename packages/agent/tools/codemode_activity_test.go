@@ -368,3 +368,45 @@ func TestWriteCountsRespectReadScope(t *testing.T) {
 		t.Fatalf("counts disclosed an unreadable file: %v", details)
 	}
 }
+
+func TestCodemodeTrialRefusesEveryApplyingLSPSpelling(t *testing.T) {
+	b := newCodemodeBridge(&bridgeTestInvoker{}, "")
+	b.beginTrial()
+	for args, refused := range map[string]bool{
+		`{"action":"rename"}`:                    true,
+		`{"action":"Rename"}`:                    true,
+		`{"Action":" RENAME "}`:                  true,
+		`{"action":" Request "}`:                 true,
+		`{"action":"code_actions","apply":true}`: true,
+		`{"action":"rename","apply":false}`:      false,
+		`{"action":"Hover"}`:                     false,
+	} {
+		if got := b.checkExecution(&LSPTool{}, json.RawMessage(args)) != nil; got != refused {
+			t.Errorf("%s refused = %v, want %v", args, got, refused)
+		}
+	}
+}
+
+func TestCodemodeTrialAcceptsUnchangedWrite(t *testing.T) {
+	dir, tool, children := codemodeEditRig(t)
+	result, text := runCodemodeCode(t, tool, children, `with zut.trial():
+    zut.tools.write(path="a.txt", content="one\n")
+with zut.trial():
+    zut.tools.write(path="a.txt", content="one\n")
+    zut.edit({"a.txt": [("one", "two")]})`)
+	if result.IsError || strings.Contains(text, "files changed") {
+		t.Fatal(text)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "a.txt")); string(got) != "one\n" {
+		t.Fatalf("a.txt = %q", got)
+	}
+}
+
+func TestCodemodeTrialExplainsItsSizeLimit(t *testing.T) {
+	dir, _, _ := codemodeEditRig(t)
+	trial := &codemodeTrial{originals: map[string]*codemodeOriginal{}, size: codemodeMaxTrialBytes}
+	err := trial.capture([]string{filepath.Join(dir, "a.txt")})
+	if err == nil || !strings.Contains(err.Error(), "a trial keeps at most 64 MiB") {
+		t.Fatalf("error = %v", err)
+	}
+}

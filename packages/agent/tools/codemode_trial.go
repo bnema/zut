@@ -29,6 +29,8 @@ type codemodeTrial struct {
 	size  int64
 	// fresh lists targets saved during the current call.
 	fresh []string
+	// unchanged holds targets a call rewrote with the content they had.
+	unchanged map[string]bool
 	// The state to return to when everything is restored.
 	before         []codemodeChange
 	added, removed int
@@ -63,6 +65,8 @@ func beforeMutation(ctx context.Context, paths ...string) error {
 	return nil
 }
 
+var errFileTooLarge = errors.New("file is too large")
+
 // readRegularFile reads a file without blocking on a pipe or device and
 // without exceeding limit bytes.
 func readRegularFile(path string, limit int64) ([]byte, fs.FileInfo, error) {
@@ -83,7 +87,7 @@ func readRegularFile(path string, limit int64) ([]byte, fs.FileInfo, error) {
 		return nil, nil, err
 	}
 	if int64(len(content)) > limit {
-		return nil, nil, fmt.Errorf("%s is larger than %d MiB", path, limit>>20)
+		return nil, nil, fmt.Errorf("%s: %w (limit %d MiB)", path, errFileTooLarge, limit>>20)
 	}
 	return content, info, nil
 }
@@ -96,7 +100,7 @@ func (b *codemodeBridge) checkExecution(tool core.Tool, args json.RawMessage) er
 	}
 	if b.trial != nil && tool.Name() == "lsp" {
 		var request lspArgs
-		if json.Unmarshal(args, &request) != nil || request.applies() || request.Action == "request" {
+		if json.Unmarshal(args, &request) != nil || request.applies() || request.action() == "request" {
 			return errors.New("trial: lsp changes cannot be undone; apply them outside the trial")
 		}
 	}
@@ -126,6 +130,8 @@ func (t *codemodeTrial) captureFile(path string) error {
 		if _, err := os.Lstat(path); err == nil {
 			return errors.New("it is a dangling symlink")
 		}
+	case errors.Is(err, errFileTooLarge):
+		return fmt.Errorf("a trial keeps at most %d MiB of originals", codemodeMaxTrialBytes>>20)
 	case err != nil:
 		return err
 	default:
@@ -144,6 +150,7 @@ func (t *codemodeTrial) settle() {
 	for _, target := range t.fresh {
 		if original := t.originals[target]; original.matches(target) {
 			delete(t.originals, target)
+			t.unchanged[target] = true
 			t.size -= int64(len(original.content))
 			t.order = slices.DeleteFunc(t.order, func(name string) bool { return name == target })
 		}
@@ -170,7 +177,7 @@ func (b *codemodeBridge) beginTrial() codemodeReply {
 	}
 	b.trials++
 	b.trial = &codemodeTrial{
-		id: b.trials, originals: make(map[string]*codemodeOriginal),
+		id: b.trials, originals: make(map[string]*codemodeOriginal), unchanged: make(map[string]bool),
 		before: slices.Clone(b.activity.changes), added: b.activity.added, removed: b.activity.removed,
 	}
 	return codemodeReply{Result: struct{}{}}
@@ -195,6 +202,11 @@ func (b *codemodeBridge) endTrial() error {
 			continue
 		}
 		restored[target] = true
+	}
+	for target := range trial.unchanged {
+		if trial.originals[target] == nil {
+			restored[target] = true
+		}
 	}
 	before := make(map[string]codemodeChange, len(trial.before))
 	for _, change := range trial.before {

@@ -55,11 +55,14 @@ type lspArgs struct {
 	RunCLI  *bool           `json:"run_cli,omitempty"`
 }
 
+// action is the normalized action name that Execute runs.
+func (a lspArgs) action() string { return strings.ToLower(strings.TrimSpace(a.Action)) }
+
 // applies reports whether returned edits are written. A rename applies unless
 // told otherwise.
 func (a lspArgs) applies() bool {
 	if a.Apply == nil {
-		return a.Action == "rename"
+		return a.action() == "rename"
 	}
 	return *a.Apply
 }
@@ -83,7 +86,7 @@ func (t *LSPTool) Execute(ctx context.Context, raw json.RawMessage, _ func(strin
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return core.ToolResult{}, fmt.Errorf("invalid lsp args: %w", err)
 	}
-	args.Action = strings.ToLower(strings.TrimSpace(args.Action))
+	args.Action = args.action()
 	if args.Action == "" {
 		return core.ToolResult{}, fmt.Errorf("action is required")
 	}
