@@ -95,7 +95,7 @@ func TestLoginDialogCursorPosMatchesPaddedInputRow(t *testing.T) {
 }
 
 func TestLoginDialogWaitingShowsCopyURLShortcut(t *testing.T) {
-	for _, provider := range []string{"openai-codex", "kimi", "xai", "github-copilot"} {
+	for _, provider := range []string{"openai-codex", "kimi", "xai", "github-copilot", "mistral"} {
 		t.Run(provider, func(t *testing.T) {
 			d := newLoginDialog()
 			d.Open(t.TempDir())

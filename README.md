@@ -146,7 +146,7 @@ Session information is split around the input. Rows keep their right side flush 
 
 ### Token refresh
 
-OAuth access tokens expire (Anthropic ~8h, OpenAI ~30d). Kimi, xAI, and GitHub Copilot also refresh/exchange automatically.
+OAuth access tokens expire (Anthropic ~8h, OpenAI ~30d). Kimi, xAI, GitHub Copilot, and Mistral also refresh/exchange automatically.
 
 - Each credential lookup checks stored `expiry` with a 60s safety margin. When due, calls the provider's `oauth/token` with `refresh_token`, saves new `access_token`, `refresh_token`, and `expiry` to `auth.json`, and supplies the fresh token.
 - Telegram also refreshes each turn for long-running bots.

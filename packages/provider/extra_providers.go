@@ -288,6 +288,30 @@ func NewMistral(apiKey, baseURL string) Client {
 	return NewOpenAICompat("mistral", apiKey, baseURL, "https://api.mistral.ai/v1")
 }
 
+// NewMistralOAuth returns a Mistral client authenticated with an OIDC ID
+// token and tenant headers (x-external-organization-id and optional
+// x-external-workspace-id), matching the Mistral Vibe CLI auth flow.
+func NewMistralOAuth(idToken, organizationID, workspaceID, baseURL string) Client {
+	if baseURL == "" {
+		baseURL = "https://api.mistral.ai/v1"
+	}
+	headers := map[string]string{}
+	if organizationID != "" {
+		headers["x-external-organization-id"] = organizationID
+	}
+	if workspaceID != "" {
+		headers["x-external-workspace-id"] = workspaceID
+	}
+	return &openaiClient{
+		apiKey:  idToken,
+		baseURL: strings.TrimRight(baseURL, "/"),
+		name:    "mistral",
+		oauth:   true,
+		headers: headers,
+		http:    newDefaultHTTPClient(),
+	}
+}
+
 // Cloudflare endpoints carry `{CLOUDFLARE_ACCOUNT_ID}` and (for the AI
 // Gateway) `{CLOUDFLARE_GATEWAY_ID}` placeholders that we substitute
 // from env vars at client-construction time. Workers AI uses standard

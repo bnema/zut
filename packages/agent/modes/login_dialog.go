@@ -133,7 +133,7 @@ func (d *loginDialog) Render(th tui.Theme, width int) []string {
 	case loginStepMethod:
 		opts := []string{
 			"api key",
-			"subscription (claude pro/max - chatgpt plus/pro - chatgpt codex - kimi code - github copilot)",
+			"subscription (claude pro/max - chatgpt plus/pro - chatgpt codex - kimi code - github copilot - mistral)",
 		}
 		lines = append(lines, frameHeader(th, "login", width))
 		lines = append(lines, d.renderStatusLines(th)...)
@@ -294,7 +294,7 @@ func (d *loginDialog) Render(th tui.Theme, width int) []string {
 func providersForMethod(method string) []string {
 	var providers []string
 	if method == "oauth" {
-		providers = []string{"anthropic", "openai-codex", "kimi", "xai", "github-copilot"}
+		providers = []string{"anthropic", "openai-codex", "kimi", "xai", "github-copilot", "mistral"}
 	} else {
 		providers = auth.APIKeyProviders()
 		// Append custom providers from models.json so they appear
@@ -390,7 +390,16 @@ func (d *loginDialog) renderStatusLines(th tui.Theme) []string {
 	ds := d.status["deepseek"]
 	goog := d.status["google"]
 	gh := d.status["github-copilot"]
-	if anth == "" && op == "" && codex == "" && kimi == "" && ds == "" && goog == "" && gh == "" {
+	anyLoggedIn := anth != "" || op != "" || codex != "" || kimi != "" || ds != "" || goog != "" || gh != ""
+	if !anyLoggedIn {
+		for _, method := range d.status {
+			if method != "" {
+				anyLoggedIn = true
+				break
+			}
+		}
+	}
+	if !anyLoggedIn {
 		return nil
 	}
 	row := func(id, method string) string {

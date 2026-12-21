@@ -301,6 +301,10 @@ func resolveCredentialFullEnv(ctx context.Context, provider, explicit string, co
 			tok, _ := refreshIfExpiredContext(ctx, provider, pc.OAuth)
 			return tok.AccessToken, "oauth", "", nil
 		}
+		if provider == "mistral" && pc.OAuth != nil && (pc.OAuth.IDToken != "" || pc.OAuth.AccessToken != "") {
+			tok, _ := refreshIfExpiredContext(ctx, provider, pc.OAuth)
+			return mistralOAuthCredential(tok), "oauth", "", nil
+		}
 	}
 	switch provider {
 	case "anthropic":
@@ -559,6 +563,8 @@ func refreshIfExpiredContext(parent context.Context, providerName string, tok *a
 		op = auth.OpenAIOAuth
 	case "kimi":
 		op = auth.KimiOAuth
+	case "mistral":
+		op = auth.MistralOAuth
 	default:
 		return tok, fmt.Errorf("unknown provider %q", providerName)
 	}
@@ -573,15 +579,44 @@ func refreshIfExpiredContext(parent context.Context, providerName string, tok *a
 	if next.RefreshToken == "" {
 		next.RefreshToken = tok.RefreshToken
 	}
-	// Carry over account id (openai) / id_token across refreshes.
+	// Carry over account id (openai), id_token, and tenant ids (mistral) across refreshes.
 	if next.AccountID == "" {
 		next.AccountID = tok.AccountID
 	}
 	if next.IDToken == "" {
 		next.IDToken = tok.IDToken
 	}
+	if next.OrganizationID == "" {
+		next.OrganizationID = tok.OrganizationID
+	}
+	if next.WorkspaceID == "" {
+		next.WorkspaceID = tok.WorkspaceID
+	}
 	if err := AuthStoreFor().SetOAuth(providerName, *next); err != nil {
 		return next, fmt.Errorf("persist refreshed token: %w", err)
 	}
 	return next, nil
+}
+
+func mistralOAuthCredential(tok *auth.OAuthToken) string {
+	if tok == nil {
+		return ""
+	}
+	if tok.IDToken != "" {
+		return tok.IDToken
+	}
+	return tok.AccessToken
+}
+
+func mistralTenant() auth.MistralTenant {
+	tenant := auth.MistralTenantEnvOverride(os.Getenv)
+	if tok := loadOAuthToken("mistral"); tok != nil {
+		if tenant.OrganizationID == "" {
+			tenant.OrganizationID = tok.OrganizationID
+		}
+		if tenant.WorkspaceID == "" {
+			tenant.WorkspaceID = tok.WorkspaceID
+		}
+	}
+	return tenant
 }

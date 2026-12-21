@@ -149,12 +149,14 @@ func (m *Manager) StartOAuth(provider string) (string, error) {
 	case "openai", "openai-codex":
 		op = OpenAIOAuth
 		storeProvider = "openai"
+	case "mistral":
+		op = MistralOAuth
 	case "google":
 		return "", fmt.Errorf("google login is api-key only; use api key login for gemini")
 	case "deepseek":
 		return "", fmt.Errorf("deepseek login is api-key only; use api key login")
 	default:
-		return "", fmt.Errorf("provider must be anthropic, openai, openai-codex, kimi, xai, github-copilot, deepseek, or google")
+		return "", fmt.Errorf("provider must be anthropic, openai, openai-codex, kimi, xai, github-copilot, mistral, deepseek, or google")
 	}
 
 	m.mu.Lock()
@@ -239,6 +241,9 @@ func (m *Manager) awaitOAuth(ctx context.Context, op OAuthProvider, storeProvide
 	exCtx, exCancel := context.WithTimeout(ctx, 30*time.Second)
 	defer exCancel()
 	tok, err := op.Exchange(exCtx, res.Code, res.State, pkce)
+	if err == nil {
+		err = finalizeOAuthToken(exCtx, storeProvider, tok)
+	}
 	// Persist and report only while this login is still the current one. The
 	// check and the write share the lock, so a cancel or newer login cannot
 	// interleave between them.
@@ -381,12 +386,14 @@ func (m *Manager) StartManualOAuth(provider string) (string, error) {
 		op = AnthropicManualOAuth
 	case "openai", "openai-codex":
 		return "", fmt.Errorf("openai login requires the browser callback flow; manual code login is not supported")
+	case "mistral":
+		return "", fmt.Errorf("mistral login requires the browser callback flow; manual code login is not supported")
 	case "google":
 		return "", fmt.Errorf("google login is api-key only; use api key login for gemini")
 	case "deepseek":
 		return "", fmt.Errorf("deepseek login is api-key only; use api key login")
 	default:
-		return "", fmt.Errorf("provider must be anthropic, openai, openai-codex, kimi, xai, github-copilot, deepseek, or google")
+		return "", fmt.Errorf("provider must be anthropic, openai, openai-codex, kimi, xai, github-copilot, mistral, deepseek, or google")
 	}
 
 	m.CancelOAuth()
@@ -445,6 +452,9 @@ func (m *Manager) CompleteManualOAuth(ctx context.Context, input string) error {
 	defer cancel()
 
 	tok, err := op.Exchange(exCtx, code, state, pkce)
+	if err == nil {
+		err = finalizeOAuthToken(exCtx, storeProvider, tok)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.exchangeCtx != exCtx || exCtx.Err() != nil && err == nil {
@@ -602,6 +612,9 @@ func (m *Manager) RefreshIfNeeded(ctx context.Context, provider string) (string,
 		return "", "", fmt.Errorf("no credentials for %s", provider)
 	}
 	if !p.OAuth.Expired() {
+		if provider == "mistral" && p.OAuth.IDToken != "" {
+			return p.OAuth.IDToken, "oauth", nil
+		}
 		return p.OAuth.AccessToken, "oauth", nil
 	}
 	if p.OAuth.RefreshToken == "" {
@@ -613,6 +626,8 @@ func (m *Manager) RefreshIfNeeded(ctx context.Context, provider string) (string,
 		op = AnthropicOAuth
 	case "openai":
 		op = OpenAIOAuth
+	case "mistral":
+		op = MistralOAuth
 	}
 	tok, err := op.Refresh(ctx, p.OAuth.RefreshToken)
 	if err != nil {
@@ -621,8 +636,39 @@ func (m *Manager) RefreshIfNeeded(ctx context.Context, provider string) (string,
 	if tok.RefreshToken == "" {
 		tok.RefreshToken = p.OAuth.RefreshToken
 	}
+	if tok.IDToken == "" {
+		tok.IDToken = p.OAuth.IDToken
+	}
+	if tok.AccountID == "" {
+		tok.AccountID = p.OAuth.AccountID
+	}
+	if tok.OrganizationID == "" {
+		tok.OrganizationID = p.OAuth.OrganizationID
+	}
+	if tok.WorkspaceID == "" {
+		tok.WorkspaceID = p.OAuth.WorkspaceID
+	}
 	if err := m.store.SetOAuth(provider, *tok); err != nil {
 		return "", "", err
 	}
+	if provider == "mistral" && tok.IDToken != "" {
+		return tok.IDToken, "oauth", nil
+	}
 	return tok.AccessToken, "oauth", nil
+}
+
+func finalizeOAuthToken(ctx context.Context, storeProvider string, tok *OAuthToken) error {
+	if storeProvider != "mistral" {
+		return nil
+	}
+	if tok.IDToken == "" {
+		return fmt.Errorf("mistral oauth response missing id_token")
+	}
+	tenant, err := DiscoverMistralTenant(ctx, tok.IDToken, "")
+	if err != nil {
+		return fmt.Errorf("mistral workspace discovery: %w", err)
+	}
+	tok.OrganizationID = tenant.OrganizationID
+	tok.WorkspaceID = tenant.WorkspaceID
+	return nil
 }

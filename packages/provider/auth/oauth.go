@@ -42,6 +42,9 @@ type OAuthProvider struct {
 	// IncludeStateInTokenRequest: if true, the state value is included in
 	// the token-exchange payload (Anthropic requires this; OpenAI does not).
 	IncludeStateInTokenRequest bool
+	// IncludeNonce: if true, AuthorizeURL generates a random OIDC nonce
+	// parameter (required by OIDC flows such as Mistral).
+	IncludeNonce bool
 }
 
 // RedirectURI returns the full redirect URI for this provider. For the
@@ -121,6 +124,22 @@ var (
 		TokenURL: "https://auth.kimi.com/api/oauth/token",
 		ClientID: "17e5f671-d194-4dfb-9706-5516cb48c098",
 	}
+
+	// Mistral OIDC subscription: used by the official Mistral Vibe CLI.
+	MistralOAuth = OAuthProvider{
+		Name:         "mistral",
+		AuthURL:      "https://auth.mistral.ai/oauth2/auth",
+		TokenURL:     "https://auth.mistral.ai/oauth2/token",
+		ClientID:     "829da7e7-628f-4795-829a-8cca609c76d4",
+		Scopes:       []string{"openid", "offline_access", "email", "profile"},
+		RedirectHost: "127.0.0.1",
+		RedirectPort: 8766,
+		RedirectPath: "/callback",
+		ExtraAuthArgs: map[string]string{
+			"audience": "https://api.mistral.ai",
+		},
+		IncludeNonce: true,
+	}
 )
 
 // PKCE holds a verifier/challenge pair.
@@ -170,6 +189,13 @@ func (p OAuthProvider) AuthorizeURL(pkce PKCE) (authURL, state string, err error
 	q.Set("code_challenge", pkce.Challenge)
 	q.Set("code_challenge_method", "S256")
 	q.Set("state", state)
+	if p.IncludeNonce {
+		nonce, err := RandomHex(16)
+		if err != nil {
+			return "", "", err
+		}
+		q.Set("nonce", nonce)
+	}
 	for k, v := range p.ExtraAuthArgs {
 		q.Set(k, v)
 	}
@@ -236,6 +262,29 @@ func ExtractOpenAIAccountID(idToken string) string {
 	return id
 }
 
+// ExtractJWTExpiry parses the standard "exp" (NumericDate) claim from a JWT.
+// Returns the zero time if the token is malformed or lacks a valid exp claim.
+func ExtractJWTExpiry(jwtToken string) time.Time {
+	parts := strings.Split(jwtToken, ".")
+	if len(parts) < 2 {
+		return time.Time{}
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		payload, err = base64.StdEncoding.DecodeString(parts[1])
+		if err != nil {
+			return time.Time{}
+		}
+	}
+	var body struct {
+		Exp float64 `json:"exp"`
+	}
+	if err := json.Unmarshal(payload, &body); err != nil || body.Exp <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(int64(body.Exp), 0)
+}
+
 func (p OAuthProvider) doTokenRequest(ctx context.Context, payload map[string]string) (*OAuthToken, error) {
 	var (
 		req         *http.Request
@@ -294,11 +343,17 @@ func (p OAuthProvider) doTokenRequest(ctx context.Context, payload map[string]st
 	if raw.ExpiresIn > 0 {
 		tok.Expiry = time.Now().Add(time.Duration(raw.ExpiresIn) * time.Second)
 	}
-	// Capture id_token & account id for providers that use OIDC (OpenAI).
-	// This lets the OpenAI Codex provider send chatgpt-account-id.
+	// Capture id_token & account id for providers that use OIDC (OpenAI, Mistral).
+	// This lets the OpenAI Codex provider send chatgpt-account-id and the
+	// Mistral provider authenticate with the OIDC ID token.
 	if raw.IDToken != "" {
 		tok.IDToken = raw.IDToken
 		tok.AccountID = ExtractOpenAIAccountID(raw.IDToken)
+		if p.Name == "mistral" {
+			if idExp := ExtractJWTExpiry(raw.IDToken); !idExp.IsZero() && (tok.Expiry.IsZero() || idExp.Before(tok.Expiry)) {
+				tok.Expiry = idExp
+			}
+		}
 	}
 	return tok, nil
 }

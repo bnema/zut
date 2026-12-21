@@ -644,6 +644,8 @@ func (i *Interactive) openLogoutDialog() {
 	for p, c := range creds.AdditionalAPIKeyCreds {
 		if c.APIKey != "" || c.APIKeyCommand != nil || c.BaseURL != "" {
 			items = append(items, logoutItem{label: providerLabel(p), target: p, method: "api key"})
+		} else if c.OAuth != nil {
+			items = append(items, logoutItem{label: providerLabel(p), target: p, method: "subscription"})
 		}
 	}
 	if len(items) == 0 {

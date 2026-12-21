@@ -86,6 +86,7 @@ These providers support subscription login:
 | Kimi | Kimi subscription login. |
 | xAI | SuperGrok or X Premium device-code login. The browser URL is prefilled with the device code. |
 | GitHub Copilot | GitHub Copilot token flow. |
+| Mistral | Mistral OIDC subscription login (`auth.mistral.ai` loopback callback on `127.0.0.1:8766`). |
 
 OAuth tokens are stored in `$ZUT_HOME/auth.json` and refreshed when refresh is
 available.
@@ -109,11 +110,18 @@ provider sends with a model response: Anthropic's
 `codex.rate_limits` WebSocket frame. No extra request is made; the meter
 stays hidden until a response reports a weekly window.
 
-Browser login for Anthropic and OpenAI Codex also accepts a pasted callback URL
-or code using the same authorization transaction; it does not start a second
-login. A supplied state must match the pending transaction. Escape cancels the
-pending flow. OpenAI Codex requires the browser callback transaction and has no
-standalone manual-code login.
+Browser login for Anthropic, OpenAI Codex, and Mistral also accepts a pasted
+callback URL or code using the same authorization transaction; it does not start
+a second login. A supplied state must match the pending transaction. Escape
+cancels the pending flow. OpenAI Codex and Mistral require the browser callback
+transaction and have no standalone manual-code login.
+
+With Mistral OAuth, zut authenticates API requests with the OIDC ID token and
+automatically discovers your organization and workspace from
+`/v1/users/me/workspaces` to populate `x-external-organization-id` and
+`x-external-workspace-id`. Set `MISTRAL_ORGANIZATION_ID` / `MISTRAL_WORKSPACE_ID`
+(or `VIBE_CLI_OIDC_ORGANIZATION_ID` / `VIBE_CLI_OIDC_WORKSPACE_ID`) to override
+the discovered tenant.
 
 ### GitHub Copilot
 

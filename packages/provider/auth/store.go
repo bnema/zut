@@ -44,12 +44,17 @@ type OAuthToken struct {
 	Scope        string    `json:"scope,omitempty"`
 	// ClientID that issued this token (informational).
 	ClientID string `json:"client_id,omitempty"`
-	// IDToken is the OIDC id_token (provider-specific; currently only
-	// used by the OpenAI Codex flow to derive the ChatGPT account id).
+	// IDToken is the OIDC id_token (used by OpenAI Codex to derive the
+	// ChatGPT account id, and by Mistral as the API bearer credential).
 	IDToken string `json:"id_token,omitempty"`
 	// AccountID is the ChatGPT account id extracted from IDToken, used
 	// as the `chatgpt-account-id` header when calling chatgpt.com/backend-api.
 	AccountID string `json:"account_id,omitempty"`
+	// OrganizationID and WorkspaceID identify the Mistral tenant discovered
+	// from /v1/users/me/workspaces and sent as x-external-organization-id /
+	// x-external-workspace-id headers on Mistral API requests.
+	OrganizationID string `json:"organization_id,omitempty"`
+	WorkspaceID    string `json:"workspace_id,omitempty"`
 }
 
 // Expired reports whether the token has passed its expiry (with a 60s

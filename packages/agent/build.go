@@ -1298,6 +1298,11 @@ func (r Resolved) NewClient() provider.Client {
 	case "vercel-ai-gateway":
 		return wrap(provider.NewVercelGatewayAnthropic(r.Credential, r.BaseURL))
 	case "mistral":
+		if r.AuthMethod == "oauth" {
+			tenant := mistralTenant()
+			inner := wrap(provider.NewMistralOAuth(r.Credential, tenant.OrganizationID, tenant.WorkspaceID, r.BaseURL))
+			return r.wrapWithRefresh(inner)
+		}
 		return wrap(provider.NewMistral(r.Credential, r.BaseURL))
 	case "amazon-bedrock":
 		return wrap(provider.NewBedrock(r.Credential, r.BaseURL))
@@ -1363,9 +1368,12 @@ func (r Resolved) wrapWithRefresh(inner provider.Client) provider.Client {
 	accountID := r.AccountID
 
 	refreshFn := func(ctx context.Context) (string, error) {
-		tok, err := refreshIfExpired(tokenProvider, loadOAuthToken(tokenProvider))
+		tok, err := refreshIfExpiredContext(ctx, tokenProvider, loadOAuthToken(tokenProvider))
 		if err != nil {
 			return "", err
+		}
+		if tokenProvider == "mistral" {
+			return mistralOAuthCredential(tok), nil
 		}
 		return tok.AccessToken, nil
 	}
@@ -1379,6 +1387,9 @@ func (r Resolved) wrapWithRefresh(inner provider.Client) provider.Client {
 			return r.withHTTPClient(provider.NewKimiCodingWithHeaders(token, baseURL, kimiCodeHeaders()))
 		case "xai":
 			return r.newXAIClient(token)
+		case "mistral":
+			tenant := mistralTenant()
+			return r.withHTTPClient(provider.NewMistralOAuth(token, tenant.OrganizationID, tenant.WorkspaceID, baseURL))
 		default:
 			return r.withHTTPClient(provider.NewAnthropicOAuth(token, baseURL))
 		}
