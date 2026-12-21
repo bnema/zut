@@ -414,7 +414,9 @@ func (rt *subagentRuntime) buildResidentChildSpec(_ context.Context, request too
 		spec.InheritProjectContext = request.Profile.InheritProjectContext
 		spec.InheritSkills = request.Profile.InheritSkills
 	}
-	resolved, err := residentProbeResolve(residentChildArgs(rt.args, rt.credentialProvider, spec), false)
+	probeArgs := residentChildArgs(rt.args, rt.credentialProvider, spec)
+	probeArgs.residentCodemode = true
+	resolved, err := residentProbeResolve(probeArgs, false)
 	if err != nil {
 		return subagents.ResidentChildSpec{}, fmt.Errorf("resolve resident child model: %w", err)
 	}
@@ -429,7 +431,7 @@ func (rt *subagentRuntime) buildResidentChildSpec(_ context.Context, request too
 			continue
 		}
 		switch name {
-		case tools.SubagentToolName, "update_goal", tools.PlanToolName, tools.RulesToolName, tools.AdvisorToolName:
+		case tools.SubagentToolName, "update_goal", tools.PlanToolName, tools.RulesToolName, tools.AdvisorToolName, "codemode":
 			continue
 		}
 		if _, ok := resolved.ToolRegistry[name]; !ok {
@@ -478,6 +480,14 @@ func (rt *subagentRuntime) buildResidentChildSpec(_ context.Context, request too
 		}
 	}
 	childTools = expandWebCapabilityTools(childTools, allTools, permitted)
+	_, offered := catalogue["codemode"]
+	_, available := resolved.ToolRegistry["codemode"]
+	// Codemode composes the child's own tools and gives Python the same host
+	// access as bash, so it follows bash, edit, and write instead of being
+	// declared by each profile.
+	if offered && available && permitted("codemode") && toolListContains(childTools, "bash") && toolListContains(childTools, "edit") && toolListContains(childTools, "write") {
+		childTools = append(childTools, "codemode")
+	}
 	spec.Tools = childTools
 	return spec, nil
 }

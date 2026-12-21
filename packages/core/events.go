@@ -291,6 +291,8 @@ func (EvError) Type() string { return "error" }
 type EvNestedToolStarted struct {
 	ID, ParentID, Name string
 	Args               json.RawMessage
+	// Target is the bounded path, command, or query the call acts on.
+	Target string `json:",omitempty"`
 }
 
 func (EvNestedToolStarted) Type() string { return "nested_tool_started" }
@@ -300,6 +302,8 @@ type EvNestedToolResult struct {
 	ID, ParentID, Name string
 	IsError, Denied    bool
 	Summary            string
+	// Step is bounded display metadata; nil from peers that predate it.
+	Step *provider.ToolStep `json:",omitempty"`
 }
 
 func (EvNestedToolResult) Type() string { return "nested_tool_result" }

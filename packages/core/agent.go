@@ -1792,11 +1792,12 @@ func (a *Agent) executeToolsWithObservations(ctx context.Context, msg provider.M
 			hadError = true
 		}
 		results = append(results, provider.ToolResultBlock{
-			CallID:  tc.ID,
-			Content: res.Content,
-			IsError: res.IsError,
-			Timing:  res.Timing,
-			Context: res.Context,
+			CallID:   tc.ID,
+			Content:  res.Content,
+			IsError:  res.IsError,
+			Timing:   res.Timing,
+			Context:  res.Context,
+			Activity: res.Activity,
 		})
 		for _, name := range res.ActivateTools {
 			if _, err := tools.Get(name); err == nil && !containsString(addedTools, name) {

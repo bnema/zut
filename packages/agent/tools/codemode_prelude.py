@@ -233,8 +233,20 @@ def help(name):
     print(details["description"])
 
 
-def save_snippet(name, code=None, description=""):
-    return _rpc("save_snippet", {"name": name, "code": code, "description": description})
+class trial:
+    """Undo file changes made through zut when the block ends."""
+
+    def __enter__(self):
+        _rpc("trial_begin", {})
+        return self
+
+    def __exit__(self, *_error):
+        _rpc("trial_end", {})
+        return False
+
+
+def save_snippet(name, code=None, description="", scope="project"):
+    return _rpc("save_snippet", {"name": name, "code": code, "description": description, "scope": scope})
 
 
 class Snippets(list):
@@ -255,8 +267,9 @@ def delete_snippet(name):
     return _rpc("delete_snippet", {"name": name})
 
 
-def run_snippet(name, **inputs):
-    namespace = {"__name__": "__codemode_snippet__", "zut": zut, "inputs": inputs}
+def run_snippet(name, /, **inputs):
+    namespace = {key: value for key, value in inputs.items() if key != "result"}
+    namespace.update({"__name__": "__codemode_snippet__", "zut": zut, "inputs": inputs})
     exec(compile(snippet(name), "<snippet:" + name + ">", "exec"), namespace)
     return namespace.get("result")
 
@@ -266,7 +279,7 @@ def result(value):
 
 
 zut = types.ModuleType("zut")
-for _name in ("call", "cd", "sh", "edit", "ShellResult", "search", "describe", "help", "result", "ToolResult", "ToolDenied",
+for _name in ("call", "cd", "sh", "edit", "trial", "ShellResult", "search", "describe", "help", "result", "ToolResult", "ToolDenied",
               "ToolError", "CodemodeError", "SearchResults", "save_snippet", "snippets",
               "snippet", "delete_snippet", "run_snippet"):
     setattr(zut, _name, globals()[_name])

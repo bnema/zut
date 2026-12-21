@@ -334,6 +334,7 @@ func residentChildArgs(args Args, parentProvider string, spec subagents.Resident
 	// receives its accepted profile instructions and exact child tool list.
 	next.Orchestrate = false
 	next.ResidentChild = true
+	next.residentCodemode = toolListContains(spec.Tools, "codemode")
 	// An explicit CLI key belongs to the provider that resolved the parent.
 	// A child can select another provider, but it must resolve that provider's
 	// own credential rather than forwarding or persisting the parent's key.
@@ -376,6 +377,10 @@ func residentChildRegistry(catalogue core.Registry, names []string) (core.Regist
 		if !ok && mcp.IsMCPToolName(name) {
 			// An external MCP server can be unavailable after a restart; the
 			// child resumes without that tool instead of failing entirely.
+			continue
+		}
+		if !ok && name == "codemode" {
+			// The experimental setting can be turned off between runs.
 			continue
 		}
 		if !ok {

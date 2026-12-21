@@ -33,7 +33,7 @@ type CodemodeTool struct {
 
 func (*CodemodeTool) Name() string { return "codemode" }
 func (t *CodemodeTool) Description() string {
-	description := "Run Python with python's host access; prints go to output. zut.call(name, check=True, **args), zut.tools.<name>(check=True, **args), or zut.tools[name](**args) returns ToolResult (.text, .data, .is_error, .id). Names resolve case-insensitively with underscores/dashes equivalent; dir(zut.tools) lists allowed names. zut.mcp.<server>.<method>(check=True, **args) exposes MCP tools with Python-safe identifiers; dir() lists servers/methods. Sanitization collisions, reserved dunders, and unparseable names are omitted; use zut.call with the canonical name. check is reserved, not a tool argument. zut.search(query, limit=10) returns a list with .total/.truncated; zut.describe(name) returns schema and a typed signature; zut.help(name or MCP callable) prints signature + description; zut.result(value). Saved snippets: zut.save_snippet(name, code=None, description=''), zut.snippets(), zut.snippet(name), zut.delete_snippet(name), zut.run_snippet(name, **inputs) returns its result variable. Bash .data['exit_code'] gives status (also output, timed_out). Exceptions: zut.ToolDenied, zut.ToolError for is_error unless check=False, zut.CodemodeError with .kind. Each nested call follows normal confirmations."
+	description := "Run Python with python's host access; prints go to output. Editing code: zut.edit({path: [(old, new), (old, new, 'all')]}) checks every file before writing any; zut.sh(command, timeout=120, tail=None) returns .code/.output and is falsy on failure instead of raising; zut.cd(path) sets the directory for later zut calls and Python file access; with zut.trial(): undoes zut edits made inside the block (not shell or Python writes). Files changed through zut are listed in the result, even after a crash. zut.call(name, check=True, **args), zut.tools.<name>(check=True, **args), or zut.tools[name](**args) returns ToolResult (.text, .data, .is_error, .id). Names resolve case-insensitively with underscores/dashes equivalent; dir(zut.tools) lists allowed names. zut.mcp.<server>.<method>(check=True, **args) exposes MCP tools with Python-safe identifiers; dir() lists servers/methods. Sanitization collisions, reserved dunders, and unparseable names are omitted; use zut.call with the canonical name. check is reserved, not a tool argument. zut.search(query, limit=10) returns a list with .total/.truncated; zut.describe(name) returns schema and a typed signature; zut.help(name or MCP callable) prints signature + description; zut.result(value). Saved snippets belong to the project: zut.save_snippet(name, code=None, description=..., scope='project' or 'global'), zut.snippets(), zut.snippet(name), zut.delete_snippet(name), zut.run_snippet(name, **inputs) exposes inputs as variables and returns its result variable. subagent allows only action status, sessions only list and tree. Bash .data['exit_code'] gives status (also output, timed_out). Exceptions: zut.ToolDenied, zut.ToolError for is_error unless check=False, zut.CodemodeError with .kind. Each nested call follows normal confirmations."
 	if t.MCPServers != nil {
 		description += codemodeConnectorHints(t.MCPServers())
 	}
@@ -70,7 +70,10 @@ func codemodeConnectorHints(counts map[string]int) string {
 	}
 	return hint
 }
-func (*CodemodeTool) Schema() json.RawMessage { return json.RawMessage(pythonSchema) }
+
+var codemodeSchema = fmt.Sprintf(`{"type":"object","properties":{"title":{"type":"string","description":"What this program does, in a few words in the user's language. Shown to the user."},"code":{"type":"string","description":"Inline Python 3 source (no interactive input; stdin observes EOF)."},"timeout":{"type":"integer","minimum":1,"maximum":%d,"description":"Maximum runtime in seconds, including interpreter discovery."}},"required":["title","code","timeout"]}`, maxPythonTimeoutSeconds)
+
+func (*CodemodeTool) Schema() json.RawMessage { return json.RawMessage(codemodeSchema) }
 
 func (t *CodemodeTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	if err := requireSessionCWD("codemode", t.CWD); err != nil {
@@ -119,8 +122,9 @@ func (t *CodemodeTool) Execute(ctx context.Context, raw json.RawMessage, progres
 	defer respR.Close()
 	defer respW.Close()
 	bridge := newCodemodeBridge(inv, a.Code)
+	bridge.cwd, bridge.sandbox = t.CWD, t.Sandbox
 	if t.SnippetHome != nil {
-		bridge.snippets = &codemodeSnippetStore{home: t.SnippetHome, sandbox: t.Sandbox}
+		bridge.snippets = &codemodeSnippetStore{home: t.SnippetHome, sandbox: t.Sandbox, project: codemodeProjectID(withToolEnv(runCtx, t.Env), t.CWD)}
 	}
 	bridgeDone := make(chan error, 1)
 	go func() { bridgeDone <- bridge.serve(runCtx, reqR, respW) }()
@@ -137,6 +141,7 @@ func (t *CodemodeTool) Execute(ctx context.Context, raw json.RawMessage, progres
 	_ = reqR.Close()
 	_ = respW.Close()
 	bridgeErr := <-bridgeDone
+	trialErr := bridge.endTrial()
 	if runErr != nil {
 		return core.ToolResult{}, runErr
 	}
@@ -156,13 +161,17 @@ func (t *CodemodeTool) Execute(ctx context.Context, raw json.RawMessage, progres
 	if value := bridge.Result(); len(value) > 0 {
 		text += "\nresult: " + string(value)
 	}
+	if trialErr != nil {
+		text += "\n" + trialErr.Error()
+	}
+	text += bridge.activity.summary(t.CWD)
 	calls, errs, refusals := bridge.Counts()
 	text += fmt.Sprintf("\nnested calls: %d (errors: %d, denied: %d)", calls, errs, refusals)
 	details := map[string]any{"exit_code": outcome.ExitCode, "interpreter": interp.Path, "python_version": interp.Version.String(), "bytes_truncated": outcome.BytesTrunc, "lines_truncated": outcome.LinesTrunc, "full_output_path": fullPath}
 	if outcome.CleanupErr != nil {
 		details["cleanup_error"] = outcome.CleanupErr.Error()
 	}
-	return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: text}}, IsError: outcome.ExitCode != 0 || outcome.TimedOut || outcome.Cancelled, Details: details, Context: bridge.Context()}, nil
+	return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: text}}, IsError: outcome.ExitCode != 0 || outcome.TimedOut || outcome.Cancelled || trialErr != nil, Details: details, Context: bridge.Context(), Activity: bridge.activity.result(a.Code, codemodeFailureReason(outcome, int64(timeout/time.Second)))}, nil
 }
 
 // CodemodeAdmission checks whether a sandbox permits arbitrary Python execution.

@@ -58,6 +58,9 @@ type ToolResult struct {
 	// Context describes workspace resources read, discovered, or mutated by
 	// this result. Core uses it only for provider-visible stale-result pruning.
 	Context provider.ToolContext
+	// Activity describes nested calls for display. It is persisted with the
+	// tool-result block and never sent to a model.
+	Activity *provider.ToolActivity `json:",omitempty"`
 	// PlanOperation is set by core when a plan call passed validation and is
 	// pending commit. It is applied to agent state only after CommitToolResult
 	// succeeds.

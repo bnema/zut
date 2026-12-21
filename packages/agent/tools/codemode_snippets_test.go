@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -15,7 +17,7 @@ import (
 func snippetTestStore(t *testing.T) *codemodeSnippetStore {
 	t.Helper()
 	t.Setenv("ZUT_HOME", t.TempDir())
-	return &codemodeSnippetStore{home: func() string { return os.Getenv("ZUT_HOME") }}
+	return &codemodeSnippetStore{home: func() string { return os.Getenv("ZUT_HOME") }, project: func() string { return "project-id" }}
 }
 
 func TestCodemodeSnippetStore(t *testing.T) {
@@ -23,7 +25,7 @@ func TestCodemodeSnippetStore(t *testing.T) {
 	if entries, _, err := s.list(); err != nil || len(entries) != 0 {
 		t.Fatal(entries, err)
 	}
-	if err := s.save("sample", "result = 1\n", "example"); err != nil {
+	if err := s.save(codemodeScopeGlobal, "sample", "result = 1\n", "example"); err != nil {
 		t.Fatal(err)
 	}
 	code, err := s.read("sample")
@@ -35,7 +37,7 @@ func TestCodemodeSnippetStore(t *testing.T) {
 		t.Fatal(entries, err)
 	}
 	created := entries[0].CreatedAt
-	if err := s.save("sample", "result = 2", "updated"); err != nil {
+	if err := s.save(codemodeScopeGlobal, "sample", "result = 2", "updated"); err != nil {
 		t.Fatal(err)
 	}
 	entries, _, _ = s.list()
@@ -43,11 +45,11 @@ func TestCodemodeSnippetStore(t *testing.T) {
 		t.Fatal(entries)
 	}
 	for _, name := range []string{"", "a/b", `a\b`, "../outside", strings.Repeat("a", 65)} {
-		if err := s.save(name, "", ""); err == nil {
+		if err := s.save(codemodeScopeGlobal, name, "", "test snippet"); err == nil {
 			t.Fatalf("accepted %q", name)
 		}
 	}
-	if err := s.save("large", strings.Repeat("x", codemodeSnippetMax+1), ""); err == nil {
+	if err := s.save(codemodeScopeGlobal, "large", strings.Repeat("x", codemodeSnippetMax+1), "test snippet"); err == nil {
 		t.Fatal("accepted oversized")
 	}
 	if runtime.GOOS != "windows" {
@@ -61,7 +63,7 @@ func TestCodemodeSnippetStore(t *testing.T) {
 	if err := s.delete("sample"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.read("sample"); !os.IsNotExist(err) {
+	if _, err := s.read("sample"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
 }
@@ -76,7 +78,7 @@ func TestCodemodeSnippetSymlinksAndAdmission(t *testing.T) {
 			if err := os.Symlink(t.TempDir(), filepath.Join(s.home(), component)); err != nil {
 				t.Skip(err)
 			}
-			if err := s.save("escape", "result=1", ""); err == nil {
+			if err := s.save(codemodeScopeGlobal, "escape", "result=1", "test snippet"); err == nil {
 				t.Fatal("followed symlink")
 			}
 		})
@@ -84,12 +86,12 @@ func TestCodemodeSnippetSymlinksAndAdmission(t *testing.T) {
 	s := snippetTestStore(t)
 	s.sandbox = NewSandbox(t.TempDir())
 	s.sandbox.Lock()
-	if err := s.save("denied", "", ""); err == nil {
+	if err := s.save(codemodeScopeGlobal, "denied", "", "test snippet"); err == nil {
 		t.Fatal("jailed write")
 	}
 	s.sandbox.Unlock()
 	s.sandbox.Permissions = &PermissionSet{}
-	if err := s.save("denied", "", ""); err == nil {
+	if err := s.save(codemodeScopeGlobal, "denied", "", "test snippet"); err == nil {
 		t.Fatal("restricted write")
 	}
 }
@@ -98,7 +100,7 @@ func TestCodemodeSnippetBridgeAndSearch(t *testing.T) {
 	s := snippetTestStore(t)
 	b := newCodemodeBridge(&bridgeTestInvoker{}, "result = 42")
 	b.snippets = s
-	reply := b.handle(context.Background(), []byte(`{"method":"save_snippet","params":{"name":"answer","description":"saved docs"}}`))
+	reply := b.handle(context.Background(), []byte(`{"method":"save_snippet","params":{"name":"answer","description":"saved docs","scope":"global"}}`))
 	if reply.Error != nil {
 		t.Fatal(reply.Error)
 	}
@@ -115,7 +117,7 @@ func TestCodemodeSnippetBridgeAndSearch(t *testing.T) {
 func TestCodemodeRealPythonSnippets(t *testing.T) {
 	s := snippetTestStore(t)
 	tool := &CodemodeTool{CWD: t.TempDir(), Env: os.Environ(), Interpreter: codemodePython(t), SnippetHome: s.home}
-	if err := s.save("bad", "", ""); err != nil {
+	if err := s.save(codemodeScopeGlobal, "bad", "", "test snippet"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(s.home(), "codemode", "snippets", "bad.py"), []byte("broken"), 0600); err != nil {
@@ -123,11 +125,24 @@ func TestCodemodeRealPythonSnippets(t *testing.T) {
 	}
 	code := `assert len(zut.snippets().warnings) == 1
 assert len(zut.search("").warnings) == 1
-zut.save_snippet("self")
+zut.save_snippet("self", description="own source")
 assert "zut.save_snippet" in zut.snippet("self")
-zut.save_snippet("compose", 'result = zut.call("echo_data", **inputs).data', description="echo composition")
+zut.save_snippet("compose", 'result = zut.call("echo_data", **inputs).data', description="echo composition", scope="global")
 assert zut.run_snippet("compose", x=3) == {"x": 3}
-zut.save_snippet("fresh", 'result = "result" in globals()')
+zut.save_snippet("inputs", "result = (name, count + 1, inputs['name'])", description="bare inputs")
+assert zut.run_snippet("inputs", name="n", count=1) == ("n", 2, "n")
+zut.save_snippet("compose", "result = 'project'", description="echo composition")
+assert zut.run_snippet("compose") == "project"
+assert [s["scope"] for s in zut.snippets() if s["name"] == "compose"] == ["project"]
+zut.delete_snippet("compose")
+assert zut.run_snippet("compose", x=3) == {"x": 3}
+zut.delete_snippet("inputs")
+try:
+    zut.save_snippet("undescribed", "result = 1")
+    raise SystemExit("saved without a description")
+except zut.CodemodeError as e:
+    assert "description is required" in str(e)
+zut.save_snippet("fresh", 'result = "result" in globals()', description="checks globals")
 assert zut.run_snippet("fresh") is False
 assert zut.run_snippet("fresh") is False
 assert [s["name"] for s in zut.snippets()] == ["compose", "fresh", "self"]
@@ -145,13 +160,13 @@ zut.result("snippets ok")`
 
 func TestCodemodeSnippetLimitsAndLiveDenial(t *testing.T) {
 	s := snippetTestStore(t)
-	if err := s.save("max", strings.Repeat("x", codemodeSnippetMax), ""); err != nil {
+	if err := s.save(codemodeScopeGlobal, "max", strings.Repeat("x", codemodeSnippetMax), "test snippet"); err != nil {
 		t.Fatal(err)
 	}
 	if code, err := s.read("max"); err != nil || len(code) != codemodeSnippetMax {
 		t.Fatal(len(code), err)
 	}
-	if err := s.save("desc", "", strings.Repeat("x", 1025)); err == nil {
+	if err := s.save(codemodeScopeGlobal, "desc", "", strings.Repeat("x", 1025)); err == nil {
 		t.Fatal("oversized description")
 	}
 	s.sandbox = NewSandbox(t.TempDir())
@@ -168,7 +183,7 @@ func TestCodemodeSnippetLimitsAndLiveDenial(t *testing.T) {
 
 func TestCodemodeSnippetWarnings(t *testing.T) {
 	s := snippetTestStore(t)
-	if err := s.save("good", "result=1", ""); err != nil {
+	if err := s.save(codemodeScopeGlobal, "good", "result=1", "test snippet"); err != nil {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(s.home(), "codemode", "snippets")
@@ -206,5 +221,30 @@ func TestCodemodeSnippetWarnings(t *testing.T) {
 	}
 	if _, _, err := s.list(); err == nil {
 		t.Fatal("directory error swallowed")
+	}
+}
+
+func TestCodemodeProjectIDSharedByWorktrees(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git absent")
+	}
+	repo := t.TempDir()
+	linked := filepath.Join(t.TempDir(), "linked")
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init"},
+		{"worktree", "add", "-q", linked},
+	} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	ctx := withToolEnv(context.Background(), os.Environ())
+	id := codemodeProjectID(ctx, repo)()
+	if got := codemodeProjectID(ctx, linked)(); got != id {
+		t.Fatalf("worktree id %q, repository id %q", got, id)
+	}
+	if got := codemodeProjectID(ctx, t.TempDir())(); got == id || got == "" {
+		t.Fatalf("unrelated directory id %q", got)
 	}
 }

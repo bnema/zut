@@ -1921,6 +1921,8 @@ func hydrateMessageObject(rawMessage []byte) (provider.Message, error) {
 				IsError bool                 `json:"is_error"`
 				Timing  *provider.ToolTiming `json:"timing,omitempty"`
 				Context provider.ToolContext `json:"context,omitempty"`
+				// Display metadata must not make a transcript unreadable.
+				Activity json.RawMessage `json:"activity,omitempty"`
 			}
 			if err := json.Unmarshal(raw, &tr); err != nil || tr.Content == nil {
 				if err == nil {
@@ -1929,6 +1931,9 @@ func hydrateMessageObject(rawMessage []byte) (provider.Message, error) {
 				return provider.Message{}, fmt.Errorf("content block %d: %w", idx, err)
 			}
 			block := provider.ToolResultBlock{CallID: tr.CallID, IsError: tr.IsError, Timing: tr.Timing, Context: tr.Context}
+			if activity := new(provider.ToolActivity); len(tr.Activity) > 0 && string(tr.Activity) != "null" && json.Unmarshal(tr.Activity, activity) == nil {
+				block.Activity = activity
+			}
 			for innerIdx, c := range tr.Content {
 				var inner struct {
 					Text     string `json:"text"`

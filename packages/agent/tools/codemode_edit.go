@@ -18,7 +18,18 @@ func (b *codemodeBridge) invoke(ctx context.Context, name string, args json.RawM
 		return codemodeFailure("limit", fmt.Sprintf("codemode permits at most %d tool calls", codemodeMaxCalls))
 	}
 	b.calls++
+	trial := 0
+	if b.trial != nil {
+		trial = b.trial.id
+		if tool, err := b.inv.Tools().Get(name); err == nil {
+			b.trial.snapshot(ctx, tool, b.cwd, args)
+		}
+	}
 	out := b.inv.Invoke(ctx, name, args)
+	b.activity.record(out, trial)
+	if b.trial != nil {
+		b.trial.noteMutations(out.Result.Context.Mutates)
+	}
 	text := codemodeText(out.Result.Content)
 	if out.Denied {
 		b.denied++

@@ -75,6 +75,7 @@ func (t *WriteTool) Execute(ctx context.Context, raw json.RawMessage, progress f
 			"path":        path,
 			"bytes":       len(a.Content),
 			"total_lines": totalLines,
+			"added":       totalLines,
 			"start_line":  1,
 		},
 	}
