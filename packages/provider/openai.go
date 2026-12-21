@@ -286,7 +286,9 @@ func (c *openaiClient) buildRequest(req Request) (*oaiRequest, error) {
 			out.MaxCompletionTok = &maxTok
 		}
 		effort := OpenAIReasoningEffort(reasoning)
-		if usesAdaptiveThinking(m) {
+		if c.isMistralRoute() {
+			effort = MistralReasoningEffort(reasoning)
+		} else if usesAdaptiveThinking(m) {
 			// Some gateways expose adaptive-thinking Anthropic models through
 			// the OpenAI-compatible chat-completions wire. They accept the
 			// same reasoning_effort knob, including the top "xhigh" tier;
@@ -332,7 +334,7 @@ func (c *openaiClient) buildRequest(req Request) (*oaiRequest, error) {
 		case RoleDeveloper:
 			content := buildOAIUserContent(msg.Content, textOnly)
 			role := "developer"
-			if c.isDeepSeekRoute(req.Model) {
+			if c.isDeepSeekRoute(req.Model) || c.isMistralRoute() {
 				role = "system"
 			}
 			out.Messages = append(out.Messages, oaiMessage{Role: role, Content: content})
@@ -378,7 +380,7 @@ func (c *openaiClient) buildRequest(req Request) (*oaiRequest, error) {
 			if text.Len() > 0 {
 				am.Content = text.String()
 			}
-			if reasoning.Len() > 0 && len(am.ToolCalls) > 0 {
+			if reasoning.Len() > 0 && len(am.ToolCalls) > 0 && !c.isMistralRoute() {
 				am.ReasoningContent = reasoning.String()
 			}
 			// Kimi rejects assistant messages with neither visible text nor
@@ -479,6 +481,10 @@ func supportsDeferredTools(provider string) bool {
 
 func (c *openaiClient) isDeepSeekRoute(model string) bool {
 	return c.name == ProviderDeepSeek || (c.name == ProviderOpenCodeGo && isDeepSeekModel(model))
+}
+
+func (c *openaiClient) isMistralRoute() bool {
+	return c.name == ProviderMistral
 }
 
 func isDeepSeekModel(model string) bool {
@@ -746,8 +752,8 @@ func (c *openaiClient) runStream(ctx context.Context, resp *http.Response, req R
 				Choices []struct {
 					Index int `json:"index"`
 					Delta struct {
-						Content          string `json:"content"`
-						ReasoningContent string `json:"reasoning_content"`
+						Content          json.RawMessage `json:"content"`
+						ReasoningContent string          `json:"reasoning_content"`
 						ToolCalls        []struct {
 							Index    int    `json:"index"`
 							ID       string `json:"id"`
@@ -796,12 +802,16 @@ func (c *openaiClient) runStream(ctx context.Context, resp *http.Response, req R
 				}
 			}
 			for _, ch := range chunk.Choices {
+				deltaText, deltaThinking := decodeOAIDeltaContent(ch.Delta.Content)
 				if ch.Delta.ReasoningContent != "" {
 					reasoningBuf.WriteString(ch.Delta.ReasoningContent)
 				}
-				if ch.Delta.Content != "" {
-					appendText(ch.Delta.Content)
-					out <- EventTextDelta{Delta: ch.Delta.Content}
+				if deltaThinking != "" {
+					reasoningBuf.WriteString(deltaThinking)
+				}
+				if deltaText != "" {
+					appendText(deltaText)
+					out <- EventTextDelta{Delta: deltaText}
 				}
 				for _, tc := range ch.Delta.ToolCalls {
 					t := getOrCreateTool(tc.Index)
@@ -838,4 +848,52 @@ func (c *openaiClient) runStream(ctx context.Context, resp *http.Response, req R
 			}
 		}
 	}
+}
+
+// decodeOAIDeltaContent extracts visible text and thinking text from an
+// OpenAI-compatible SSE delta.content field. Standard OpenAI endpoints send
+// a plain JSON string; Mistral reasoning models send an array of structured
+// parts containing {"type":"thinking","thinking":[{"type":"text","text":"..."}]}
+// and {"type":"text","text":"..."} entries.
+func decodeOAIDeltaContent(raw json.RawMessage) (text, reasoning string) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return "", ""
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err == nil {
+			return s, ""
+		}
+		return "", ""
+	}
+	if trimmed[0] != '[' {
+		return "", ""
+	}
+	var parts []struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		Thinking []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"thinking"`
+	}
+	if err := json.Unmarshal(trimmed, &parts); err != nil {
+		return "", ""
+	}
+	var textBuf, reasonBuf strings.Builder
+	for _, p := range parts {
+		switch p.Type {
+		case "text":
+			textBuf.WriteString(p.Text)
+		case "thinking":
+			if p.Text != "" {
+				reasonBuf.WriteString(p.Text)
+			}
+			for _, t := range p.Thinking {
+				reasonBuf.WriteString(t.Text)
+			}
+		}
+	}
+	return textBuf.String(), reasonBuf.String()
 }

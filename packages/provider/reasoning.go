@@ -79,6 +79,16 @@ func defaultReasoningLevels(model Model) []string {
 	if usesReasoningBudget(model) {
 		return []string{"", "minimum", "low", "medium", "high", "xhigh"}
 	}
+	if model.Provider == ProviderMistral {
+		switch {
+		case strings.HasPrefix(id, "mistral-5-"):
+			return []string{"", "low", "high", "max"}
+		case strings.HasPrefix(id, "mistral-large-4"), id == "mistral-large-latest":
+			return []string{"", "low", "medium", "high"}
+		default:
+			return []string{"", "high"}
+		}
+	}
 	if model.Provider == "amazon-bedrock" {
 		return []string{""}
 	}
@@ -232,6 +242,23 @@ func AnthropicAdaptiveEffort(level string) string {
 	case "xhigh":
 		return "xhigh"
 	case "max":
+		return "max"
+	default:
+		return ""
+	}
+}
+
+// MistralReasoningEffort maps zut's clamped reasoning level onto the
+// reasoning_effort enum accepted by Mistral's chat-completions API.
+func MistralReasoningEffort(level string) string {
+	switch NormalizeReasoning(level) {
+	case "minimum", "low":
+		return "low"
+	case "medium":
+		return "medium"
+	case "high":
+		return "high"
+	case "xhigh", "max":
 		return "max"
 	default:
 		return ""
