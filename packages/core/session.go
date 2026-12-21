@@ -1931,7 +1931,7 @@ func hydrateMessageObject(rawMessage []byte) (provider.Message, error) {
 				return provider.Message{}, fmt.Errorf("content block %d: %w", idx, err)
 			}
 			block := provider.ToolResultBlock{CallID: tr.CallID, IsError: tr.IsError, Timing: tr.Timing, Context: tr.Context}
-			if activity := new(provider.ToolActivity); len(tr.Activity) > 0 && string(tr.Activity) != "null" && json.Unmarshal(tr.Activity, activity) == nil {
+			if activity := new(provider.ToolActivity); len(tr.Activity) > 0 && string(tr.Activity) != "null" && json.Unmarshal(tr.Activity, activity) == nil && !activity.Empty() {
 				block.Activity = activity
 			}
 			for innerIdx, c := range tr.Content {

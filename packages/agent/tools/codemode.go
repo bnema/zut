@@ -141,7 +141,7 @@ func (t *CodemodeTool) Execute(ctx context.Context, raw json.RawMessage, progres
 	_ = reqR.Close()
 	_ = respW.Close()
 	bridgeErr := <-bridgeDone
-	trialErr := bridge.endTrial()
+	_ = bridge.endTrial() // Failures are kept in trialErrors.
 	if runErr != nil {
 		return core.ToolResult{}, runErr
 	}
@@ -161,8 +161,8 @@ func (t *CodemodeTool) Execute(ctx context.Context, raw json.RawMessage, progres
 	if value := bridge.Result(); len(value) > 0 {
 		text += "\nresult: " + string(value)
 	}
-	if trialErr != nil {
-		text += "\n" + trialErr.Error()
+	for _, err := range bridge.trialErrors {
+		text += "\n" + err.Error()
 	}
 	text += bridge.activity.summary(t.CWD)
 	calls, errs, refusals := bridge.Counts()
@@ -171,7 +171,7 @@ func (t *CodemodeTool) Execute(ctx context.Context, raw json.RawMessage, progres
 	if outcome.CleanupErr != nil {
 		details["cleanup_error"] = outcome.CleanupErr.Error()
 	}
-	return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: text}}, IsError: outcome.ExitCode != 0 || outcome.TimedOut || outcome.Cancelled || trialErr != nil, Details: details, Context: bridge.Context(), Activity: bridge.activity.result(a.Code, codemodeFailureReason(outcome, int64(timeout/time.Second)))}, nil
+	return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: text}}, IsError: outcome.ExitCode != 0 || outcome.TimedOut || outcome.Cancelled || len(bridge.trialErrors) > 0, Details: details, Context: bridge.Context(), Activity: bridge.activity.result(a.Code, bridge.failureReason(outcome, int64(timeout/time.Second)))}, nil
 }
 
 // CodemodeAdmission checks whether a sandbox permits arbitrary Python execution.

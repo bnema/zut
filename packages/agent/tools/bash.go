@@ -37,6 +37,9 @@ type BashTool struct {
 	Sandbox *Sandbox
 }
 
+// bashTailBytes bounds the end of a truncated output given to codemode.
+const bashTailBytes = 16 * 1024
+
 type bashArgs struct {
 	Command string `json:"command"`
 	Timeout *int64 `json:"timeout"`
@@ -111,6 +114,7 @@ func (t *BashTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 
 	// Writer to both the buffer (trimmed) and progress callback.
 	captured := &bytes.Buffer{}
+	var tail []byte // The last bytes, kept because captured stops at its cap.
 	readerDone := make(chan struct{})
 
 	go func() {
@@ -120,6 +124,9 @@ func (t *BashTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 			n, err := pr.Read(buf)
 			if n > 0 {
 				chunk := buf[:n]
+				if tail = append(tail, chunk...); len(tail) > 2*bashTailBytes {
+					tail = append(tail[:0], tail[len(tail)-bashTailBytes:]...)
+				}
 				if captured.Len() < maxBashBytes {
 					room := maxBashBytes - captured.Len()
 					if n > room {
@@ -202,11 +209,19 @@ func (t *BashTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	}
 
 	timedOut := errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	data := map[string]any{"exit_code": exitCode, "output": trimmed, "timed_out": timedOut}
+	if truncBytes || truncLines {
+		end := string(tail[max(0, len(tail)-bashTailBytes):])
+		if _, rest, ok := strings.Cut(end, "\n"); ok {
+			end = rest
+		}
+		data["truncated"], data["tail"] = true, strings.ToValidUTF8(end, "")
+	}
 	isErr := exitCode != 0 || runCtx.Err() != nil
 	return core.ToolResult{
 		Content: []provider.Content{provider.TextBlock{Text: sb.String()}},
 		IsError: isErr,
-		Data:    map[string]any{"exit_code": exitCode, "output": trimmed, "timed_out": timedOut},
+		Data:    data,
 		Details: map[string]any{
 			"exit_code":        exitCode,
 			"full_output_path": fullPath,

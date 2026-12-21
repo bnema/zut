@@ -371,12 +371,15 @@ type ToolCallView struct {
 	// Activity lists finished nested calls and Running the ones in progress.
 	Activity *provider.ToolActivity
 	Running  []provider.ToolStep
-	// Elapsed and StepElapsed time a running call and its current step.
-	Elapsed     time.Duration
-	StepElapsed time.Duration
-	Timing      *provider.ToolTiming
-	Error       bool
-	Done        bool
+	// StartedAt and StepStartedAt are set by the owner while a call runs;
+	// Elapsed and StepElapsed are what the frame being rendered shows.
+	StartedAt     time.Time
+	StepStartedAt time.Time
+	Elapsed       time.Duration
+	StepElapsed   time.Duration
+	Timing        *provider.ToolTiming
+	Error         bool
+	Done          bool
 
 	// Streaming is true while the model is still typing the tool
 	// call's JSON arguments. The TUI renders a live preview of any
@@ -855,6 +858,7 @@ func hashMessage(m provider.Message) uint64 {
 			if b.IsError {
 				h = fnv64aWriteByte(h, 'E')
 			}
+			h = hashDisplay(h, b.Activity, b.Timing)
 			for _, inner := range b.Content {
 				switch ib := inner.(type) {
 				case provider.TextBlock:
@@ -1173,7 +1177,7 @@ func (v *View) renderMessage(m provider.Message, width int, turnOpen bool) []str
 				if v.toolCallLabels != nil {
 					label = v.toolCallLabels[tr.CallID]
 				}
-				if tr.Activity != nil && isCodemodeTool(v.toolCallNames[tr.CallID]) {
+				if !tr.Activity.Empty() && isCodemodeTool(v.toolCallNames[tr.CallID]) {
 					lines = append(lines, toolHeaderLine(v.Theme, label, codemodeHeaderStats(v.Theme, tr.IsError, tr.Timing), width))
 					body := v.renderCodemodeResult(tr.Activity, v.toolCallArgs[tr.CallID], toolBlocksText(tr.Content), tr.IsError, flatToolBodyRenderWidth(width))
 					lines = append(lines, v.liveRows(body, width)...)
@@ -1250,6 +1254,18 @@ func (v *View) renderToolCallCached(tc ToolCallView, width int, themeKey uint64)
 	return lines
 }
 
+// hashDisplay covers tool metadata that is shown but not part of the content.
+func hashDisplay(h uint64, activity *provider.ToolActivity, timing *provider.ToolTiming) uint64 {
+	if activity != nil {
+		raw, _ := json.Marshal(activity)
+		h = fnv64aWrite(h, raw)
+	}
+	if timing != nil {
+		h = fnv64aWriteUint64(h, uint64(timing.Duration))
+	}
+	return h
+}
+
 func hashLiveTool(tc ToolCallView) uint64 {
 	if tc.Revision != 0 {
 		// Only the clocks change without a new revision.
@@ -1260,6 +1276,12 @@ func hashLiveTool(tc ToolCallView) uint64 {
 		h = fnv64aWrite(h, []byte(s))
 		h = fnv64aWriteByte(h, 0)
 	}
+	h = hashDisplay(h, tc.Activity, tc.Timing)
+	for _, step := range tc.Running {
+		h = fnv64aWrite(h, []byte(step.Name+"\x00"+step.Target))
+	}
+	h = fnv64aWriteUint64(h, uint64(tc.Elapsed/time.Second))
+	h = fnv64aWriteUint64(h, uint64(tc.StepElapsed/time.Second))
 	if tc.Error {
 		h = fnv64aWriteByte(h, 'e')
 	}
@@ -1369,7 +1391,7 @@ func (v *View) renderToolCall(tc ToolCallView, width int) []string {
 	// the target file as soon as it's known, even before the full
 	// JSON arrived.
 	arg := tc.Args
-	if (tc.Name == "codemode" || tc.Name == "python") && tc.RawJSONBuf != "" {
+	if arg == "" && (tc.Name == "codemode" || tc.Name == "python") && tc.RawJSONBuf != "" {
 		arg = ShortArgs(tc.Name, json.RawMessage(tc.RawJSONBuf))
 	}
 	if arg == "" && tc.LivePath != "" {
@@ -1380,7 +1402,7 @@ func (v *View) renderToolCall(tc ToolCallView, width int) []string {
 		if !tc.Done {
 			return v.renderCodemodeLive(tc, label, width)
 		}
-		if tc.Activity != nil {
+		if !tc.Activity.Empty() {
 			lines = append(lines, toolHeaderLine(v.Theme, label, codemodeHeaderStats(v.Theme, tc.Error, tc.Timing), width))
 			body := v.renderCodemodeResult(tc.Activity, json.RawMessage(tc.RawJSONBuf), tc.Result, tc.Error, flatToolBodyRenderWidth(width))
 			return append(lines, v.liveRows(body, width)...)
@@ -2847,13 +2869,18 @@ func toolArgWidth() int {
 func ShortArgs(tool string, raw json.RawMessage) string {
 	width := toolArgWidth()
 	if strings.EqualFold(tool, "codemode") || strings.EqualFold(tool, "python") {
-		if title, _, _ := ExtractPartialStringField(string(raw), "title"); strings.TrimSpace(title) != "" {
-			return truncateWithEllipsis(oneLineToolLabel(title), width)
-		}
-		code, ok, _ := ExtractPartialStringField(string(raw), "code")
 		var obj map[string]any
+		var title, code string
+		ok := false
 		if json.Unmarshal(raw, &obj) == nil {
+			title, _ = obj["title"].(string)
 			code, ok = obj["code"].(string)
+		} else {
+			title, _, _ = ExtractPartialStringField(string(raw), "title")
+			code, ok, _ = ExtractPartialStringField(string(raw), "code")
+		}
+		if strings.TrimSpace(title) != "" && strings.EqualFold(tool, "codemode") {
+			return truncateWithEllipsis(oneLineToolLabel(title), width)
 		}
 		if !ok || strings.TrimSpace(code) == "" {
 			return ""

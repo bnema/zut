@@ -434,7 +434,7 @@ type Interactive struct {
 	portTurnEnd *core.EvTurnEnd
 	toolCalls   map[string]*tui.ToolCallView
 	toolOrder   []string
-	nestedTools map[string]*session.LiveTool
+	nestedTools nestedTools
 	// toolRenderRevision is monotonic for the lifetime of the interactive
 	// view. Per-call counters would let unrelated tools alias the same rendered
 	// cache frame when they reach the same local revision.

@@ -549,6 +549,8 @@ func (t *LiveTool) FinishNestedCall(e core.EvNestedToolResult) {
 	if e.Step != nil {
 		step = *e.Step
 		step.Diff = ""
+	} else if e.IsError || e.Denied {
+		step.Output = NestedDisplayText(e.Summary) // From an older peer.
 	}
 	_, started := t.activeCalls[e.ID]
 	if started {
@@ -578,7 +580,8 @@ func (t *LiveTool) FinishNestedCall(e core.EvNestedToolResult) {
 }
 
 // NestedActivity projects the retained calls for display: the finished ones,
-// the ones still running, and when the latest of those started.
+// the ones still running, and when the latest of those started. Codemode runs
+// one nested call at a time, so one start time is enough.
 func (t *LiveTool) NestedActivity() (done *provider.ToolActivity, running []provider.ToolStep, since time.Time) {
 	done = &provider.ToolActivity{Omitted: t.CallsEarlier}
 	for _, call := range t.Calls {
@@ -589,7 +592,11 @@ func (t *LiveTool) NestedActivity() (done *provider.ToolActivity, running []prov
 		case call.Step != nil:
 			done.Steps = append(done.Steps, *call.Step)
 		default:
-			done.Steps = append(done.Steps, provider.ToolStep{Name: call.Name, Target: call.ArgsSummary, IsError: call.IsError, Denied: call.Denied})
+			step := provider.ToolStep{Name: call.Name, Target: call.ArgsSummary, IsError: call.IsError, Denied: call.Denied}
+			if call.IsError || call.Denied {
+				step.Output = call.Summary
+			}
+			done.Steps = append(done.Steps, step)
 		}
 	}
 	return done, running, since

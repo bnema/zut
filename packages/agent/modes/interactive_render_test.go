@@ -244,7 +244,7 @@ func TestInteractiveNestedToolActivity(t *testing.T) {
 	tc := i.toolCalls["p"]
 	require.Equal(t, []provider.ToolStep{{Name: "bash", Target: "make"}}, tc.Running)
 	now = now.Add(3 * time.Second)
-	view := i.timedToolViewLocked(tc)
+	view := timedToolView(*tc, now)
 	require.Equal(t, 5*time.Second, view.Elapsed)
 	require.Equal(t, 3*time.Second, view.StepElapsed)
 
@@ -258,7 +258,7 @@ func TestInteractiveNestedToolActivity(t *testing.T) {
 	require.Equal(t, "real result", tc.Result)
 	require.Same(t, final, tc.Activity)
 	require.Empty(t, i.nestedTools)
-	require.Zero(t, i.timedToolViewLocked(tc).Elapsed)
+	require.Zero(t, timedToolView(*tc, now).Elapsed)
 }
 
 func TestActivityNestedResultsDoNotCompleteParent(t *testing.T) {

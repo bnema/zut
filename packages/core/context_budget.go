@@ -30,6 +30,8 @@ func projectToolResultMessages(msgs []provider.Message) []provider.Message {
 			if !ok {
 				continue
 			}
+			// Display metadata stays in the durable transcript only.
+			result.Activity = nil
 			if stale[result.CallID] {
 				result.Content = []provider.Content{provider.TextBlock{Text: staleToolResultMarker}}
 				projected[i].Content[j] = result

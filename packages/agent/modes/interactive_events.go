@@ -149,45 +149,8 @@ func (i *Interactive) handleEvent(ev core.AgentEvent) {
 			i.toolOrder = append(i.toolOrder, e.ID)
 			i.stream.Gate(e.ID)
 		}
-	case core.EvToolExecutionStarted:
-		if tc, ok := i.toolCalls[e.ID]; ok && tc.Name == "codemode" {
-			i.nestedToolLocked(e.ID).StartedAt = i.clock()
-		}
-	case core.EvNestedToolStarted:
-		if tc, ok := i.toolCalls[e.ParentID]; ok && !tc.Done {
-			n := i.nestedToolLocked(e.ParentID)
-			target := e.Target
-			if target == "" {
-				target = tui.ShortArgs(e.Name, e.Args)
-			}
-			n.StartNestedCall(e.ID, e.Name, target, i.clock())
-			tc.Activity, tc.Running, _ = n.NestedActivity()
-			i.bumpToolRevisionLocked(tc)
-		}
-	case core.EvNestedToolResult:
-		if tc, ok := i.toolCalls[e.ParentID]; ok && !tc.Done {
-			n := i.nestedToolLocked(e.ParentID)
-			n.FinishNestedCall(e)
-			tc.Activity, tc.Running, _ = n.NestedActivity()
-			i.bumpToolRevisionLocked(tc)
-		}
-	case core.EvToolResult:
-		if tc, ok := i.toolCalls[e.ID]; ok {
-			tc.Done = true
-			tc.Error = e.Result.IsError
-			tc.Preview = ""
-			var text strings.Builder
-			for _, c := range e.Result.Content {
-				if tb, ok := c.(provider.TextBlock); ok {
-					if text.Len() > 0 {
-						text.WriteString("\n")
-					}
-					text.WriteString(tb.Text)
-				}
-			}
-			tc.Result = text.String()
-			tc.Activity, tc.Running, tc.Timing = e.Result.Activity, nil, e.Result.Timing
-			delete(i.nestedTools, e.ID)
+	case core.EvToolExecutionStarted, core.EvNestedToolStarted, core.EvNestedToolResult, core.EvToolResult:
+		if tc := i.nestedTools.apply(ev, func(id string) *tui.ToolCallView { return i.toolCalls[id] }, i.clock); tc != nil {
 			i.bumpToolRevisionLocked(tc)
 		}
 	case core.EvPlanUpdate:
@@ -433,11 +396,12 @@ func (i *Interactive) hydrateLocked(snap session.Snapshot) {
 			tc.Args = tui.ShortArgs(lt.Name, lt.Args)
 		}
 		if lt.Result == nil && (len(lt.Calls) > 0 || !lt.StartedAt.IsZero()) {
-			n := i.nestedToolLocked(lt.ID)
+			tc.StartedAt = lt.StartedAt
+			n := i.nestedTools.get(lt.ID)
 			*n = lt
 			n.Calls = append([]session.NestedCall(nil), lt.Calls...)
 			n.RestoreNestedCalls()
-			tc.Activity, tc.Running, _ = n.NestedActivity()
+			i.nestedTools.show(tc)
 		}
 		if lt.Result != nil {
 			tc.Done = true
@@ -1097,30 +1061,4 @@ func (i *Interactive) showStartupOutput() {
 	}
 	i.mu.Unlock()
 	i.invalidate()
-}
-
-// nestedToolLocked returns the live nested-call state of a running tool.
-func (i *Interactive) nestedToolLocked(id string) *session.LiveTool {
-	if i.nestedTools == nil {
-		i.nestedTools = make(map[string]*session.LiveTool)
-	}
-	if i.nestedTools[id] == nil {
-		i.nestedTools[id] = &session.LiveTool{}
-	}
-	return i.nestedTools[id]
-}
-
-// timedToolViewLocked copies tc for rendering with its current run times.
-func (i *Interactive) timedToolViewLocked(tc *tui.ToolCallView) tui.ToolCallView {
-	view := *tc
-	if n := i.nestedTools[tc.ID]; n != nil && !tc.Done {
-		now := i.clock()
-		if !n.StartedAt.IsZero() {
-			view.Elapsed = now.Sub(n.StartedAt)
-		}
-		if _, running, since := n.NestedActivity(); len(running) > 0 && !since.IsZero() {
-			view.StepElapsed = now.Sub(since)
-		}
-	}
-	return view
 }

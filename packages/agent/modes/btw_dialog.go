@@ -12,7 +12,6 @@ import (
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
-	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 )
 
@@ -58,6 +57,7 @@ type btwDialog struct {
 	// presentation and collapse behavior as the main transcript.
 	theme    tui.Theme
 	toolView *tui.View
+	nested   nestedTools
 
 	// cwd is the working directory used to resolve relative paths
 	// when the user presses Tab on a path-like token in the side-
@@ -613,22 +613,8 @@ func (d *btwDialog) handleAgentEvent(turnIdx int, generation uint64, ev core.Age
 			tool.RawJSONBuf = string(e.Args)
 		}
 		tool.Streaming = false
-	case core.EvToolResult:
-		if tool := findBtwTool(turn, e.ID); tool != nil {
-			tool.Done = true
-			tool.Error = e.Result.IsError
-			var text strings.Builder
-			for _, content := range e.Result.Content {
-				if block, ok := content.(provider.TextBlock); ok {
-					if text.Len() > 0 {
-						text.WriteString("\n")
-					}
-					text.WriteString(block.Text)
-				}
-			}
-			tool.Result = text.String()
-			tool.Activity, tool.Timing = e.Result.Activity, e.Result.Timing
-		}
+	case core.EvToolExecutionStarted, core.EvNestedToolStarted, core.EvNestedToolResult, core.EvToolResult:
+		d.nested.apply(ev, func(id string) *tui.ToolCallView { return findBtwTool(turn, id) }, time.Now)
 	}
 }
 
@@ -688,7 +674,7 @@ func (d *btwDialog) Render(th tui.Theme, width int) []string {
 			out = append(out, "")
 		}
 		for _, tool := range t.Tools {
-			out = append(out, d.toolView.RenderToolCall(tool, width)...)
+			out = append(out, d.toolView.RenderToolCall(timedToolView(tool, time.Now()), width)...)
 		}
 		if t.Assistant != "" {
 			out = append(out, "")
@@ -767,7 +753,7 @@ func (d *btwDialog) CursorPos(width int) (row, col int) {
 			editorOffset++ // main transcript's user-to-tool separator
 		}
 		for _, tool := range t.Tools {
-			editorOffset += len(d.toolView.RenderToolCall(tool, width))
+			editorOffset += len(d.toolView.RenderToolCall(timedToolView(tool, time.Now()), width))
 		}
 		if t.Assistant != "" {
 			editorOffset++ // blank

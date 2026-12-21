@@ -30,6 +30,8 @@ func nestedTarget(args json.RawMessage) string {
 			// zut.cd prefixes commands with their directory.
 			if first, rest, ok := strings.Cut(value, "\n"); ok && strings.HasPrefix(first, "cd ") && strings.HasSuffix(first, " || exit") {
 				value = rest
+			} else if _, rest, ok := strings.Cut(value, `" || exit 1 & `); ok && strings.HasPrefix(value, `cd /d "`) {
+				value = rest
 			}
 		}
 		return headBytes(strings.TrimSpace(value), maxStepTargetBytes)
@@ -40,13 +42,16 @@ func nestedTarget(args json.RawMessage) string {
 // nestedStep projects a finished call onto bounded display metadata. Tools
 // describe changes through the "diff", "added", and "exit_code" detail keys.
 func nestedStep(name string, args json.RawMessage, result ToolResult, denied bool, elapsed time.Duration) provider.ToolStep {
-	step := provider.ToolStep{Name: name, Target: nestedTarget(args), IsError: result.IsError, Denied: denied, DurationMS: elapsed.Milliseconds()}
+	step := provider.ToolStep{Name: name, Target: nestedTarget(args), IsError: result.IsError, Denied: denied, DurationMS: elapsed.Milliseconds(), Files: len(result.Context.Mutates)}
 	if details, ok := result.Details.(map[string]any); ok {
 		if code, ok := details["exit_code"].(int); ok {
 			step.ExitCode = &code
 		}
 		if added, ok := details["added"].(int); ok {
 			step.Added = added
+		}
+		if removed, ok := details["removed"].(int); ok {
+			step.Removed = removed
 		}
 		if diff, ok := details["diff"].(string); ok && strings.HasPrefix(diff, "@@ ") {
 			for line := range strings.Lines(diff) {
@@ -69,6 +74,9 @@ func nestedStep(name string, args json.RawMessage, result ToolResult, denied boo
 func nestedOutput(result ToolResult) string {
 	// Prefer the raw output: a shell result's text also echoes the command.
 	if data, ok := result.Data.(map[string]any); ok {
+		if tail, ok := data["tail"].(string); ok && tail != "" {
+			return tail
+		}
 		if output, ok := data["output"].(string); ok && strings.TrimSpace(output) != "" {
 			return output
 		}

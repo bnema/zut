@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1850,6 +1851,7 @@ func (a *Agent) runOneTool(ctx context.Context, tc provider.ToolCallBlock, tools
 
 func (a *Agent) runOneToolWithDispatcher(ctx context.Context, tc provider.ToolCallBlock, tools Registry, dispatcher *toolEventDispatcher) ToolResult {
 	sink := dispatcher.emit
+	executed := tc.Arguments
 	var inv *nestedInvoker
 	if tc.ID != "" {
 		inv = &nestedInvoker{agent: a, tools: tools, parent: tc, sink: sink}
@@ -1857,10 +1859,17 @@ func (a *Agent) runOneToolWithDispatcher(ctx context.Context, tc provider.ToolCa
 		ctx = withToolCallID(ctx, tc.ID)
 	}
 	res, _ := a.invokeTool(ctx, tc, tools, invokeHooks{
-		started:  func(json.RawMessage) { sink(EvToolExecutionStarted{ID: tc.ID, Name: tc.Name}) },
+		started: func(args json.RawMessage) {
+			executed = args
+			sink(EvToolExecutionStarted{ID: tc.ID, Name: tc.Name})
+		},
 		progress: func(text string) { sink(EvToolProgress{ID: tc.ID, Text: text}) },
 	})
 	a.foldToolUsage(&res, sink)
+	if res.Activity != nil && !bytes.Equal(executed, tc.Arguments) {
+		// A guard rewrote the call: show what ran, not what was asked.
+		res.Activity.Args = executed
+	}
 	if inv != nil {
 		inv.close()
 	}

@@ -31,6 +31,8 @@ type codemodeBridge struct {
 	activity              codemodeActivity
 	trial                 *codemodeTrial
 	trials                int
+	trialErrors           []error
+	exception             codemodeException
 }
 
 func newCodemodeBridge(inv core.NestedInvoker, code string) *codemodeBridge {
@@ -41,7 +43,7 @@ func newCodemodeBridge(inv core.NestedInvoker, code string) *codemodeBridge {
 func (b *codemodeBridge) Counts() (calls, errors, denied int) { return b.calls, b.errors, b.denied }
 func (b *codemodeBridge) Result() json.RawMessage             { return bytes.Clone(b.result) }
 func (b *codemodeBridge) Context() provider.ToolContext {
-	return provider.ToolContext{Reads: slices.Clone(b.ctxMerge.Reads), Discovers: slices.Clone(b.ctxMerge.Discovers), Mutates: slices.Clone(b.ctxMerge.Mutates)}
+	return provider.ToolContext{Reads: slices.Clone(b.ctxMerge.Reads), Discovers: slices.Clone(b.ctxMerge.Discovers), Mutates: b.activity.mutates()}
 }
 
 type codemodeReply struct {
@@ -287,6 +289,8 @@ func (b *codemodeBridge) handle(ctx context.Context, line []byte) codemodeReply 
 	case "cd":
 		b.activity.dir = p.Path
 		return codemodeReply{Result: struct{}{}}
+	case "exception":
+		return b.reportException(req.Params)
 	case "trial_begin":
 		return b.beginTrial()
 	case "trial_end":
@@ -454,11 +458,6 @@ func (b *codemodeBridge) mergeContext(c provider.ToolContext) {
 	for _, v := range c.Discovers {
 		if !slices.Contains(b.ctxMerge.Discovers, v) {
 			b.ctxMerge.Discovers = append(b.ctxMerge.Discovers, v)
-		}
-	}
-	for _, v := range c.Mutates {
-		if !slices.Contains(b.ctxMerge.Mutates, v) {
-			b.ctxMerge.Mutates = append(b.ctxMerge.Mutates, v)
 		}
 	}
 }

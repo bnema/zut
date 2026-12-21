@@ -70,3 +70,20 @@ func TestToolActivityPersistence(t *testing.T) {
 		t.Fatalf("message = %+v, %v", message, err)
 	}
 }
+
+func TestToolActivityIsNotSentToProviders(t *testing.T) {
+	messages := []provider.Message{{Role: provider.RoleTool, Content: []provider.Content{
+		provider.ToolResultBlock{CallID: "c", Content: []provider.Content{provider.TextBlock{Text: "ok"}},
+			Activity: &provider.ToolActivity{Steps: []provider.ToolStep{{Name: "bash", Output: "display-only-sentinel"}}}},
+	}}}
+	raw, err := json.Marshal(projectToolResultMessages(messages))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "display-only-sentinel") {
+		t.Fatalf("activity reached the provider request: %s", raw)
+	}
+	if messages[0].Content[0].(provider.ToolResultBlock).Activity == nil {
+		t.Fatal("projection changed the durable transcript")
+	}
+}

@@ -33,11 +33,11 @@ type editArgs struct {
 	Edits []editOp `json:"edits"`
 }
 
-const editSchema = `{"type":"object","properties":{"path":{"type":"string","description":"File to modify, given as an absolute path or one relative to the working directory."},"edits":{"type":"array","description":"A set of non-overlapping substitutions, all located in the file content as it existed before this call.","items":{"type":"object","properties":{"oldText":{"type":"string","description":"A verbatim excerpt from the file being modified with enough surrounding text to identify exactly one location, without intersecting another edit."},"newText":{"type":"string","description":"Content that will replace the matched excerpt."},"replaceAll":{"type":"boolean","description":"Replace every occurrence of oldText instead of requiring exactly one."}},"required":["oldText","newText"]}}},"required":["path","edits"]}`
+const editSchema = `{"type":"object","properties":{"path":{"type":"string","description":"File to modify, given as an absolute path or one relative to the working directory."},"edits":{"type":"array","description":"A set of non-overlapping substitutions, all located in the file content as it existed before this call.","items":{"type":"object","properties":{"oldText":{"type":"string","description":"A verbatim excerpt from the file being modified with enough surrounding text to identify exactly one location unless replaceAll is true, without intersecting another edit."},"newText":{"type":"string","description":"Content that will replace the matched excerpt."},"replaceAll":{"type":"boolean","description":"Replace every occurrence of oldText instead of requiring exactly one."}},"required":["oldText","newText"]}}},"required":["path","edits"]}`
 
 func (t *EditTool) Name() string { return "edit" }
 func (t *EditTool) Description() string {
-	return "Apply exact substitutions to an existing file. Inspect that file before editing and take every oldText directly from its current contents. Use a verbatim excerpt with enough surrounding text to identify exactly one location; choose write when replacing most or all of a file. Keep each substitution as small as the requested change allows: replace only the lines that actually change plus the minimal surrounding text needed for a unique match."
+	return "Apply exact substitutions to an existing file. Inspect that file before editing and take every oldText directly from its current contents. Use a verbatim excerpt with enough surrounding text to identify exactly one location, or set replaceAll to change every occurrence; choose write when replacing most or all of a file. Keep each substitution as small as the requested change allows: replace only the lines that actually change plus the minimal surrounding text needed for a unique match."
 }
 func (t *EditTool) Schema() json.RawMessage { return json.RawMessage(editSchema) }
 
@@ -67,6 +67,9 @@ func (t *EditTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	}
 	plan, err := t.plan(raw)
 	if err != nil {
+		return core.ToolResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
 		return core.ToolResult{}, err
 	}
 	if err := os.WriteFile(plan.path, plan.final, 0o644); err != nil {
@@ -160,6 +163,13 @@ func (t *EditTool) plan(raw json.RawMessage) (editPlan, error) {
 			return editPlan{}, fmt.Errorf("edits overlap; merge them into one edit")
 		}
 	}
+	size := len(body)
+	for _, s := range spans {
+		size += len(s.replacement) - (s.end - s.start)
+	}
+	if size > maxEditedBytes {
+		return editPlan{}, fmt.Errorf("the edited file would exceed %d MiB", maxEditedBytes>>20)
+	}
 	var out strings.Builder
 	prev := 0
 	for _, s := range spans {
@@ -189,6 +199,9 @@ func (t *EditTool) plan(raw json.RawMessage) (editPlan, error) {
 	}
 	return editPlan{path: path, final: final, result: result}, nil
 }
+
+// maxEditedBytes bounds the result, which replaceAll can expand greatly.
+const maxEditedBytes = 32 * 1024 * 1024
 
 const maxReportedMatchLines = 5
 
@@ -363,47 +376,89 @@ type diffOp struct {
 	line string
 }
 
+// maxDiffCells bounds the comparison table. Larger changes are shown as a
+// whole removal and addition.
+const maxDiffCells = 4_000_000
+
 func diffLines(a, b []string) []diffOp {
-	// LCS table.
+	head := 0
+	for head < len(a) && head < len(b) && a[head] == b[head] {
+		head++
+	}
+	tail := 0
+	for tail < len(a)-head && tail < len(b)-head && a[len(a)-1-tail] == b[len(b)-1-tail] {
+		tail++
+	}
+	ops := make([]diffOp, 0, max(len(a), len(b)))
+	for _, line := range a[:head] {
+		ops = append(ops, diffOp{' ', line})
+	}
+	ops = append(ops, diffMiddle(a[head:len(a)-tail], b[head:len(b)-tail])...)
+	for _, line := range a[len(a)-tail:] {
+		ops = append(ops, diffOp{' ', line})
+	}
+	return ops
+}
+
+func diffMiddle(a, b []string) []diffOp {
 	m, n := len(a), len(b)
-	dp := make([][]int, m+1)
+	ops := make([]diffOp, 0, m+n)
+	if m == 0 || n == 0 || m > maxDiffCells/n {
+		for _, line := range a {
+			ops = append(ops, diffOp{'-', line})
+		}
+		for _, line := range b {
+			ops = append(ops, diffOp{'+', line})
+		}
+		return ops
+	}
+	// LCS table.
+	dp := make([][]int32, m+1)
 	for i := range dp {
-		dp[i] = make([]int, n+1)
+		dp[i] = make([]int32, n+1)
 	}
 	for i := 0; i < m; i++ {
 		for j := 0; j < n; j++ {
 			if a[i] == b[j] {
 				dp[i+1][j+1] = dp[i][j] + 1
-			} else if dp[i+1][j] >= dp[i][j+1] {
-				dp[i+1][j+1] = dp[i+1][j]
 			} else {
-				dp[i+1][j+1] = dp[i][j+1]
+				dp[i+1][j+1] = max(dp[i+1][j], dp[i][j+1])
 			}
 		}
 	}
-	// Backtrack.
-	var ops []diffOp
+	// Backtrack, then restore the order.
 	i, j := m, n
-	for i > 0 && j > 0 {
-		if a[i-1] == b[j-1] {
-			ops = append([]diffOp{{' ', a[i-1]}}, ops...)
+	for i > 0 || j > 0 {
+		switch {
+		case i > 0 && j > 0 && a[i-1] == b[j-1]:
+			ops = append(ops, diffOp{' ', a[i-1]})
 			i--
 			j--
-		} else if dp[i][j-1] >= dp[i-1][j] {
-			ops = append([]diffOp{{'+', b[j-1]}}, ops...)
+		case i == 0 || j > 0 && dp[i][j-1] >= dp[i-1][j]:
+			ops = append(ops, diffOp{'+', b[j-1]})
 			j--
-		} else {
-			ops = append([]diffOp{{'-', a[i-1]}}, ops...)
+		default:
+			ops = append(ops, diffOp{'-', a[i-1]})
 			i--
 		}
 	}
-	for i > 0 {
-		ops = append([]diffOp{{'-', a[i-1]}}, ops...)
-		i--
-	}
-	for j > 0 {
-		ops = append([]diffOp{{'+', b[j-1]}}, ops...)
-		j--
-	}
+	slices.Reverse(ops)
 	return ops
+}
+
+// countLineChanges counts the lines a diff between two contents would show.
+func countLineChanges(before, after string) (added, removed int) {
+	for _, op := range diffLines(contentLines(before), contentLines(after)) {
+		switch op.kind {
+		case '+':
+			added++
+		case '-':
+			removed++
+		}
+	}
+	return added, removed
+}
+
+func contentLines(s string) []string {
+	return dropPhantomLine(diffSplitLines(normalizeLineEndings(s)))
 }

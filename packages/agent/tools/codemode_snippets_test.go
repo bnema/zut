@@ -230,16 +230,17 @@ func TestCodemodeProjectIDSharedByWorktrees(t *testing.T) {
 	}
 	repo := t.TempDir()
 	linked := filepath.Join(t.TempDir(), "linked")
+	ctx := withToolEnv(context.Background(), os.Environ())
 	for _, args := range [][]string{
-		{"init", "-q"},
-		{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "init"},
-		{"worktree", "add", "-q", linked},
+		{"init", "-q", "-b", "main"},
+		{"-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "init"},
+		{"worktree", "add", "-q", "-b", "linked", linked},
 	} {
-		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+		// The production helper ignores the user's Git configuration and hooks.
+		if out, err := createWorktreeGitOutput(ctx, repo, args...); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
-	ctx := withToolEnv(context.Background(), os.Environ())
 	id := codemodeProjectID(ctx, repo)()
 	if got := codemodeProjectID(ctx, linked)(); got != id {
 		t.Fatalf("worktree id %q, repository id %q", got, id)

@@ -311,7 +311,7 @@ func TestASTApplyRewriteValidatesAllBeforeWriting(t *testing.T) {
 	if err := os.WriteFile(second, []byte("changed"), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&ASTTool{Env: os.Environ()}).applyRewrite(changes); err == nil || !strings.Contains(err.Error(), "changed while applying") {
+	if _, err := (&ASTTool{Env: os.Environ()}).applyRewrite(changes); err == nil || !strings.Contains(err.Error(), "changed while applying") {
 		t.Fatalf("error = %v", err)
 	}
 	if got, _ := os.ReadFile(first); string(got) != "old" {
@@ -320,7 +320,7 @@ func TestASTApplyRewriteValidatesAllBeforeWriting(t *testing.T) {
 	if err := os.WriteFile(second, []byte("old"), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	if err := (&ASTTool{Env: os.Environ()}).applyRewrite(changes); err != nil {
+	if _, err := (&ASTTool{Env: os.Environ()}).applyRewrite(changes); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(first); string(got) != "new" {

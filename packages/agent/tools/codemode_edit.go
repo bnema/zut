@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/bnema/zut/packages/core"
@@ -17,19 +16,16 @@ func (b *codemodeBridge) invoke(ctx context.Context, name string, args json.RawM
 	if b.calls >= codemodeMaxCalls {
 		return codemodeFailure("limit", fmt.Sprintf("codemode permits at most %d tool calls", codemodeMaxCalls))
 	}
+	if err := ctx.Err(); err != nil {
+		return codemodeFailure("closed", err.Error())
+	}
 	b.calls++
 	trial := 0
 	if b.trial != nil {
 		trial = b.trial.id
-		if tool, err := b.inv.Tools().Get(name); err == nil {
-			b.trial.snapshot(ctx, tool, b.cwd, args)
-		}
 	}
-	out := b.inv.Invoke(ctx, name, args)
+	out := b.inv.Invoke(core.WithNestedCheck(ctx, b.checkExecution(ctx)), name, args)
 	b.activity.record(out, trial)
-	if b.trial != nil {
-		b.trial.noteMutations(out.Result.Context.Mutates)
-	}
 	text := codemodeText(out.Result.Content)
 	if out.Denied {
 		b.denied++
@@ -68,12 +64,15 @@ func (b *codemodeBridge) editFiles(ctx context.Context, files []editArgs) codemo
 	seen := make(map[string]bool, len(files))
 	var problems []string
 	for i, file := range files {
-		if path := filepath.Clean(file.Path); seen[path] {
+		if err := ctx.Err(); err != nil {
+			return codemodeFailure("closed", err.Error())
+		}
+		target := codemodeResolve(b.cwd, file.Path)
+		if seen[target] {
 			problems = append(problems, fmt.Sprintf("%s: listed twice; merge its edits", file.Path))
 			continue
-		} else {
-			seen[path] = true
 		}
+		seen[target] = true
 		raw, err := json.Marshal(file)
 		if err != nil {
 			return codemodeFailure("bad_request", err.Error())

@@ -480,12 +480,14 @@ func (rt *subagentRuntime) buildResidentChildSpec(_ context.Context, request too
 		}
 	}
 	childTools = expandWebCapabilityTools(childTools, allTools, permitted)
-	_, offered := catalogue["codemode"]
+	// A jailed parent cannot run codemode, so it cannot hand it out either.
+	parent, ok := catalogue["codemode"].(*tools.CodemodeTool)
+	offered := ok && tools.CodemodeAdmission(parent.Sandbox) == nil
 	_, available := resolved.ToolRegistry["codemode"]
 	// Codemode composes the child's own tools and gives Python the same host
 	// access as bash, so it follows bash, edit, and write instead of being
 	// declared by each profile.
-	if offered && available && permitted("codemode") && toolListContains(childTools, "bash") && toolListContains(childTools, "edit") && toolListContains(childTools, "write") {
+	if offered && available && permitted("codemode") && codemodeChildTools(childTools) {
 		childTools = append(childTools, "codemode")
 	}
 	spec.Tools = childTools

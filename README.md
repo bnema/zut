@@ -318,14 +318,20 @@ non-import code line and line count). While the program runs, its steps appear
 with their duration: files read, files edited with `+added -removed`, commands.
 A finished program folds to a one-line summary; failed steps stay open with the
 end of their output, and a failed program says how many files stay changed.
-`ctrl+o` shows every step with its diff, the Python code, and the output sent to
-the agent. Steps are saved with the session (at most 100 steps and 64 KiB of
-diffs) and never sent to the model. A warning appears when the code seems to
+`ctrl+o` shows the recorded steps with their diffs, the Python code that ran, and
+the output sent to the agent. At most 100 steps are kept, with 8 KiB of diff per
+step and 64 KiB in total; the display says when steps are missing. A program that
+made no zut call shows its plain output. A warning appears when the code seems to
 write files or start processes without zut; this is a text match and can miss
 cases.
 
-Every result also lists for the model the files changed through zut, with line
-counts and LSP diagnostics, even when the program crashed or timed out.
+Steps are never sent to the model, but they are saved in the session file and
+included in session exports. They can hold paths, commands, diffs, and the output
+of failed calls, so review an export before sharing it.
+
+Every result also lists for the model the files changed through zut (the first
+50), even when the program crashed or timed out. Line counts and LSP diagnostics
+appear when the tool that made the change reports them.
 
 The Python API is available as `zut` (also via `import zut`):
 
@@ -335,14 +341,18 @@ The Python API is available as `zut` (also via `import zut`):
   failure part-way stops there and names the files already changed. `"all"`
   replaces every occurrence.
 - `zut.sh(command, timeout=120, tail=None)` runs `bash` and returns `.code`,
-  `.output`, and `.timed_out`. It is false on failure instead of raising; printing
-  it shows the last `tail` lines and the exit code.
+  `.output`, `.truncated`, and `.timed_out`. It is false on failure instead of
+  raising; printing it shows the last `tail` lines and the exit code. Long output
+  keeps its beginning and its last 16 KiB.
 - `zut.cd(path)` sets the directory for later zut file, search, and `bash` calls
   and for Python file access. It lasts until the program ends.
 - `with zut.trial():` restores files changed by `edit`, `write`, and `ast` calls
-  when the block ends, including after a crash or timeout. It does not undo shell
-  commands or direct Python writes, and overwrites anything else written to the
-  same files meanwhile.
+  when the block ends, including after a crash or timeout. A file that could not
+  be restored makes the whole result an error. Calls whose changes cannot be
+  undone (LSP edits, dangling symlinks, special files, more than 64 MiB of
+  originals) are refused inside the block. A trial does not undo shell commands or
+  direct Python writes, covers calls from every thread, and overwrites anything
+  else written to the same files meanwhile.
 - `zut.call(name, /, check=True, **args)` returns a `ToolResult` with `.text`,
   `.data`, `.is_error`, and `.id`. `name` is positional-only; `check` is reserved,
   not forwarded as a tool argument.
@@ -361,7 +371,8 @@ The Python API is available as `zut` (also via `import zut`):
   (descriptions: 1 KiB). `zut.snippets()` lists names, descriptions and timestamps;
   `zut.snippet(name)` reads code; `zut.delete_snippet(name)` removes it.
   `zut.run_snippet(name, **inputs)` executes in fresh globals containing `zut`,
-  each input as a variable, and an `inputs` dict, returning the snippet's `result` variable (or `None`).
+  an `inputs` dict, and each input as a variable (except the reserved `zut`,
+  `inputs`, `result`, and `__name__`), returning the snippet's `result` variable (or `None`).
   Nested calls retain the same limits and guards. Storage operations require
   unrestricted, unjailed admission and reject symlink escapes. Search includes
   saved snippets (`kind: "snippet"`) and tools (`kind: "tool"`), retaining its
@@ -397,7 +408,8 @@ Codemode has the same unrestricted host filesystem, network, and process access
 as `python`; it is not a sandbox. It is unavailable while jailed, with restricted
 permissions, in packaged agents, or in a strict orchestrator. Sub-agents receive
 it when the parent session has it and their own tools include `bash`, `edit`, and
-`write`; their MCP tools stay directly callable.
+`write`, unless the parent is jailed. As with their other tools, sub-agents run
+without per-call confirmation. Their MCP tools stay directly callable.
 
 ### Advisor
 

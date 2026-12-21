@@ -300,7 +300,7 @@ func (i *Interactive) buildChatLocked(cols int) []string {
 				break
 			}
 			if tc, ok := i.toolCalls[id]; ok {
-				i.view.ToolCalls = append(i.view.ToolCalls, i.timedToolViewLocked(tc))
+				i.view.ToolCalls = append(i.view.ToolCalls, timedToolView(*tc, i.clock()))
 			}
 		}
 	}

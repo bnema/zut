@@ -15,6 +15,9 @@ import (
 )
 
 type invokeHooks struct {
+	// check can refuse the call after guards ran, on the arguments that will
+	// be executed.
+	check    func(Tool, json.RawMessage) error
 	started  func(json.RawMessage)
 	progress func(string)
 }
@@ -84,6 +87,14 @@ func (a *Agent) invokeTool(ctx context.Context, tc provider.ToolCallBlock, tools
 
 	// Tool panics are recovered by the invocation-level defer above so
 	// guard, lookup, progress, and Execute panics all receive timing.
+	if hooks.check != nil {
+		if err := hooks.check(tool, args); err != nil {
+			return ToolResult{
+				Content: []provider.Content{provider.TextBlock{Text: err.Error()}},
+				IsError: true,
+			}, denied
+		}
+	}
 	if hooks.started != nil {
 		hooks.started(args)
 	}
@@ -134,6 +145,15 @@ type NestedInvoker interface {
 }
 
 type nestedInvokerKey struct{}
+
+type nestedCheckKey struct{}
+
+// WithNestedCheck makes nested calls run check right before execution. It sees
+// the arguments left by guards, which may differ from the requested ones, and
+// refuses the call by returning an error.
+func WithNestedCheck(ctx context.Context, check func(Tool, json.RawMessage) error) context.Context {
+	return context.WithValue(ctx, nestedCheckKey{}, check)
+}
 
 type toolCallIDKey struct{}
 
@@ -377,7 +397,9 @@ func (n *nestedInvoker) Invoke(ctx context.Context, name string, args json.RawMe
 	id := n.parent.ID + "/" + strconv.FormatUint(n.counter.Add(1), 10)
 	call := provider.ToolCallBlock{ID: id, Name: name, Arguments: args, Origin: n.parent.Origin}
 	effective := args
+	check, _ := ctx.Value(nestedCheckKey{}).(func(Tool, json.RawMessage) error)
 	result, denied := n.agent.invokeTool(withNestedInvoker(ctx, nil), call, n.tools, invokeHooks{
+		check: check,
 		// These are the normalized arguments after guard rewrites and empty -> {}.
 		started: func(executed json.RawMessage) {
 			effective = executed

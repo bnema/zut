@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,6 +52,7 @@ func (t *WriteTool) Execute(ctx context.Context, raw json.RawMessage, progress f
 		return core.ToolResult{}, err
 	}
 
+	previous, readErr := os.ReadFile(path)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return core.ToolResult{}, err
 	}
@@ -75,9 +78,12 @@ func (t *WriteTool) Execute(ctx context.Context, raw json.RawMessage, progress f
 			"path":        path,
 			"bytes":       len(a.Content),
 			"total_lines": totalLines,
-			"added":       totalLines,
 			"start_line":  1,
 		},
+	}
+	if readErr == nil || errors.Is(readErr, fs.ErrNotExist) {
+		details := result.Details.(map[string]any)
+		details["added"], details["removed"] = countLineChanges(string(previous), a.Content)
 	}
 	if t.LSPDiagnostics {
 		attachWriteDiagnostics(ctx, t.CWD, path, t.LSP, &result)

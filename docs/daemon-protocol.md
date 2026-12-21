@@ -420,3 +420,28 @@ documented in `docs/rpc.md`.
 Unknown agent event kinds are ignorable and still advance the subscription sequence. Protocol version mismatches fail at hello; run `zut daemon restart` after upgrading.
 
 `zut daemon stop` and `zut daemon restart` negotiate the running daemon’s hello version solely to send `daemon_stop`, including older-protocol daemons. Normal session connections still require the current protocol version. Shutdown waits for the daemon lock to be released before restart.
+
+### Live nested calls
+
+Live tool snapshots may additionally include `calls`, an optional array of at
+most eight recent nested-call display records: `id`, `name`, optional
+`args_summary`, legacy `args`, `done`, `is_error`, `denied`, and `summary`.
+Optional `started_at` times a call, and optional `step` describes a finished one:
+`name`, `target`, `is_error`, `denied`, `duration_ms`, `exit_code`, `added`,
+`removed`, and the bounded end of a failed call's `output`. A live tool may also
+carry `started_at`.
+New snapshots omit raw `args`; `args_summary` and `summary` are capped at 200
+bytes at a UTF-8 boundary. Started calls have no `done` field; results update the
+same ID while it remains in the tail. Denied-before-start calls may have no args.
+Optional `calls_total`, `calls_running`, `calls_errors` (excluding denials),
+`calls_denied`, and `calls_earlier` counters describe all calls, including those
+outside the tail. Optional `calls_active` lists running IDs, including those no
+longer in the tail, so clients can correlate later results after reconnecting.
+The legacy `nested` strings remain available as a bounded eight-entry tail.
+Neither field changes model-visible tool results.
+
+The typed `nested_tool_started` event value also carries an optional `Target`, and
+`nested_tool_result` an optional `Step` that includes the bounded diff. A finished
+tool result carries optional `Activity`: the retained steps, the totals of the
+changes that remain, and why the program stopped. Peers must tolerate their
+absence.

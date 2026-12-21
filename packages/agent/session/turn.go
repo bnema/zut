@@ -619,6 +619,16 @@ func (c *Controller) tool(id string) *LiveTool {
 	c.turn.live.Tools = append(c.turn.live.Tools, LiveTool{ID: id})
 	return &c.turn.live.Tools[len(c.turn.live.Tools)-1]
 }
+
+// freshTool returns the entry for a call being made. Providers may reuse an ID
+// in a later round, so a finished entry starts over.
+func (c *Controller) freshTool(id string) *LiveTool {
+	t := c.tool(id)
+	if t.Result != nil {
+		*t = LiveTool{ID: id}
+	}
+	return t
+}
 func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 	before := c.turn.projection
 	switch e := ev.(type) {
@@ -637,7 +647,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 			c.turn.projection.Activity = Activity{Kind: "streaming", Since: c.deps.Clock()}
 		}
 	case core.EvToolUseStart:
-		t := c.tool(e.ID)
+		t := c.freshTool(e.ID)
 		t.Name = e.Name
 		t.State = "composing"
 	case core.EvToolUseArgs:
@@ -646,7 +656,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 	case core.EvToolUseEnd:
 		c.tool(e.ID).State = "pending"
 	case core.EvToolCall:
-		t := c.tool(e.ID)
+		t := c.freshTool(e.ID)
 		t.Name = e.Name
 		t.Args = append([]byte(nil), e.Args...)
 		t.State = "pending"

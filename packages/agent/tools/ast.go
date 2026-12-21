@@ -95,8 +95,13 @@ func (t *ASTTool) Execute(ctx context.Context, raw json.RawMessage, _ func(strin
 	if args.Rewrite == "" {
 		return plan.result, nil
 	}
-	if err := t.applyRewrite(plan.changes); err != nil {
-		return core.ToolResult{}, err
+	if written, err := t.applyRewrite(plan.changes); err != nil {
+		if len(written) == 0 {
+			return core.ToolResult{}, err
+		}
+		failed := toolErr(fmt.Sprintf("%v (already written: %s)", err, strings.Join(written, ", ")))
+		failed.Context.Mutates = written
+		return failed, nil
 	}
 	if t.LSPDiagnostics {
 		attachMutationDiagnostics(ctx, t.CWD, plan.result.Context.Mutates, t.LSP, &plan.result)
@@ -104,12 +109,13 @@ func (t *ASTTool) Execute(ctx context.Context, raw json.RawMessage, _ func(strin
 	return plan.result, nil
 }
 
-func (t *ASTTool) applyRewrite(changes []astChange) error {
+// applyRewrite returns the files written, also when a later one fails.
+func (t *ASTTool) applyRewrite(changes []astChange) ([]string, error) {
 	// Validate the entire plan before starting any writes, so a stale plan
 	// is rejected without touching any file.
 	for _, change := range changes {
 		if _, err := t.validateASTChange(change); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	var written []string
@@ -121,14 +127,11 @@ func (t *ASTTool) applyRewrite(changes []astChange) error {
 			err = writeASTChange(target, change)
 		}
 		if err != nil {
-			if len(written) == 0 {
-				return err
-			}
-			return fmt.Errorf("%w (already written: %s)", err, strings.Join(written, ", "))
+			return written, err
 		}
 		written = append(written, change.path)
 	}
-	return nil
+	return written, nil
 }
 
 // validateASTChange resolves the file that will be replaced, checks it

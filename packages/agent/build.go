@@ -1610,7 +1610,8 @@ func maybeAddCodemodeTool(reg core.Registry, args Args, cwd string, sandbox *too
 		return false
 	}
 	cm := &tools.CodemodeTool{CWD: cwd, Env: args.Env, Sandbox: sandbox, Interpreter: cfg.PythonInterpreter, SnippetHome: config.ZutHome}
-	if args.mcpManager != nil && mcpAllowed(args) {
+	// A child lists its own MCP tools directly.
+	if args.mcpManager != nil && mcpAllowed(args) && !args.ResidentChild {
 		cm.MCPServers = func() map[string]int {
 			counts := map[string]int{}
 			// Status locks each server and reflects background startup/list changes.
