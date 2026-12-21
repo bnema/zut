@@ -427,8 +427,8 @@ Live tool snapshots may additionally include `calls`, an optional array of at
 most eight recent nested-call display records: `id`, `name`, optional
 `args_summary`, legacy `args`, `done`, `is_error`, `denied`, and `summary`.
 Optional `started_at` times a call, and optional `step` describes a finished one:
-`name`, `target`, `is_error`, `denied`, `duration_ms`, `exit_code`, `added`,
-`removed`, and the bounded end of a failed call's `output`. A live tool may also
+`name`, `target`, `dir`, `is_error`, `denied`, `duration_ms`, `exit_code`,
+`files`, `added`, `removed`, and the bounded end of a failed call's `output`. A live tool may also
 carry `started_at`.
 New snapshots omit raw `args`; `args_summary` and `summary` are capped at 200
 bytes at a UTF-8 boundary. Started calls have no `done` field; results update the
@@ -442,6 +442,7 @@ Neither field changes model-visible tool results.
 
 The typed `nested_tool_started` event value also carries an optional `Target`, and
 `nested_tool_result` an optional `Step` that includes the bounded diff. A finished
-tool result carries optional `Activity`: the retained steps, the totals of the
+tool result carries optional `Activity`: the retained steps (with `diff`, and
+`reverted` for changes a trial undid), the totals of the
 changes that remain, and why the program stopped. Peers must tolerate their
 absence.

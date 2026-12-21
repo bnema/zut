@@ -274,6 +274,7 @@ func TestCodemodeFailureReasonIsNotHidden(t *testing.T) {
 	children = append(children, &BashTool{CWD: dir, Env: os.Environ()})
 	for _, tc := range []struct{ code, want string }{
 		{"zut.sh('exit 3')\nraise ValueError('unrelated')", "ValueError: unrelated"},
+		{"zut.sh('exit 3')\nraise SystemExit(7)", "exit 7"},
 		{"zut.tools.bash(command='exit 3', timeout=5)", ""},
 		{"try:\n    zut.tools.read(path='absent')\nfinally:\n    zut.tools.read(path='a.txt')", "ToolError"},
 	} {

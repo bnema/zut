@@ -179,3 +179,27 @@ func TestCodemodeCacheFollowsActivity(t *testing.T) {
 func TestCodemodeEmptyActivityFallsBack(t *testing.T) {
 	requireCodemodeRows(t, codemodeRows(t, &View{}, &provider.ToolActivity{}, false, 80), []string{"raw output"}, nil)
 }
+
+func TestCodemodeFoldedFailuresNameTheirDirectory(t *testing.T) {
+	failed := provider.ToolStep{Name: "bash", Target: "make", IsError: true, Output: "no"}
+	one, two := failed, failed
+	one.Dir, two.Dir = "/one", "/two"
+	requireCodemodeRows(t, codemodeRows(t, &View{}, &provider.ToolActivity{Steps: []provider.ToolStep{one, two}}, false, 80),
+		[]string{"in /one", "make", "in /two", "make"}, nil)
+}
+
+func TestCodemodeSourceKeepsSpaces(t *testing.T) {
+	code := "x = '" + strings.Repeat("a  b ", 30) + "'"
+	var joined strings.Builder
+	for _, row := range (&View{Theme: Dark}).codemodeSource(code, 40) {
+		joined.WriteString(strings.TrimPrefix(stripANSI(row), "    ")[5:])
+	}
+	if joined.String() != code {
+		t.Fatalf("source = %q", joined.String())
+	}
+}
+
+func TestCodemodeShowsRewrittenProgram(t *testing.T) {
+	activity := &provider.ToolActivity{Args: json.RawMessage(`{"title":"What really ran","code":"y"}`)}
+	requireCodemodeRows(t, codemodeRows(t, &View{}, activity, false, 80), []string{"codemode What really ran"}, []string{"Fix the separator"})
+}

@@ -284,6 +284,7 @@ func (d *btwDialog) OpenPort(th tui.Theme, client SessionClient, spec session.Cr
 	d.lineInput = lineInput
 	d.toolView = &tui.View{Theme: th}
 	d.turns = nil
+	d.nested = nil
 	d.loading = false
 	d.cancel = nil
 	d.activity = agentActivity{}
@@ -413,6 +414,7 @@ func (d *btwDialog) Close() {
 	d.generation++
 	d.active = false
 	d.turns = nil
+	d.nested = nil
 	d.editor = nil
 	d.loading = false
 	d.activity = agentActivity{}
@@ -635,6 +637,12 @@ func (d *btwDialog) completeTurn(idx int, generation uint64, errMsg string) {
 		return
 	}
 	d.turns[idx].Err = errMsg
+	// A tool cut short by the end of the turn gets no result: stop its clock.
+	d.nested = nil
+	for j := range d.turns[idx].Tools {
+		tool := &d.turns[idx].Tools[j]
+		tool.Running, tool.StartedAt, tool.StepStartedAt = nil, time.Time{}, time.Time{}
+	}
 	d.loading = false
 	d.activity = agentActivity{}
 	d.cancel = nil

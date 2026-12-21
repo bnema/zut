@@ -26,7 +26,7 @@ type ToolActivity struct {
 
 // Empty reports whether there is nothing to display.
 func (a *ToolActivity) Empty() bool {
-	return a == nil || len(a.Steps) == 0 && a.Omitted == 0 && !a.Untracked && a.Error == ""
+	return a == nil || len(a.Steps) == 0 && a.Omitted == 0 && !a.Untracked && a.Error == "" && len(a.Args) == 0
 }
 
 // ToolStep describes one finished nested call.

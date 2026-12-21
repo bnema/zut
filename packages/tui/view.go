@@ -1178,6 +1178,7 @@ func (v *View) renderMessage(m provider.Message, width int, turnOpen bool) []str
 					label = v.toolCallLabels[tr.CallID]
 				}
 				if !tr.Activity.Empty() && isCodemodeTool(v.toolCallNames[tr.CallID]) {
+					label = codemodeLabel(label, tr.Activity)
 					lines = append(lines, toolHeaderLine(v.Theme, label, codemodeHeaderStats(v.Theme, tr.IsError, tr.Timing), width))
 					body := v.renderCodemodeResult(tr.Activity, v.toolCallArgs[tr.CallID], toolBlocksText(tr.Content), tr.IsError, flatToolBodyRenderWidth(width))
 					lines = append(lines, v.liveRows(body, width)...)
@@ -1403,6 +1404,7 @@ func (v *View) renderToolCall(tc ToolCallView, width int) []string {
 			return v.renderCodemodeLive(tc, label, width)
 		}
 		if !tc.Activity.Empty() {
+			label = codemodeLabel(label, tc.Activity)
 			lines = append(lines, toolHeaderLine(v.Theme, label, codemodeHeaderStats(v.Theme, tc.Error, tc.Timing), width))
 			body := v.renderCodemodeResult(tc.Activity, json.RawMessage(tc.RawJSONBuf), tc.Result, tc.Error, flatToolBodyRenderWidth(width))
 			return append(lines, v.liveRows(body, width)...)

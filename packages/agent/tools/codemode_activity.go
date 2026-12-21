@@ -158,7 +158,7 @@ func (a *codemodeActivity) mutates() []string {
 	return paths
 }
 
-// result builds the persisted display record. failure is the reason the
+// result builds the persisted display record; core drops it when empty. failure is the reason the
 // program stopped, or empty when it succeeded.
 func (a *codemodeActivity) result(code, failure string) *provider.ToolActivity {
 	activity := &provider.ToolActivity{
@@ -168,9 +168,6 @@ func (a *codemodeActivity) result(code, failure string) *provider.ToolActivity {
 	}
 	for _, step := range a.steps {
 		activity.Steps = append(activity.Steps, step.ToolStep)
-	}
-	if activity.Empty() {
-		return nil
 	}
 	return activity
 }
@@ -198,7 +195,8 @@ func (b *codemodeBridge) failureReason(outcome pythonExecOutcome, timeoutSeconds
 		if !b.exception.Nested || !lastFailed {
 			reasons = append(reasons, b.exception.Message)
 		}
-	case !lastFailed:
+	default:
+		// The program chose to exit; an earlier failed call may be unrelated.
 		reasons = append(reasons, fmt.Sprintf("exit %d", outcome.ExitCode))
 	}
 	for _, err := range b.trialErrors {

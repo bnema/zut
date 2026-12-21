@@ -1870,6 +1870,9 @@ func (a *Agent) runOneToolWithDispatcher(ctx context.Context, tc provider.ToolCa
 		// A guard rewrote the call: show what ran, not what was asked.
 		res.Activity.Args = executed
 	}
+	if res.Activity.Empty() {
+		res.Activity = nil
+	}
 	if inv != nil {
 		inv.close()
 	}

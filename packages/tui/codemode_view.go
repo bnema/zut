@@ -49,6 +49,15 @@ func codemodeChanged(step provider.ToolStep) bool {
 	return (step.Files > 0 || step.Added+step.Removed > 0) && !codemodeFailed(step)
 }
 
+// codemodeLabel describes the program that ran when a guard replaced the
+// requested one.
+func codemodeLabel(label string, activity *provider.ToolActivity) string {
+	if len(activity.Args) == 0 {
+		return label
+	}
+	return "codemode " + ShortArgs("codemode", activity.Args)
+}
+
 // codemodeHeaderStats is the outcome shown after the title.
 func codemodeHeaderStats(th Theme, isError bool, timing *provider.ToolTiming) string {
 	glyph := th.FGColor(th.Tool, "✓")
@@ -103,8 +112,13 @@ func (v *View) renderCodemodeResult(activity *provider.ToolActivity, args json.R
 		if summary := v.codemodeSummary(activity); summary != "" {
 			body = append(body, "    "+clipToolRow(summary, max(1, width-4)))
 		}
+		dir := ""
 		for _, step := range activity.Steps {
 			if codemodeFailed(step) {
+				if step.Dir != dir {
+					dir = step.Dir
+					body = append(body, v.codemodeDirRow(dir, width))
+				}
 				body = append(body, v.codemodeStepRow(step, width, false))
 				body = append(body, v.codemodeStepOutput(step, width, false)...)
 			}
@@ -176,7 +190,12 @@ func (v *View) codemodeSource(code string, width int) []string {
 	var rows []string
 	for i, line := range v.highlightOrPlain(lines, "python", v.Theme.HighlightCode) {
 		gutter := fmt.Sprintf("%4d ", i+1)
-		for _, row := range wrapANSILine(line, max(4, width-9)) {
+		rowsOfLine := []string{line}
+		if chunks := wrapCodeLine(lines[i], max(4, width-9)); len(chunks) > 1 {
+			// Split the plain text: spaces can be significant.
+			rowsOfLine = v.highlightOrPlain(chunks, "python", v.Theme.HighlightCode)
+		}
+		for _, row := range rowsOfLine {
 			rows = append(rows, "    "+v.Theme.FGColor(v.Theme.Muted, gutter)+row)
 			gutter = "     "
 		}
@@ -234,6 +253,10 @@ func (v *View) codemodeLineStats(added, removed int) string {
 	return strings.Join(parts, " ")
 }
 
+func (v *View) codemodeDirRow(dir string, width int) string {
+	return "    " + v.Theme.FGColor(v.Theme.Muted, truncateWithEllipsis("in "+oneLineToolLabel(dir), max(1, width-4)))
+}
+
 // codemodeSteps lists finished steps in order. Unless expanded, runs of
 // successful reads or searches share one row.
 func (v *View) codemodeSteps(activity *provider.ToolActivity, width int, expanded bool) []string {
@@ -250,7 +273,7 @@ func (v *View) codemodeSteps(activity *provider.ToolActivity, width int, expande
 		step, end := steps[i], i+1
 		if step.Dir != dir {
 			dir = step.Dir
-			rows = append(rows, "    "+v.Theme.FGColor(v.Theme.Muted, truncateWithEllipsis("in "+oneLineToolLabel(dir), max(1, width-4))))
+			rows = append(rows, v.codemodeDirRow(dir, width))
 		}
 		for groupable(step) && end < len(steps) && groupable(steps[end]) && steps[end].Dir == dir && codemodeVerb(steps[end], false) == codemodeVerb(step, false) {
 			end++

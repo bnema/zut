@@ -320,8 +320,8 @@ A finished program folds to a one-line summary; failed steps stay open with the
 end of their output, and a failed program says how many files stay changed.
 `ctrl+o` shows the recorded steps with their diffs, the Python code that ran, and
 the output sent to the agent. At most 100 steps are kept, with 8 KiB of diff per
-step and 64 KiB in total; the display says when steps are missing. A program that
-made no zut call shows its plain output. A warning appears when the code seems to
+step and 64 KiB in total; the display says when steps are missing. A successful
+program with no recorded step or warning shows its plain output. A warning appears when the code seems to
 write files or start processes without zut; this is a text match and can miss
 cases.
 
