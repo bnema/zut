@@ -54,10 +54,13 @@ type mutationHookKey struct{}
 // beforeMutation lets an open trial save files right before a tool changes
 // them. An error means the change must not happen.
 func beforeMutation(ctx context.Context, paths ...string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if hook, ok := ctx.Value(mutationHookKey{}).(func([]string) error); ok {
 		return hook(paths)
 	}
-	return ctx.Err()
+	return nil
 }
 
 // readRegularFile reads a file without blocking on a pipe or device and
