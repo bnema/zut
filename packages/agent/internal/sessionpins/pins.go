@@ -83,16 +83,30 @@ func (s *Store) Load() (map[string]Pin, error) {
 }
 
 // Set pins path with reason, replacing an existing reason but keeping the
-// original pin time. It returns the stored pin.
-func (s *Store) Set(ctx context.Context, path, reason string) (Pin, error) {
+// original pin time. versions are other files of the same session: their pins
+// are dropped, and the earliest one gives its time when path had no pin. It
+// returns the stored pin.
+func (s *Store) Set(ctx context.Context, path, reason string, versions ...string) (Pin, error) {
 	key, err := s.inRoot(path)
+	if err != nil {
+		return Pin{}, err
+	}
+	others, err := s.allInRoot(versions)
 	if err != nil {
 		return Pin{}, err
 	}
 	var out Pin
 	err = s.update(ctx, func(pins map[string]Pin) {
 		pin, ok := pins[key]
-		if !ok {
+		for _, other := range others {
+			if old, pinned := pins[other]; pinned && other != key {
+				if !ok && (pin.PinnedAt.IsZero() || old.PinnedAt.Before(pin.PinnedAt)) {
+					pin.PinnedAt = old.PinnedAt
+				}
+				delete(pins, other)
+			}
+		}
+		if !ok && pin.PinnedAt.IsZero() {
 			pin.PinnedAt = time.Now().UTC()
 		}
 		pin.Reason = NormalizeReason(reason)
@@ -102,13 +116,18 @@ func (s *Store) Set(ctx context.Context, path, reason string) (Pin, error) {
 	return out, err
 }
 
-// Remove unpins path. Removing a path that is not pinned is not an error.
-func (s *Store) Remove(ctx context.Context, path string) error {
-	key, err := s.inRoot(path)
+// Remove unpins paths in one write. Removing a path that is not pinned is not
+// an error.
+func (s *Store) Remove(ctx context.Context, paths ...string) error {
+	keys, err := s.allInRoot(paths)
 	if err != nil {
 		return err
 	}
-	return s.update(ctx, func(pins map[string]Pin) { delete(pins, key) })
+	return s.update(ctx, func(pins map[string]Pin) {
+		for _, key := range keys {
+			delete(pins, key)
+		}
+	})
 }
 
 // NormalizeReason drops control characters, collapses whitespace, and caps
@@ -137,6 +156,18 @@ func (s *Store) inRoot(path string) (string, error) {
 		return "", fmt.Errorf("pin: %s is not under the sessions root", path)
 	}
 	return key, nil
+}
+
+func (s *Store) allInRoot(paths []string) ([]string, error) {
+	keys := make([]string, len(paths))
+	for i, path := range paths {
+		key, err := s.inRoot(path)
+		if err != nil {
+			return nil, err
+		}
+		keys[i] = key
+	}
+	return keys, nil
 }
 
 // rel converts an absolute key to its stored form, relative to the root.

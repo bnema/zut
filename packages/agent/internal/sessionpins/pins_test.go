@@ -89,6 +89,42 @@ func TestSetLoadRemove(t *testing.T) {
 	}
 }
 
+func TestSetAndRemoveAcrossVersions(t *testing.T) {
+	root := t.TempDir()
+	s, ctx := openStore(t, root), t.Context()
+	first, second, current := sessionFile(t, root, "first"), sessionFile(t, root, "second"), sessionFile(t, root, "current")
+	old, err := s.Set(ctx, first, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Set(ctx, second, "second"); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := s.Set(ctx, current, "new", second, first)
+	if err != nil || !moved.PinnedAt.Equal(old.PinnedAt) {
+		t.Fatalf("moved pin = %+v, %v; want the time of the earliest version %v", moved, err, old.PinnedAt)
+	}
+	pins, err := s.Load()
+	if err != nil || len(pins) != 1 || pins[Key(current)].Reason != "new" {
+		t.Fatalf("pins = %+v, %v; want only the current version", pins, err)
+	}
+	if _, err := s.Set(ctx, first, "again"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Remove(ctx, first, filepath.Join(t.TempDir(), "outside.jsonl")); err == nil {
+		t.Fatal("removed a path outside the root")
+	}
+	if pins, _ := s.Load(); len(pins) != 2 {
+		t.Fatalf("pins = %+v; a refused removal must change nothing", pins)
+	}
+	if err := s.Remove(ctx, first, second, current); err != nil {
+		t.Fatal(err)
+	}
+	if pins, _ := s.Load(); len(pins) != 0 {
+		t.Fatalf("pins = %+v, want none", pins)
+	}
+}
+
 func TestPinsSurviveMovedRoot(t *testing.T) {
 	ctx := context.Background()
 	parent := t.TempDir()

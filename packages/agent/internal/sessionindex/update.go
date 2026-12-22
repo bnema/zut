@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -342,7 +343,7 @@ func (x *Index) update(ctx context.Context, progress func(done, total int)) (upd
 // plan scans what changed and merges it with old. It returns a nil index
 // when nothing changed. Eligibility (core.SessionListable) is checked only
 // for new or changed files: an unchanged file keeps its earlier verdict, and
-// any change that could alter it (meta rows, hide flag) changes the file.
+// any change that could alter it (meta rows) changes the file.
 func (x *Index) plan(ctx context.Context, old *segment, files []core.SessionFile, progress func(done, total int), st *updateStats) (*memIndex, error) {
 	oldByPath := map[string]int{}
 	if old != nil {
@@ -451,8 +452,8 @@ func (x *Index) commit(ctx context.Context, m *memIndex, gen uint64, st *updateS
 	return nil
 }
 
-// forget removes path from the index and publishes a new generation.
-func (x *Index) forget(path string) (updateStats, error) {
+// forget removes paths from the index and publishes a new generation.
+func (x *Index) forget(paths ...string) (updateStats, error) {
 	var st updateStats
 	lock, err := flock.TryLock(filepath.Join(x.dir, lockName))
 	if errors.Is(err, flock.ErrBusy) {
@@ -470,7 +471,7 @@ func (x *Index) forget(path string) (updateStats, error) {
 	cleanup(x.dir, gen) // retry removals that failed earlier (Windows)
 	entries := make([]mergeEntry, 0, len(old.docs))
 	for i, d := range old.docs {
-		if d.Path == path {
+		if slices.Contains(paths, d.Path) {
 			st.Deleted++
 			continue
 		}

@@ -321,10 +321,10 @@ func capRunes(s string, n int) string {
 	return s
 }
 
-// Forget removes path and its text from the index now by publishing a new
+// Forget removes paths and their text from the index now by publishing one new
 // generation. It returns ErrBusy when another writer holds the lock; the
 // next Update also drops sessions whose file is gone.
-func (x *Index) Forget(path string) error {
-	_, err := x.forget(path)
+func (x *Index) Forget(paths ...string) error {
+	_, err := x.forget(paths...)
 	return err
 }
