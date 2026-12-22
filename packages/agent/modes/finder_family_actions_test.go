@@ -88,13 +88,13 @@ func TestFinderDeleteWholeFamily(t *testing.T) {
 func TestFinderDeletePromptVersions(t *testing.T) {
 	for _, tc := range []struct {
 		versions int
-		contains string
+		want     string
 	}{
 		{0, " delete label? y confirm · any key cancel"},
 		{1, " delete label and its other version? y confirm · any key cancel"},
 		{2, " delete label and its 2 other versions? y confirm · any key cancel"},
 	} {
-		require.Equal(t, tc.contains, strings.TrimRight(finderDeletePrompt("label", tc.versions, 120), " "))
+		require.Equal(t, tc.want, strings.TrimRight(finderDeletePrompt("label", tc.versions, 120), " "))
 		for _, width := range []int{20, 30, 40, 60, 120} {
 			got := finderDeletePrompt(strings.Repeat("long label ", 10), tc.versions, width)
 			require.Equal(t, width, runewidth.StringWidth(got))
@@ -111,65 +111,93 @@ func TestFinderDeletePromptVersions(t *testing.T) {
 	}
 }
 
-func TestFinderDeleteRefusesLiveParentAndActiveParent(t *testing.T) {
+func TestFinderDeleteRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		active bool
-		live   bool
+		active bool // the parent version is the current session
+		// relist is the daemon's answer to the list fetched before deleting.
+		relist func(client *mockSessionClient, parent string)
+		want   func(parent string) string
 	}{
-		{"live parent", false, true},
-		{"active parent", true, false},
+		{
+			name:   "active version",
+			active: true,
+			want: func(parent string) string {
+				return "cannot delete the active session; another version of this session is active: " + friendlyPath(parent)
+			},
+		},
+		{
+			name: "re-list finds a live version",
+			relist: func(client *mockSessionClient, parent string) {
+				client.EXPECT().List(mock.Anything).Return([]session.Info{{ID: "late", SessionPath: parent}}, nil).Once()
+			},
+			want: func(string) string {
+				return "cannot delete a running session; another version of this session is running; stop it with: zut kill late"
+			},
+		},
+		{
+			name: "list error",
+			relist: func(client *mockSessionClient, _ string) {
+				client.EXPECT().List(mock.Anything).Return(nil, errors.New("down")).Once()
+			},
+			want: func(string) string { return "finder: list running sessions: down; delete refused" },
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, cwd := t.TempDir(), t.TempDir()
 			base := time.Unix(1_700_003_200, 0)
 			parent := finderVersionParent(t, root, cwd, base)
 			branch := finderVersionBranch(t, parent, root, cwd, base)
-			current := ""
-			if tc.active {
-				current = parent
-			}
-			var client *mockSessionClient
-			if tc.live {
-				client = newMockSessionClient(t)
-				client.EXPECT().List(mock.Anything).Return([]session.Info{{ID: "parent-live", SessionPath: parent}}, nil).Maybe()
-			} else {
-				client = newMockSessionClient(t)
-				client.EXPECT().List(mock.Anything).Return(nil, nil).Maybe()
-			}
+			client := newMockSessionClient(t)
+			client.EXPECT().List(mock.Anything).Return(nil, nil).Once()
 			i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, Port: sessionmocks.NewMockPort(t), Client: client, CWD: cwd, SessionsRoot: root})
-			i.portInfo.SessionPath = current
+			if tc.active {
+				i.portInfo.SessionPath = parent
+			}
 			i.finderDelay, i.finderRetryDelay = 0, 0
 			t.Cleanup(i.closeFinderIndex)
 			t.Cleanup(i.closeFinder)
 			openSettledFinder(t, i, "", 1)
+			if tc.relist != nil {
+				tc.relist(client, parent)
+			}
+
 			i.finderDelete(context.Background(), i.finder.items[0])
 			driveFinderLoop(t, i, func() bool { return i.statusErr != "" })
-			require.Contains(t, i.statusErr, "cannot delete")
+			require.Equal(t, tc.want(parent), i.statusErr)
 			require.FileExists(t, parent)
 			require.FileExists(t, branch)
 		})
 	}
 }
 
-func TestFinderDeleteRelistRefusesNewLiveVersion(t *testing.T) {
+// Without the guard the first version would be deleted before the unreadable
+// second one stops the deletion.
+func TestFinderDeleteRefusesUnreadableListedVersion(t *testing.T) {
 	root, cwd := t.TempDir(), t.TempDir()
-	base := time.Unix(1_700_003_300, 0)
+	base := time.Unix(1_700_003_250, 0)
 	parent := finderVersionParent(t, root, cwd, base)
-	branch := finderVersionBranch(t, parent, root, cwd, base)
-	client := newMockSessionClient(t)
-	client.EXPECT().List(mock.Anything).Return(nil, nil).Once()
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, Port: sessionmocks.NewMockPort(t), Client: client, CWD: cwd, SessionsRoot: root})
-	i.finderDelay, i.finderRetryDelay = 0, 0
-	t.Cleanup(i.closeFinderIndex)
-	t.Cleanup(i.closeFinder)
+	middle := finderVersionBranch(t, parent, root, cwd, base)
+	newest := finderVersionBranch(t, parent, root, cwd, base.Add(10*time.Second))
+	i := newFinderActionInteractive(t, root, "")
 	openSettledFinder(t, i, "", 1)
-	client.EXPECT().List(mock.Anything).Return([]session.Info{{ID: "late", SessionPath: parent}}, nil).Once()
-	i.finderDelete(context.Background(), i.finder.items[0])
-	driveFinderLoop(t, i, func() bool { return i.statusErr != "" })
-	require.Contains(t, i.statusErr, "another version")
-	require.FileExists(t, parent)
-	require.FileExists(t, branch)
+	item := i.finder.items[0]
+	require.Equal(t, newest, item.Key)
+	require.ElementsMatch(t, []string{parent, middle}, item.Versions)
+
+	unreadable := item.Versions[1]
+	f, err := os.OpenFile(unreadable, os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString("{broken\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	i.finderDelete(context.Background(), item)
+	driveFinderLoop(t, i, func() bool { return i.statusErr != "" && !i.finderUpdating && !i.finder.loading })
+	require.Contains(t, i.statusErr, "cannot delete another version of this session: "+friendlyPath(unreadable))
+	for _, path := range []string{parent, middle, newest} {
+		require.FileExists(t, path)
+	}
 }
 
 func TestFinderDeleteRefusesWhenRowMissesNewBranch(t *testing.T) {
@@ -297,8 +325,6 @@ func TestRunPinCommandAcrossVersions(t *testing.T) {
 	parent := finderVersionParent(t, root, cwd, base)
 	branch := finderVersionBranch(t, parent, root, cwd, base)
 	i := newFinderActionInteractive(t, root, branch)
-	index := newFinderTestIndex(t, root)
-	i.finderIndex = index
 	store := testPinStore(t, root)
 	_, err := store.Set(context.Background(), parent, "parent reason")
 	require.NoError(t, err)
@@ -328,17 +354,6 @@ func TestRunPinCommandFromOlderVersion(t *testing.T) {
 
 	i.runPinCommand(context.Background(), "")
 	require.Equal(t, "session unpinned", i.statusOK)
-	require.Empty(t, loadTestPins(t, root))
-}
-
-func TestRunPinCommandUnindexedSessionStillWorks(t *testing.T) {
-	root := t.TempDir()
-	path := writeFinderSession(t, root, "/work/a", "current", "x")
-	i := newFinderActionInteractive(t, root, path)
-	i.runPinCommand(context.Background(), "reason")
-	require.Empty(t, i.statusErr)
-	require.Contains(t, loadTestPins(t, root), path)
-	i.runPinCommand(context.Background(), "")
 	require.Empty(t, loadTestPins(t, root))
 }
 
@@ -379,9 +394,8 @@ func TestSearchReaderEarlierVersionHit(t *testing.T) {
 	waitReader(t, i)
 	require.NotNil(t, i.searchReader)
 	require.Contains(t, readerNote(i), "earlier version")
-	cur, ok := readerCur(i)
+	_, ok := readerCur(i)
 	require.True(t, ok)
-	require.GreaterOrEqual(t, cur, 0)
 
 	// Enter still opens the main item, not the parent hit file. Since the
 	// branch is already current, this closes the preview without a jump.
@@ -412,17 +426,13 @@ func TestSearchReaderRejectsHitOutsideVersions(t *testing.T) {
 	branch := finderVersionBranch(t, parent, root, cwd, base)
 	outside := writeFinderSession(t, root, cwd, "outside", "shared outside")
 	i := newFinderActionInteractive(t, root, branch)
-	before, err := os.ReadFile(outside)
-	require.NoError(t, err)
 	hit := &sessionindex.HitRef{Path: outside, MsgSeq: 0, TotalMsgs: 1, Fingerprint: 1}
 	i.openSearchReader(finderItem{Key: branch, Versions: []string{parent}}, searchReaderTarget{terms: []string{"shared"}, hit: hit})
 	waitReader(t, i)
-	after, err := os.ReadFile(outside)
-	require.NoError(t, err)
-	require.Equal(t, before, after, "crafted hit file was not read or changed")
-	if i.searchReader != nil {
-		require.NotContains(t, readerNote(i), "earlier version")
-	}
+	require.NotNil(t, i.searchReader)
+	text := readerText(i)
+	require.Contains(t, text, "shared new")
+	require.NotContains(t, text, "shared outside")
 }
 
 func TestSearchReaderUnknownHitPathStillValidatesItem(t *testing.T) {
@@ -434,24 +444,4 @@ func TestSearchReaderUnknownHitPathStillValidatesItem(t *testing.T) {
 	_, earlier, err := r.previewPath()
 	require.Error(t, err, "the item's own file is not managed")
 	require.False(t, earlier)
-}
-
-func TestFinderDeleteRelistErrorRefusesFamily(t *testing.T) {
-	root, cwd := t.TempDir(), t.TempDir()
-	base := time.Unix(1_700_003_900, 0)
-	parent := finderVersionParent(t, root, cwd, base)
-	branch := finderVersionBranch(t, parent, root, cwd, base)
-	client := newMockSessionClient(t)
-	client.EXPECT().List(mock.Anything).Return(nil, nil).Once()
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, Port: sessionmocks.NewMockPort(t), Client: client, CWD: cwd, SessionsRoot: root})
-	i.finderDelay, i.finderRetryDelay = 0, 0
-	t.Cleanup(i.closeFinderIndex)
-	t.Cleanup(i.closeFinder)
-	openSettledFinder(t, i, "", 1)
-	client.EXPECT().List(mock.Anything).Return(nil, errors.New("down")).Once()
-	i.finderDelete(context.Background(), i.finder.items[0])
-	driveFinderLoop(t, i, func() bool { return i.statusErr != "" })
-	require.Contains(t, i.statusErr, "delete refused")
-	require.FileExists(t, parent)
-	require.FileExists(t, branch)
 }

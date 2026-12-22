@@ -537,7 +537,7 @@ func awaitSessionSwitch(t *testing.T, i *Interactive) {
 	}
 }
 
-func TestSessionTreeEnterOnCurrentRowClosesWithoutBranching(t *testing.T) {
+func TestSessionTreeEnterBranchesUnlessAtEnd(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		item       sessionTreeItem

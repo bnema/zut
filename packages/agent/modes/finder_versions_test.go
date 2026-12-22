@@ -74,11 +74,13 @@ func TestFinderGroupedResultsFromRealIndex(t *testing.T) {
 
 	res, err = messages.Search(context.Background(), finderQuery{Text: "shared"})
 	require.NoError(t, err)
+	// Files written in one clock tick tie on mtime: compare without order.
+	older := map[string]bool{}
+	for _, item := range res.Items {
+		older[item.Key] = item.Older
+	}
 	require.Len(t, res.Items, 2)
-	require.Equal(t, branch, res.Items[0].Key)
-	require.False(t, res.Items[0].Older)
-	require.Equal(t, parent, res.Items[1].Key)
-	require.True(t, res.Items[1].Older)
+	require.Equal(t, map[string]bool{branch: false, parent: true}, older)
 }
 
 func TestFinderOlderNoteStaysVisibleWithLongTitle(t *testing.T) {
@@ -146,15 +148,15 @@ func TestFinderCursorFollowsVersionAndExactKeyWins(t *testing.T) {
 func TestFinderPinHelperPrefersKeyThenEarliestVersion(t *testing.T) {
 	now := time.Now()
 	pins := map[string]sessionpins.Pin{
-		"/s/parent": {Reason: "parent", PinnedAt: now.Add(-time.Hour)},
-		"/s/older":  {Reason: "older", PinnedAt: now.Add(-2 * time.Hour)},
+		sessionpins.Key("/s/parent"): {Reason: "parent", PinnedAt: now.Add(-time.Hour)},
+		sessionpins.Key("/s/older"):  {Reason: "older", PinnedAt: now.Add(-2 * time.Hour)},
 	}
 	versions := []string{"/s/parent", "/s/older"}
 	pin, ok := finderPin("/s/branch", versions, pins)
 	require.True(t, ok)
 	require.Equal(t, "older", pin.Reason)
 
-	pins["/s/branch"] = sessionpins.Pin{Reason: "current", PinnedAt: now}
+	pins[sessionpins.Key("/s/branch")] = sessionpins.Pin{Reason: "current", PinnedAt: now}
 	pin, ok = finderPin("/s/branch", versions, pins)
 	require.True(t, ok)
 	require.Equal(t, "current", pin.Reason)
@@ -202,7 +204,7 @@ func TestFinderSetPinCommandUpdatesFamily(t *testing.T) {
 	require.Equal(t, "branch reason", pins[branch].Reason)
 }
 
-func TestFinderSetPinSkipsDeletedVersion(t *testing.T) {
+func TestFinderUnpinWorksWithDeletedVersion(t *testing.T) {
 	root, cwd := t.TempDir(), t.TempDir()
 	base := time.Unix(1_700_002_200, 0)
 	parent := finderVersionParent(t, root, cwd, base)
@@ -218,14 +220,14 @@ func TestFinderSetPinSkipsDeletedVersion(t *testing.T) {
 
 	i.finderSetPin(ctx, finderItem{Key: branch, Versions: []string{parent}}, false, "")
 	require.Empty(t, i.statusErr)
-	require.Empty(t, loadTestPins(t, root), "valid branch pin removed; deleted parent skipped")
+	require.Empty(t, loadTestPins(t, root), "the deleted parent does not block unpinning")
 }
 
 func TestFinderSetPinUpdatesEveryVersion(t *testing.T) {
 	m := openFinderWithItems(t, finderItem{Key: "/s/branch", Versions: []string{"/s/parent", "/s/old"}})
 	m.pins = map[string]sessionpins.Pin{
-		"/s/parent": {Reason: "parent"},
-		"/s/old":    {Reason: "old"},
+		sessionpins.Key("/s/parent"): {Reason: "parent"},
+		sessionpins.Key("/s/old"):    {Reason: "old"},
 	}
 	item := m.items[m.cursor]
 	m.SetItemPin(item, false, "")
@@ -234,10 +236,10 @@ func TestFinderSetPinUpdatesEveryVersion(t *testing.T) {
 	require.Equal(t, []string{"/s/parent", "/s/old"}, m.items[m.cursor].Versions)
 
 	m.SetItemPin(item, true, "new reason")
-	require.Contains(t, m.pins, "/s/branch")
-	require.NotContains(t, m.pins, "/s/parent")
-	require.NotContains(t, m.pins, "/s/old")
-	require.Equal(t, "new reason", m.pins["/s/branch"].Reason)
+	require.Contains(t, m.pins, sessionpins.Key("/s/branch"))
+	require.NotContains(t, m.pins, sessionpins.Key("/s/parent"))
+	require.NotContains(t, m.pins, sessionpins.Key("/s/old"))
+	require.Equal(t, "new reason", m.pins[sessionpins.Key("/s/branch")].Reason)
 }
 
 func TestFinderUnpinDropsUnreadableVersionPin(t *testing.T) {
