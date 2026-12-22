@@ -14,6 +14,13 @@ import (
 	"github.com/bnema/zut/packages/agent/mcp/oauth"
 )
 
+// errManagerClosed is the cause of every cancellation made by Close.
+var errManagerClosed = errors.New("manager closed")
+
+// errStartupTimeout is the cause of an attempt running out of its startup
+// budget. It reads as, and matches, context.DeadlineExceeded.
+var errStartupTimeout = fmt.Errorf("%w", context.DeadlineExceeded)
+
 // ServerStatus is a snapshot of one configured server.
 type ServerStatus struct {
 	Name      string
@@ -58,13 +65,20 @@ type Manager struct {
 	stderrOutput *liveStderrWriter
 	// onStarted, when set, receives each server's Start duration.
 	onStarted func(name string, d time.Duration, err error)
-	// bg tracks background starts; bgCancel cancels them on Close.
-	bg       sync.WaitGroup
-	bgCancel context.CancelFunc
+	// bg tracks background starts and their onReady callbacks.
+	bg sync.WaitGroup
 	// pool, when set, shares stdio processes with other Managers.
 	pool *Pool
 	// onToolsChanged, when set, runs after a server's tool list changed.
 	onToolsChanged func(server string)
+
+	// closeCtx ends when Close begins and aborts connection attempts.
+	closeCtx    context.Context
+	closeCancel context.CancelFunc
+	// connects tracks connection attempts; Add runs under mu while !closed.
+	connects sync.WaitGroup
+	// reaped is closed once Close has stopped the processes it owns.
+	reaped chan struct{}
 }
 
 // SetPool makes shareable stdio servers (ServerConfig.ShareEnabled) use
@@ -110,7 +124,8 @@ func (m *Manager) startObserver() func(name string, d time.Duration, err error) 
 
 // NewManager builds a manager for an already loaded configuration.
 func NewManager(cfg Config, cwd string, info ClientInfo, httpClient *http.Client) *Manager {
-	m := &Manager{cwd: cwd, info: info, httpClient: httpClient, servers: map[string]*serverEntry{}}
+	m := &Manager{cwd: cwd, info: info, httpClient: httpClient, servers: map[string]*serverEntry{}, reaped: make(chan struct{})}
+	m.closeCtx, m.closeCancel = context.WithCancel(context.Background())
 	for _, name := range sortedNames(cfg.Servers) {
 		m.servers[name] = &serverEntry{name: name, cfg: cfg.Servers[name]}
 		m.order = append(m.order, name)
@@ -165,10 +180,12 @@ func (m *Manager) Start(ctx context.Context) (failures []error, requiredErr erro
 // StartBackground connects servers marked required synchronously, exactly as
 // Start does for them, and starts every other server in the background.
 // onReady (optional) runs once per background server when its start ends,
-// with err nil when its tools are available; it is not called once Close
-// began, and its ctx ends when Close begins so it must not block past that. The startup observer only sees required servers. Close cancels pending
-// background starts and waits for them, so no child process outlives it.
-// The returned values cover required servers only.
+// with err nil when its tools are available. It is not called once Close
+// began, and its ctx ends when Close begins, so it must not block past that.
+// Close waits for running callbacks, so onReady must not call Close. The
+// startup observer only sees required servers. Close cancels pending
+// background starts and waits for them. The returned values cover required
+// servers only.
 func (m *Manager) StartBackground(ctx context.Context, onReady func(ctx context.Context, name string, d time.Duration, err error)) (failures []error, requiredErr error) {
 	if m.Empty() {
 		return nil, nil
@@ -176,10 +193,8 @@ func (m *Manager) StartBackground(ctx context.Context, onReady func(ctx context.
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return nil, errors.New("mcp: manager closed")
+		return nil, fmt.Errorf("mcp: %w", errManagerClosed)
 	}
-	bgCtx, cancel := context.WithCancel(ctx)
-	m.bgCancel = cancel
 	for _, name := range m.order {
 		s := m.servers[name]
 		if s.cfg.Required {
@@ -188,10 +203,16 @@ func (m *Manager) StartBackground(ctx context.Context, onReady func(ctx context.
 		m.bg.Add(1)
 		go func() {
 			defer m.bg.Done()
+			bgCtx, cancel := m.untilClose(ctx)
+			defer cancel()
 			t := time.Now()
 			_, err := m.connect(bgCtx, s)
 			d := time.Since(t)
-			if onReady != nil && bgCtx.Err() == nil {
+			// bgCtx ends shortly after Close began; closed is exact.
+			m.mu.Lock()
+			closed := m.closed
+			m.mu.Unlock()
+			if onReady != nil && !closed && bgCtx.Err() == nil {
 				onReady(bgCtx, s.name, d, err)
 			}
 		}()
@@ -224,12 +245,62 @@ func (m *Manager) StartBackground(ctx context.Context, onReady func(ctx context.
 }
 
 // connect returns a live client for s, connecting (or reconnecting after a
-// dropped connection) when needed.
+// dropped connection) when needed. Close aborts and waits for the attempt.
 func (m *Manager) connect(ctx context.Context, s *serverEntry) (*Client, error) {
 	if c := s.live(); c != nil {
 		return c, nil
 	}
-	startCtx, cancel := withTimeout(ctx, s.cfg.StartupTimeout())
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil, managerClosedError(s.name)
+	}
+	m.connects.Add(1)
+	m.mu.Unlock()
+	defer m.connects.Done()
+	ctx, cancel := m.untilClose(ctx)
+	defer cancel()
+	return m.dial(ctx, s)
+}
+
+// untilClose derives a context that also ends, with cause errManagerClosed,
+// when Close begins.
+func (m *Manager) untilClose(ctx context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	stop := context.AfterFunc(m.closeCtx, func() { cancel(errManagerClosed) })
+	return ctx, func() {
+		stop()
+		cancel(nil)
+	}
+}
+
+// abortedByClose reports whether err results from Close cancelling ctx, as
+// opposed to a failure, timeout or caller cancellation that came first.
+// net/http reports the cancel cause rather than context.Canceled.
+func abortedByClose(ctx context.Context, err error) bool {
+	return context.Cause(ctx) == errManagerClosed &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, errManagerClosed))
+}
+
+func managerClosedError(server string) error {
+	return fmt.Errorf("mcp server %q: %w", server, errManagerClosed)
+}
+
+// closedError is what an admitted attempt reports on finding the manager
+// closed: what ended ctx, when that was not Close.
+func closedError(ctx context.Context, server string, budget time.Duration) error {
+	switch context.Cause(ctx) {
+	case nil, errManagerClosed:
+		return managerClosedError(server)
+	case errStartupTimeout:
+		return fmt.Errorf("mcp server %q: %w", server, timeoutError(budget, ctx.Err()))
+	}
+	return fmt.Errorf("mcp server %q: %w", server, ctx.Err())
+}
+
+// dial makes one connection attempt for connect; ctx ends when Close begins.
+func (m *Manager) dial(ctx context.Context, s *serverEntry) (*Client, error) {
+	startCtx, cancel := context.WithTimeoutCause(ctx, s.cfg.StartupTimeout(), errStartupTimeout)
 	defer cancel()
 	// Contending reconnects must respect their own startup/caller budget.
 	for !s.connectMu.TryLock() {
@@ -237,6 +308,9 @@ func (m *Manager) connect(ctx context.Context, s *serverEntry) (*Client, error) 
 		select {
 		case <-startCtx.Done():
 			timer.Stop()
+			if abortedByClose(startCtx, startCtx.Err()) {
+				return nil, managerClosedError(s.name)
+			}
 			return nil, fmt.Errorf("mcp server %q: waiting for connection: %w", s.name, startCtx.Err())
 		case <-timer.C:
 		}
@@ -271,7 +345,7 @@ func (m *Manager) connect(ctx context.Context, s *serverEntry) (*Client, error) 
 	}
 	m.mu.Unlock()
 	if closed {
-		return nil, fmt.Errorf("mcp server %q: manager closed", s.name)
+		return nil, closedError(startCtx, s.name, s.cfg.StartupTimeout())
 	}
 	// The refresher exists before the handshake so a list_changed notification
 	// that arrives while the first listing is in flight is remembered, and
@@ -291,10 +365,16 @@ func (m *Manager) connect(ctx context.Context, s *serverEntry) (*Client, error) 
 	}
 	if err != nil {
 		refresher.stop()
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			err = fmt.Errorf("timed out after %s; raise startupTimeoutSec if the server is slow to start: %w", s.cfg.StartupTimeout(), err)
+		if abortedByClose(startCtx, err) {
+			err = managerClosedError(s.name)
+		} else {
+			// Other deadlines (caller, HTTP client, credential lock) get no
+			// startupTimeoutSec hint.
+			if context.Cause(startCtx) == errStartupTimeout && errors.Is(err, context.DeadlineExceeded) {
+				err = timeoutError(s.cfg.StartupTimeout(), err)
+			}
+			err = fmt.Errorf("mcp server %q: %w", s.name, err)
 		}
-		err = fmt.Errorf("mcp server %q: %w", s.name, err)
 		s.mu.Lock()
 		s.err = err
 		s.mu.Unlock()
@@ -307,7 +387,7 @@ func (m *Manager) connect(ctx context.Context, s *serverEntry) (*Client, error) 
 		// Close ran during the handshake; do not leak the new process.
 		refresher.stop()
 		_ = closeStartupTransport(client.t)
-		return nil, fmt.Errorf("mcp server %q: manager closed", s.name)
+		return nil, managerClosedError(s.name)
 	}
 	s.mu.Lock()
 	s.client = client
@@ -373,7 +453,9 @@ func (m *Manager) connectPooled(ctx context.Context, pool *Pool, s *serverEntry)
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		return nil, fmt.Errorf("mcp server %q: manager closed", s.name)
+		// The pooled startup budget starts below, so only the caller or
+		// Close can have ended ctx.
+		return nil, closedError(ctx, s.name, s.cfg.StartupTimeout())
 	}
 	lease := s.lease
 	if lease == nil {
@@ -405,7 +487,11 @@ func (m *Manager) connectPooled(ctx context.Context, pool *Pool, s *serverEntry)
 	if err != nil {
 		// Startup-budget errors already name the timeout; caller ctx errors
 		// are returned as is.
-		err = fmt.Errorf("mcp server %q: %w", s.name, err)
+		if abortedByClose(ctx, err) {
+			err = managerClosedError(s.name)
+		} else {
+			err = fmt.Errorf("mcp server %q: %w", s.name, err)
+		}
 		s.mu.Lock()
 		s.err = err
 		s.mu.Unlock()
@@ -414,7 +500,7 @@ func (m *Manager) connectPooled(ctx context.Context, pool *Pool, s *serverEntry)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
-		return nil, fmt.Errorf("mcp server %q: manager closed", s.name)
+		return nil, managerClosedError(s.name)
 	}
 	s.mu.Lock()
 	s.client = client
@@ -579,26 +665,31 @@ func (m *Manager) hasResources() bool {
 	return false
 }
 
-// Close stops every connection. It is idempotent.
+// Close stops every connection and aborts attempts still in progress, waiting
+// for the server processes this Manager owns to be stopped and reaped; shared
+// processes belong to the Pool. The wait after a forced kill is bounded so
+// that exit cannot hang: a process the kernel does not end in time may still
+// exist when Close returns. Close is idempotent, and concurrent calls all
+// wait for the processes; the first also waits for onReady callbacks.
 func (m *Manager) Close() error {
 	if m == nil {
 		return nil
 	}
 	m.mu.Lock()
+	output := m.stderrOutput
 	if m.closed {
 		m.mu.Unlock()
+		// The first call is still stopping processes until reaped closes.
+		<-m.reaped
+		output.shutdown()
 		return nil
 	}
 	m.closed = true
-	output := m.stderrOutput
-	cancelBG := m.bgCancel
 	m.mu.Unlock()
+	// Not under mu: cancellation can run code of a caller's context.
+	m.closeCancel()
 	defer output.shutdown()
-	if cancelBG != nil {
-		cancelBG()
-	}
-	// A background start that finishes its handshake after closed is set
-	// closes its own transport (see connect); wait so none outlives Close.
+	// Background starts also run onReady; wait for those callbacks.
 	defer m.bg.Wait()
 	var wg sync.WaitGroup
 	for _, name := range m.order {
@@ -634,6 +725,9 @@ func (m *Manager) Close() error {
 		}()
 	}
 	wg.Wait()
+	// An aborted attempt stops its own process before connect returns.
+	m.connects.Wait()
+	close(m.reaped)
 	return nil
 }
 

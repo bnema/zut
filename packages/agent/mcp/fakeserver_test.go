@@ -581,6 +581,8 @@ type httpFake struct {
 	expireNextCall atomic.Bool
 	// hangInit makes initialize block until the client goes away.
 	hangInit bool
+	// initHeld, when set, receives once a hung initialize has arrived.
+	initHeld chan struct{}
 	// cancelGate, when set, makes notifications/cancelled block until it is
 	// closed or the client disconnects.
 	cancelGate chan struct{}
@@ -693,6 +695,10 @@ func (f *httpFake) servePost(w http.ResponseWriter, r *http.Request, rec httpRec
 	_ = json.Unmarshal(msg.Params, &p)
 	if msg.Method == "initialize" {
 		if f.hangInit {
+			select {
+			case f.initHeld <- struct{}{}:
+			default: // nil or already signalled
+			}
 			<-r.Context().Done()
 			return
 		}
