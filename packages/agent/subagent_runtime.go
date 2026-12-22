@@ -42,6 +42,8 @@ type subagentRuntime struct {
 	fastMode           bool
 	repoRoot           string
 	contextWindow      int
+	// codemode is the parent session's current codemode tool, if any.
+	codemode core.Tool
 
 	activeProvider  func() string
 	activeModel     func() string
@@ -147,7 +149,11 @@ func newSubagentRuntime(cfg subagentRuntimeConfig) *subagentRuntime {
 			rt.root = root
 		}
 		rt.resident = subagents.NewResidentManagerWithPolicy(root, cfg.Policy, func(spec subagents.ResidentChildSpec, journal *subagents.ResidentJournal) (subagents.ResidentRuntime, error) {
-			return newResidentChildRunner(residentChildArgs(rt.args, rt.credentialProvider, spec), spec, journal)
+			args := residentChildArgs(rt.args, rt.credentialProvider, spec)
+			// Also checked here because a stored child can resume after the
+			// parent was jailed.
+			args.residentCodemode = args.residentCodemode && rt.codemodeAdmitted()
+			return newResidentChildRunner(args, spec, journal)
 		})
 		rt.resident.SetCompletionObserver(cfg.ResidentCompletion)
 		rt.resident.SetAcceptedObserver(cfg.OnResidentSpawned)
@@ -414,7 +420,9 @@ func (rt *subagentRuntime) buildResidentChildSpec(_ context.Context, request too
 		spec.InheritProjectContext = request.Profile.InheritProjectContext
 		spec.InheritSkills = request.Profile.InheritSkills
 	}
-	resolved, err := residentProbeResolve(residentChildArgs(rt.args, rt.credentialProvider, spec), false)
+	probeArgs := residentChildArgs(rt.args, rt.credentialProvider, spec)
+	probeArgs.residentCodemode = true
+	resolved, err := residentProbeResolve(probeArgs, false)
 	if err != nil {
 		return subagents.ResidentChildSpec{}, fmt.Errorf("resolve resident child model: %w", err)
 	}
@@ -429,7 +437,7 @@ func (rt *subagentRuntime) buildResidentChildSpec(_ context.Context, request too
 			continue
 		}
 		switch name {
-		case tools.SubagentToolName, "update_goal", tools.PlanToolName, tools.RulesToolName, tools.AdvisorToolName:
+		case tools.SubagentToolName, "update_goal", tools.PlanToolName, tools.RulesToolName, tools.AdvisorToolName, "codemode":
 			continue
 		}
 		if _, ok := resolved.ToolRegistry[name]; !ok {
@@ -478,6 +486,14 @@ func (rt *subagentRuntime) buildResidentChildSpec(_ context.Context, request too
 		}
 	}
 	childTools = expandWebCapabilityTools(childTools, allTools, permitted)
+	offered := codemodeAdmittedBy(catalogue["codemode"])
+	_, available := resolved.ToolRegistry["codemode"]
+	// Codemode composes the child's own tools and gives Python the same host
+	// access as bash, so it follows bash, edit, and write instead of being
+	// declared by each profile.
+	if offered && available && permitted("codemode") && codemodeChildTools(childTools) {
+		childTools = append(childTools, "codemode")
+	}
 	spec.Tools = childTools
 	return spec, nil
 }
@@ -597,10 +613,24 @@ func (rt *subagentRuntime) InjectTools(reg core.Registry) core.Registry {
 	return reg
 }
 
+// codemodeAdmitted reports whether the parent session itself may run codemode
+// now. A parent without the tool, or jailed, cannot hand it to a child.
+func (rt *subagentRuntime) codemodeAdmitted() bool {
+	rt.settingsMu.RLock()
+	defer rt.settingsMu.RUnlock()
+	return codemodeAdmittedBy(rt.codemode)
+}
+
+func codemodeAdmittedBy(tool core.Tool) bool {
+	codemode, ok := tool.(*tools.CodemodeTool)
+	return ok && codemode != nil && tools.CodemodeAdmission(codemode.Sandbox) == nil
+}
+
 func (rt *subagentRuntime) PrepareRegistry(reg core.Registry) core.Registry {
 	reg = rt.InjectTools(reg)
 	if rt != nil {
 		rt.settingsMu.Lock()
+		rt.codemode = reg["codemode"]
 		rt.browsingStore = tools.ReuseBrowsingStore(reg, rt.browsingStore)
 		rt.settingsMu.Unlock()
 	}

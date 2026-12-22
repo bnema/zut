@@ -124,6 +124,7 @@ For non-Go embedding, spawn `zut rpc` and exchange NDJSON over stdin/stdout (exa
 | [docs/rpc.md](docs/rpc.md) | `zut rpc` and `--json` NDJSON wire format |
 | [docs/extensions.md](docs/extensions.md) | Subprocess JSON-RPC extensions and `packages/agent/ext` SDK |
 | [docs/mcp.md](docs/mcp.md) | MCP server configuration and shared stdio servers |
+| [docs/codemode.md](docs/codemode.md) | Experimental `codemode` tool: Python API, limits, and access |
 | [docs/lsp.md](docs/lsp.md) | Built-in LSP clients and CLI linters |
 | [docs/skills.md](docs/skills.md) | `SKILL.md` discovery and frontmatter |
 | [docs/subagents.md](docs/subagents.md) | Resident subagents, profiles, and `--orchestrate` |

@@ -134,4 +134,5 @@ User entries merge on top of the built-in catalog. Any non-built-in provider ID 
 
 - **Fast mode** (`/fast` or `fast_mode` in `config.json`): requests OpenAI's Fast service tier on OpenAI/Codex routes; returns an error on unsupported providers.
 - **OpenAI Responses WebSocket**: used automatically on the public `api.openai.com/v1/responses` endpoint for thread continuations (`store: false`); falls back to HTTP/SSE on failure or proxy.
+- **Compaction**: continues the live conversation to reuse the prompt cache when the provider reported at least half of the last prompt as cached and the cache is probably still live; otherwise sends the conversation as text. An unusable reply triggers a second, possibly billed, request. Never used with GitHub Copilot.
 - **Cross-model switching**: switching models or providers mid-session omits foreign encrypted reasoning/thought signatures from outgoing requests without altering stored history.

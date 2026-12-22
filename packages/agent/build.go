@@ -1016,7 +1016,9 @@ func resolveToolRegistry(args Args, cfg config.Config) (*tools.Sandbox, core.Reg
 	lspEnabled := !args.NoLSP && cfg.LSPEnabledFor(false)
 	reg := buildToolRegistry(args, args.CWD, sandbox, lspEnabled, cfg.LSPDiagnosticsOnWriteEnabled(false), cfg.LSPDiagnosticsOnEditEnabled(false))
 	maybeAddPythonTool(reg, args, args.CWD, sandbox, cfg.PythonInterpreter)
-	addMCPTools(reg, args, codemodeToolAllowed(args, cfg) && cfg.CodemodeDeferMCP())
+	// A child's tools are filtered after resolution, so its MCP tools stay
+	// directly callable instead of depending on codemode.
+	addMCPTools(reg, args, codemodeToolAllowed(args, cfg) && cfg.CodemodeDeferMCP() && !args.ResidentChild)
 	maybeAddCodemodeTool(reg, args, args.CWD, sandbox, cfg)
 	maybeAddAdvisorTool(reg, args, cfg)
 	return sandbox, reg
@@ -1602,13 +1604,14 @@ func maybeAddPythonTool(reg core.Registry, args Args, cwd string, sandbox *tools
 }
 
 // maybeAddCodemodeTool adds the opt-in bridge only to unrestricted main
-// sessions. Interpreter discovery remains lazy, as with the python tool.
+// sessions and to children accepted with it. Interpreter discovery remains lazy, as with the python tool.
 func maybeAddCodemodeTool(reg core.Registry, args Args, cwd string, sandbox *tools.Sandbox, cfg config.Config) bool {
 	if reg == nil || !codemodeToolAllowed(args, cfg) {
 		return false
 	}
 	cm := &tools.CodemodeTool{CWD: cwd, Env: args.Env, Sandbox: sandbox, Interpreter: cfg.PythonInterpreter, SnippetHome: config.ZutHome}
-	if args.mcpManager != nil && mcpAllowed(args) {
+	// A child lists its own MCP tools directly.
+	if args.mcpManager != nil && mcpAllowed(args) && !args.ResidentChild {
 		cm.MCPServers = func() map[string]int {
 			counts := map[string]int{}
 			// Status locks each server and reflects background startup/list changes.
@@ -1631,7 +1634,7 @@ func maybeAddCodemodeTool(reg core.Registry, args Args, cwd string, sandbox *too
 
 func codemodeToolAllowed(args Args, cfg config.Config) bool {
 	if !cfg.CodemodeEnabled() || args.NoTools || args.PermissionSet != nil ||
-		args.ResidentChild || args.Orchestrate || args.AgentName != "" || args.zutfile != nil {
+		(args.ResidentChild && !args.residentCodemode) || args.Orchestrate || args.AgentName != "" || args.zutfile != nil {
 		return false
 	}
 	if len(args.Tools) == 0 {

@@ -3,11 +3,11 @@ package modes
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
@@ -234,51 +234,31 @@ func TestInteractiveToolProgressStormDoesNotInvalidate(t *testing.T) {
 	}
 }
 
-func TestInteractiveNestedToolLines(t *testing.T) {
-	i := &Interactive{dirty: make(chan struct{}, 1), toolCalls: make(map[string]*tui.ToolCallView)}
+func TestInteractiveNestedToolActivity(t *testing.T) {
+	now := time.Unix(100, 0)
+	i := &Interactive{dirty: make(chan struct{}, 1), toolCalls: make(map[string]*tui.ToolCallView), clock: func() time.Time { return now }}
 	i.handleEvent(core.EvToolCall{ID: "p", Name: "codemode"})
-	i.handleEvent(core.EvNestedToolStarted{ID: "p/1", ParentID: "p", Name: "grep", Args: json.RawMessage(`{"pattern":"^module","path":"go.mod"}`)})
+	i.handleEvent(core.EvToolExecutionStarted{ID: "p", Name: "codemode"})
+	now = now.Add(2 * time.Second)
+	i.handleEvent(core.EvNestedToolStarted{ID: "p/1", ParentID: "p", Name: "bash", Args: json.RawMessage(`{"command":"make"}`)})
 	tc := i.toolCalls["p"]
-	require.Contains(t, tc.Result, `⠋ ↳ grep pattern="^module" path=go.mod`)
-	require.Contains(t, tc.Result, "1 call · 1 running")
-	i.handleEvent(core.EvNestedToolResult{ID: "p/1", ParentID: "p", Name: "grep", Summary: "one match"})
-	require.Contains(t, tc.Result, `✓ ↳ grep pattern="^module" path=go.mod · one match`)
-	require.NotContains(t, tc.Result, "⠋")
-	for n := 0; n < 10; n++ {
-		i.handleEvent(core.EvNestedToolResult{ID: fmt.Sprint(n), ParentID: "p", Name: fmt.Sprintf("child%d", n), IsError: n == 8, Denied: n == 9})
-	}
-	require.True(t, strings.HasPrefix(tc.Result, "… 3 earlier\n✓ ↳ child2"))
-	require.Contains(t, tc.Result, "✗ ↳ child8")
-	require.Contains(t, tc.Result, "⊘ ↳ child9")
-	require.Contains(t, tc.Result, "11 calls · 1 error · 1 denied")
-	require.Len(t, i.nestedToolLines["p"].Calls, 8)
-	require.Equal(t, 11, i.nestedToolLines["p"].CallsTotal)
-	require.Equal(t, 9, strings.Count(tc.Result, "\n"))
-	i.handleEvent(core.EvToolResult{ID: "p", Result: core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: "real result"}}}})
-	require.Equal(t, "real result", tc.Result)
-	require.Contains(t, tc.Recap, "11 calls")
-	require.Equal(t, tc.Recap, i.nestedRecaps["p"])
-	require.Empty(t, i.nestedToolLines)
-	i.handleEvent(core.EvAssistantStart{})
-	require.Contains(t, i.nestedRecaps["p"], "11 calls")
-}
+	require.Equal(t, []provider.ToolStep{{Name: "bash", Target: "make"}}, tc.Running)
+	now = now.Add(3 * time.Second)
+	view := timedToolView(*tc, now)
+	require.Equal(t, 5*time.Second, view.Elapsed)
+	require.Equal(t, 3*time.Second, view.StepElapsed)
 
-func TestInteractiveRestoreNestedToolLines(t *testing.T) {
-	i := &Interactive{}
-	tc := &tui.ToolCallView{ID: "p"}
-	var progress []string
-	for n := 0; n < 10; n++ {
-		progress = append(progress, fmt.Sprintf("↳ child%d ok\n", n))
-	}
-	i.restoreNestedToolLinesLocked(tc, progress)
-	require.True(t, strings.HasPrefix(tc.Result, "… 2 earlier\n↳ child2 ok\n"))
-	require.NotContains(t, tc.Result, "ordinary")
-	i.appendNestedToolLineLocked(tc, "↳ next denied\n")
-	require.True(t, strings.HasPrefix(tc.Result, "… 3 earlier\n"))
-	require.True(t, strings.HasSuffix(tc.Result, "↳ next denied\n"))
-	untouched := &tui.ToolCallView{ID: "other"}
-	i.restoreNestedToolLinesLocked(untouched, nil)
-	require.Empty(t, untouched.Result)
+	step := provider.ToolStep{Name: "bash", Target: "make", IsError: true, Output: "FAIL"}
+	i.handleEvent(core.EvNestedToolResult{ID: "p/1", ParentID: "p", Name: "bash", IsError: true, Step: &step})
+	require.Empty(t, tc.Running)
+	require.Equal(t, []provider.ToolStep{step}, tc.Activity.Steps)
+
+	final := &provider.ToolActivity{Steps: []provider.ToolStep{step}, Error: "boom"}
+	i.handleEvent(core.EvToolResult{ID: "p", Result: core.ToolResult{Activity: final, Content: []provider.Content{provider.TextBlock{Text: "real result"}}}})
+	require.Equal(t, "real result", tc.Result)
+	require.Same(t, final, tc.Activity)
+	require.Empty(t, i.nestedTools)
+	require.Zero(t, timedToolView(*tc, now).Elapsed)
 }
 
 func TestActivityNestedResultsDoNotCompleteParent(t *testing.T) {
@@ -291,70 +271,21 @@ func TestActivityNestedResultsDoNotCompleteParent(t *testing.T) {
 	require.Equal(t, map[string]string{"p": "parent"}, a.pendingToolCalls)
 }
 
-func TestInteractiveHydrateNestedToolProgress(t *testing.T) {
+func TestInteractiveHydrateNestedCalls(t *testing.T) {
 	i := NewInteractive(InteractiveConfig{})
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.hydrateLocked(session.Snapshot{Live: session.LiveTurn{Tools: []session.LiveTool{
-		{ID: "running", Name: "parent", State: "running", Progress: "ordinary↳ child denied\n", Nested: []string{"↳ child denied\n"}},
-		{ID: "done", Name: "parent", State: "done", Progress: "↳ child ok\n", Result: &core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: "real"}}}},
-		{ID: "plain", Name: "parent", State: "running", Progress: "↳ child ok\n"},
-	}}})
-	require.Equal(t, "↳ child denied\n", i.toolCalls["running"].Result)
-	require.Equal(t, "real", i.toolCalls["done"].Result)
-	require.Empty(t, i.toolCalls["plain"].Result)
-	require.Len(t, i.toolCalls, 3)
-}
-
-func TestInteractiveHydrateStructuredNestedCalls(t *testing.T) {
-	i := NewInteractive(InteractiveConfig{})
-	calls := []session.NestedCall{{ID: "c", Name: "bash", Args: json.RawMessage(`{"command":"pwd"}`)}}
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	i.hydrateLocked(session.Snapshot{Live: session.LiveTurn{Tools: []session.LiveTool{{ID: "p", Name: "codemode", State: "running", Calls: calls}}}})
-	require.Contains(t, i.toolCalls["p"].Result, "⠋ ↳ bash pwd")
-	calls[0].Done = true
-	calls[0].Summary = "workspace"
-	i.hydrateLocked(session.Snapshot{Live: session.LiveTurn{Tools: []session.LiveTool{{ID: "p", Name: "codemode", State: "done", Calls: calls, Result: &core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: "out"}}}}}}})
-	require.Equal(t, "out", i.toolCalls["p"].Result)
-	require.Contains(t, i.nestedRecaps["p"], "✓ ↳ bash pwd · workspace")
-}
-
-func TestNestedRecapsResetAndPrune(t *testing.T) {
-	i := &Interactive{nestedRecaps: map[string]string{"keep": "recap", "gone": "old", "live": "running"},
-		toolCalls: map[string]*tui.ToolCallView{"live": {ID: "live"}}, busy: true}
-	messages := []provider.Message{{Content: []provider.Content{provider.ToolCallBlock{ID: "keep"}}}}
-	i.pruneNestedRecapsLocked(messages)
-	require.Equal(t, map[string]string{"keep": "recap", "live": "running"}, i.nestedRecaps)
-	require.Equal(t, uint64(1), i.nestedRecapRevision)
-	i.busy = false
-	i.pruneNestedRecapsLocked(messages)
-	require.Equal(t, map[string]string{"keep": "recap"}, i.nestedRecaps)
-	i.resetNestedRecapsLocked()
-	require.Empty(t, i.nestedRecaps)
-	require.Equal(t, uint64(3), i.nestedRecapRevision)
-}
-
-func TestNestedCallCounterPluralization(t *testing.T) {
-	for _, tt := range []struct {
-		count int
-		want  string
-	}{
-		{0, ""},
-		{1, "1 call · 1 error"},
-		{2, "2 calls · 2 errors"},
-	} {
-		t.Run(fmt.Sprint(tt.count), func(t *testing.T) {
-			var state session.LiveTool
-			for j := 0; j < tt.count; j++ {
-				state.FinishNestedCall(fmt.Sprint(j), "bash", true, false, "")
-			}
-			got := nestedCallsText(state)
-			if tt.count == 0 {
-				require.Empty(t, got)
-			} else {
-				require.True(t, strings.HasSuffix(got, tt.want), "got %q", got)
-			}
-		})
+	calls := []session.NestedCall{
+		{ID: "a", Name: "read", ArgsSummary: "a.go", Done: true, Step: &provider.ToolStep{Name: "read", Target: "a.go"}},
+		{ID: "b", Name: "bash", ArgsSummary: "make"},
 	}
+	i.hydrateLocked(session.Snapshot{Live: session.LiveTurn{Tools: []session.LiveTool{{ID: "p", Name: "codemode", State: "running", Calls: calls}}}})
+	require.Equal(t, []provider.ToolStep{{Name: "read", Target: "a.go"}}, i.toolCalls["p"].Activity.Steps)
+	require.Equal(t, []provider.ToolStep{{Name: "bash", Target: "make"}}, i.toolCalls["p"].Running)
+
+	final := &provider.ToolActivity{Steps: []provider.ToolStep{{Name: "read"}}}
+	i.hydrateLocked(session.Snapshot{Live: session.LiveTurn{Tools: []session.LiveTool{{ID: "p", Name: "codemode", State: "done", Calls: calls, Result: &core.ToolResult{Activity: final, Content: []provider.Content{provider.TextBlock{Text: "out"}}}}}}})
+	require.Equal(t, "out", i.toolCalls["p"].Result)
+	require.Same(t, final, i.toolCalls["p"].Activity)
+	require.Empty(t, i.toolCalls["p"].Running)
 }

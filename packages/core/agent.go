@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -83,8 +84,9 @@ type Agent struct {
 	// native server tool call awaits its continuation. Guarded by mu.
 	deferredTurnContext string
 
-	// serverAdvisor is passed through as Request.Advisor on executor turns
-	// only (not compaction or titles). Guarded by mu.
+	// serverAdvisor is passed through as Request.Advisor on executor turns and
+	// on side requests that share their cached prefix (not on titles or
+	// serialized compaction). Guarded by mu.
 	serverAdvisor *provider.NativeAdvisor
 	// serverAdvisorFunc, when set, replaces serverAdvisor and is evaluated
 	// on every executor request so hosts can drop a stale native advisor.
@@ -225,6 +227,9 @@ type Agent struct {
 	// every keypress.
 	rev  uint64
 	cost CostTracker
+	// promptCache describes the last turn request the provider cached, or nil.
+	// Guarded by mu.
+	promptCache *promptCacheState
 
 	// queued holds user messages submitted while the agent is busy.
 	// The loop appends them as normal user messages at safe
@@ -670,6 +675,7 @@ func (a *Agent) HasTool(name string) bool {
 func (a *Agent) SetMessages(msgs []provider.Message) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.promptCache = nil
 	a.messages = append(a.messages[:0], msgs...)
 	a.rev++
 }
@@ -679,6 +685,7 @@ func (a *Agent) SetMessages(msgs []provider.Message) {
 func (a *Agent) RestoreMessages(msgs []provider.Message) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.promptCache = nil
 	a.messages = append(a.messages[:0], msgs...)
 	a.rev++
 }
@@ -1420,8 +1427,9 @@ func (a *Agent) buildTurnRequest(fastMode bool) provider.Request {
 		MaxTokens:   a.MaxTokens,
 		Temperature: a.Temperature,
 		// The server advisor stays on side requests too because it is part
-		// of the cached prefix. If the model invokes it during a prediction,
-		// that call is billed and its output ignored (accepted risk).
+		// of the cached prefix. If the model invokes it there, that call is
+		// billed for nothing (accepted risk): a prediction ignores its output,
+		// and a cached compaction rejects the whole reply.
 		Advisor:  a.requestServerAdvisor(),
 		CacheTTL: a.CacheTTL,
 	}
@@ -1433,6 +1441,11 @@ func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent), turnContext 
 		return provider.StopError, provider.Message{}, err
 	}
 	req := a.buildTurnRequest(fastMode)
+	// Only a completed request proves that its prefix is cached.
+	a.mu.Lock()
+	a.promptCache = nil
+	a.mu.Unlock()
+	sentAt := time.Now()
 	requestLifecycle := &requestLifecycleSink{
 		sink:     sink,
 		observe:  a.fireRetryLifecycle,
@@ -1514,6 +1527,7 @@ func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent), turnContext 
 		stop     provider.StopReason
 		finalErr error
 		finalMsg provider.Message
+		usage    provider.Usage
 	)
 
 	handleStreamEvent := func(ev provider.Event) (done bool) {
@@ -1536,6 +1550,7 @@ func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent), turnContext 
 		case provider.EventServerTool:
 			sink(EvServerTool{ID: e.ID, Name: e.Name, Phase: e.Phase, Text: e.Text, ErrorCode: e.ErrorCode, Redacted: e.Redacted})
 		case provider.EventUsage:
+			usage = e.Usage
 			cum := a.addUsage(e.Usage)
 			sink(EvUsage{Usage: e.Usage, Cumulative: cum, Limits: e.Limits})
 			if a.OnUsage != nil {
@@ -1619,6 +1634,10 @@ streamDone:
 
 		a.mu.Lock()
 		a.messages = append(a.messages, finalMsg)
+		// Set with the reply, before callbacks that may replace the transcript.
+		if finalErr == nil {
+			a.promptCache = newPromptCacheState(a.Client.Name(), req, sentAt, usage, stop)
+		}
 		a.rev++
 		a.mu.Unlock()
 		a.fireMessageAppended(finalMsg)
@@ -1774,11 +1793,12 @@ func (a *Agent) executeToolsWithObservations(ctx context.Context, msg provider.M
 			hadError = true
 		}
 		results = append(results, provider.ToolResultBlock{
-			CallID:  tc.ID,
-			Content: res.Content,
-			IsError: res.IsError,
-			Timing:  res.Timing,
-			Context: res.Context,
+			CallID:   tc.ID,
+			Content:  res.Content,
+			IsError:  res.IsError,
+			Timing:   res.Timing,
+			Context:  res.Context,
+			Activity: res.Activity,
 		})
 		for _, name := range res.ActivateTools {
 			if _, err := tools.Get(name); err == nil && !containsString(addedTools, name) {
@@ -1831,6 +1851,7 @@ func (a *Agent) runOneTool(ctx context.Context, tc provider.ToolCallBlock, tools
 
 func (a *Agent) runOneToolWithDispatcher(ctx context.Context, tc provider.ToolCallBlock, tools Registry, dispatcher *toolEventDispatcher) ToolResult {
 	sink := dispatcher.emit
+	executed := tc.Arguments
 	var inv *nestedInvoker
 	if tc.ID != "" {
 		inv = &nestedInvoker{agent: a, tools: tools, parent: tc, sink: sink}
@@ -1838,10 +1859,20 @@ func (a *Agent) runOneToolWithDispatcher(ctx context.Context, tc provider.ToolCa
 		ctx = withToolCallID(ctx, tc.ID)
 	}
 	res, _ := a.invokeTool(ctx, tc, tools, invokeHooks{
-		started:  func(json.RawMessage) { sink(EvToolExecutionStarted{ID: tc.ID, Name: tc.Name}) },
+		started: func(args json.RawMessage) {
+			executed = args
+			sink(EvToolExecutionStarted{ID: tc.ID, Name: tc.Name})
+		},
 		progress: func(text string) { sink(EvToolProgress{ID: tc.ID, Text: text}) },
 	})
 	a.foldToolUsage(&res, sink)
+	if res.Activity != nil && !bytes.Equal(executed, tc.Arguments) {
+		// A guard rewrote the call: show what ran, not what was asked.
+		res.Activity.Args = executed
+	}
+	if res.Activity.Empty() {
+		res.Activity = nil
+	}
 	if inv != nil {
 		inv.close()
 	}

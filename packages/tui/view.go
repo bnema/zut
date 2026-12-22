@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/bnema/zut/packages/core"
@@ -105,8 +106,7 @@ type View struct {
 	PlanRevision    uint64
 	Streaming       string // current assistant text delta
 	StreamingActive bool
-	ToolRecaps      map[string]string // display-only nested call recaps by parent ID
-	ToolCalls       []ToolCallView    // tool calls in flight or completed
+	ToolCalls       []ToolCallView // tool calls in flight or completed
 
 	// Startup resource fields list host-loaded inputs before the transcript
 	// without creating provider messages or persisted entries.
@@ -183,8 +183,7 @@ type msgVisualKey struct {
 	theme       uint64
 	// planRev carries the plan snapshot revision so a new snapshot invalidates
 	// cached message rows that render a plan checklist.
-	planRev   uint64
-	recapHash uint64
+	planRev uint64
 }
 
 // msgCacheKey identifies a cached message render. hash is a 64-bit
@@ -239,7 +238,6 @@ func (v *View) CloneForRender() *View {
 	// The live-text cache grows in place; a snapshot must not share it.
 	clone.liveText = liveTextCache{}
 	clone.Messages = append([]provider.Message(nil), v.Messages...)
-	clone.ToolRecaps = cloneStringMap(v.ToolRecaps)
 	clone.ToolCalls = append([]ToolCallView(nil), v.ToolCalls...)
 	clone.StartupContextPaths = append([]string(nil), v.StartupContextPaths...)
 	clone.StartupExtensionNames = append([]string(nil), v.StartupExtensionNames...)
@@ -366,14 +364,22 @@ type ToolCallView struct {
 	// Revision is advanced by the owning interactive state whenever a
 	// visible field changes. A non-zero revision lets the live render cache
 	// avoid rescanning a large result string on every redraw.
-	Revision       uint64
-	Args           string // rendered argument summary
-	Preview        string // side-effect-free result shown before confirmation
-	Result         string // rendered result preview (truncated)
-	Recap          string // display-only nested activity, never part of the tool result
-	NestedActivity bool   // Result currently contains live nested activity
-	Error          bool
-	Done           bool
+	Revision uint64
+	Args     string // rendered argument summary
+	Preview  string // side-effect-free result shown before confirmation
+	Result   string // rendered result preview (truncated)
+	// Activity lists finished nested calls and Running the ones in progress.
+	Activity *provider.ToolActivity
+	Running  []provider.ToolStep
+	// StartedAt and StepStartedAt are set by the owner while a call runs;
+	// Elapsed and StepElapsed are what the frame being rendered shows.
+	StartedAt     time.Time
+	StepStartedAt time.Time
+	Elapsed       time.Duration
+	StepElapsed   time.Duration
+	Timing        *provider.ToolTiming
+	Error         bool
+	Done          bool
 
 	// Streaming is true while the model is still typing the tool
 	// call's JSON arguments. The TUI renders a live preview of any
@@ -735,31 +741,7 @@ func (v *View) boundMessageCache(renderFrom, messageCount int) {
 // not mutate it; Build() only ever appends to its own `out` so the
 // shared slice is safe.
 func (v *View) renderMessageCached(idx int, m provider.Message, width int, turnOpen bool, themeKey uint64) []string {
-	recapHash := fnv64aInit
-	for _, block := range m.Content {
-		var id string
-		switch block := block.(type) {
-		case provider.ToolCallBlock:
-			id = block.ID
-		case provider.ToolResultBlock:
-			id = block.CallID
-		default:
-			continue
-		}
-		recap := v.ToolRecaps[id]
-		for _, tc := range v.ToolCalls {
-			if tc.ID == id {
-				recap = tc.Recap
-				break
-			}
-		}
-		recapHash = fnv64aWrite(recapHash, []byte(id))
-		recapHash = fnv64aWriteByte(recapHash, 0)
-		recapHash = fnv64aWrite(recapHash, []byte(recap))
-		recapHash = fnv64aWriteByte(recapHash, 0)
-	}
 	visual := msgVisualKey{
-		recapHash:   recapHash,
 		width:       width,
 		expandAll:   v.ExpandAll,
 		turnOpen:    turnOpen,
@@ -876,6 +858,7 @@ func hashMessage(m provider.Message) uint64 {
 			if b.IsError {
 				h = fnv64aWriteByte(h, 'E')
 			}
+			h = hashDisplay(h, b.Activity, b.Timing)
 			for _, inner := range b.Content {
 				switch ib := inner.(type) {
 				case provider.TextBlock:
@@ -1194,14 +1177,14 @@ func (v *View) renderMessage(m provider.Message, width int, turnOpen bool) []str
 				if v.toolCallLabels != nil {
 					label = v.toolCallLabels[tr.CallID]
 				}
-				label += mutatedFilesSuffix(tr.Context.Mutates)
-				recap := v.ToolRecaps[tr.CallID]
-				for _, tc := range v.ToolCalls {
-					if tc.ID == tr.CallID {
-						recap = tc.Recap
-						break
-					}
+				if !tr.Activity.Empty() && isCodemodeTool(v.toolCallNames[tr.CallID]) {
+					label = codemodeLabel(label, tr.Activity)
+					lines = append(lines, toolHeaderLine(v.Theme, label, codemodeHeaderStats(v.Theme, tr.IsError, tr.Timing), width))
+					body := v.renderCodemodeResult(tr.Activity, v.toolCallArgs[tr.CallID], toolBlocksText(tr.Content), tr.IsError, flatToolBodyRenderWidth(width))
+					lines = append(lines, v.liveRows(body, width)...)
+					continue
 				}
+				label += mutatedFilesSuffix(tr.Context.Mutates)
 				// Each tool result renders as a flat header line with the
 				// call's label followed by indented body rows. The label is
 				// looked up from the matching ToolCallBlock so multiple calls
@@ -1219,7 +1202,7 @@ func (v *View) renderMessage(m provider.Message, width int, turnOpen bool) []str
 					lines = append(lines, toolBodyLine(v.Theme.FGColor(color, "  error")))
 				}
 				call := toolIdentity{name: v.toolCallNames[tr.CallID], args: v.toolCallArgs[tr.CallID]}
-				for _, line := range append(v.renderNestedActivity(recap, width-8), v.renderToolResultContent(call, tr.Content, width, color, path, startLine, mode)...) {
+				for _, line := range v.renderToolResultContent(call, tr.Content, width, color, path, startLine, mode) {
 					lines = append(lines, toolBodyRow(line, width))
 				}
 			}
@@ -1272,15 +1255,34 @@ func (v *View) renderToolCallCached(tc ToolCallView, width int, themeKey uint64)
 	return lines
 }
 
+// hashDisplay covers tool metadata that is shown but not part of the content.
+func hashDisplay(h uint64, activity *provider.ToolActivity, timing *provider.ToolTiming) uint64 {
+	if activity != nil {
+		raw, _ := json.Marshal(activity)
+		h = fnv64aWrite(h, raw)
+	}
+	if timing != nil {
+		h = fnv64aWriteUint64(h, uint64(timing.Duration))
+	}
+	return h
+}
+
 func hashLiveTool(tc ToolCallView) uint64 {
 	if tc.Revision != 0 {
-		return 0
+		// Only the clocks change without a new revision.
+		return uint64(tc.Elapsed/time.Second)<<32 | uint64(tc.StepElapsed/time.Second)
 	}
 	h := fnv64aInit
-	for _, s := range []string{tc.ID, tc.Name, tc.Args, tc.Preview, tc.Result, tc.Recap, tc.RawJSONBuf, tc.LivePath} {
+	for _, s := range []string{tc.ID, tc.Name, tc.Args, tc.Preview, tc.Result, tc.RawJSONBuf, tc.LivePath} {
 		h = fnv64aWrite(h, []byte(s))
 		h = fnv64aWriteByte(h, 0)
 	}
+	h = hashDisplay(h, tc.Activity, tc.Timing)
+	for _, step := range tc.Running {
+		h = fnv64aWrite(h, []byte(step.Name+"\x00"+step.Target))
+	}
+	h = fnv64aWriteUint64(h, uint64(tc.Elapsed/time.Second))
+	h = fnv64aWriteUint64(h, uint64(tc.StepElapsed/time.Second))
 	if tc.Error {
 		h = fnv64aWriteByte(h, 'e')
 	}
@@ -1390,13 +1392,24 @@ func (v *View) renderToolCall(tc ToolCallView, width int) []string {
 	// the target file as soon as it's known, even before the full
 	// JSON arrived.
 	arg := tc.Args
-	if (tc.Name == "codemode" || tc.Name == "python") && tc.RawJSONBuf != "" {
+	if arg == "" && (tc.Name == "codemode" || tc.Name == "python") && tc.RawJSONBuf != "" {
 		arg = ShortArgs(tc.Name, json.RawMessage(tc.RawJSONBuf))
 	}
 	if arg == "" && tc.LivePath != "" {
 		arg = tc.LivePath
 	}
 	label := tc.Name + " " + arg
+	if isCodemodeTool(tc.Name) && tc.Preview == "" {
+		if !tc.Done {
+			return v.renderCodemodeLive(tc, label, width)
+		}
+		if !tc.Activity.Empty() {
+			label = codemodeLabel(label, tc.Activity)
+			lines = append(lines, toolHeaderLine(v.Theme, label, codemodeHeaderStats(v.Theme, tc.Error, tc.Timing), width))
+			body := v.renderCodemodeResult(tc.Activity, json.RawMessage(tc.RawJSONBuf), tc.Result, tc.Error, flatToolBodyRenderWidth(width))
+			return append(lines, v.liveRows(body, width)...)
+		}
+	}
 
 	// No leading blank: Build()'s inter-message separator already
 	// places one blank row between the previous transcript content
@@ -1443,8 +1456,8 @@ func (v *View) renderToolCall(tc ToolCallView, width int) []string {
 	}
 
 	// Finished tool call with no body: just the tool header. Avoids a
-	// blank body row for no-output tools without a nested-call recap.
-	if bodyText == "" && tc.Recap == "" {
+	// blank body row for no-output tools.
+	if bodyText == "" {
 		lines = append(lines, toolHeaderLine(v.Theme, label, "", width))
 		return lines
 	}
@@ -1458,7 +1471,7 @@ func (v *View) renderToolCall(tc ToolCallView, width int) []string {
 	mode := toolModeFor(tc.Name, json.RawMessage(tc.RawJSONBuf), tc.Error)
 	stats := codeChangeStats(v.Theme, mode, bodyText)
 	lines = append(lines, toolHeaderLine(v.Theme, label, stats, width))
-	body := v.toolBodyWithActivity(tc, bodyText, flatToolBodyRenderWidth(width), color, mode)
+	body := v.renderLiveToolResult(toolIdentity{name: tc.Name, args: json.RawMessage(tc.RawJSONBuf)}, bodyText, flatToolBodyRenderWidth(width), color, tc.LivePath, mode)
 	for _, l := range body {
 		lines = append(lines, toolBodyRow(l, width))
 	}
@@ -2610,6 +2623,17 @@ func isBashTool(name string) bool {
 	return strings.EqualFold(name, "bash")
 }
 
+// toolBlocksText joins the text blocks of a tool result.
+func toolBlocksText(blocks []provider.Content) string {
+	var parts []string
+	for _, block := range blocks {
+		if text, ok := block.(provider.TextBlock); ok {
+			parts = append(parts, text.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
 // mutatedFilesSuffix labels a tool result that changed several files, so a
 // project-wide rewrite shows its scope. Single-file edits stay unlabeled.
 func mutatedFilesSuffix(paths []string) string {
@@ -2847,10 +2871,18 @@ func toolArgWidth() int {
 func ShortArgs(tool string, raw json.RawMessage) string {
 	width := toolArgWidth()
 	if strings.EqualFold(tool, "codemode") || strings.EqualFold(tool, "python") {
-		code, ok, _ := ExtractPartialStringField(string(raw), "code")
 		var obj map[string]any
+		var title, code string
+		ok := false
 		if json.Unmarshal(raw, &obj) == nil {
+			title, _ = obj["title"].(string)
 			code, ok = obj["code"].(string)
+		} else {
+			title, _, _ = ExtractPartialStringField(string(raw), "title")
+			code, ok, _ = ExtractPartialStringField(string(raw), "code")
+		}
+		if strings.TrimSpace(title) != "" && strings.EqualFold(tool, "codemode") {
+			return truncateWithEllipsis(oneLineToolLabel(title), width)
 		}
 		if !ok || strings.TrimSpace(code) == "" {
 			return ""
@@ -3206,34 +3238,6 @@ var osUserHome = func() string {
 		return h
 	}
 	return ""
-}
-
-func (v *View) toolBodyWithActivity(tc ToolCallView, text string, width int, color TerminalColor, mode toolRenderMode) []string {
-	if !tc.Done && tc.NestedActivity {
-		return v.renderNestedActivity(text, width)
-	}
-	return append(v.renderNestedActivity(tc.Recap, width), v.renderLiveToolResult(toolIdentity{name: tc.Name, args: json.RawMessage(tc.RawJSONBuf)}, text, width, color, tc.LivePath, mode)...)
-}
-
-func (v *View) renderNestedActivity(text string, width int) []string {
-	if text == "" {
-		return nil
-	}
-	var lines []string
-	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
-		color := v.Theme.Muted
-		if strings.HasPrefix(line, "✓") {
-			color = v.Theme.ToolOut
-		}
-		if strings.HasPrefix(line, "✗") {
-			color = v.Theme.Error
-		}
-		if strings.HasPrefix(line, "⊘") {
-			color = v.Theme.Warning
-		}
-		lines = append(lines, v.Theme.FGColor(color, truncateWithEllipsis(oneLineToolLabel(line), max(1, width))))
-	}
-	return lines
 }
 
 // renderServerToolLine shows a provider-executed server tool result (for

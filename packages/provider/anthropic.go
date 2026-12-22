@@ -354,7 +354,7 @@ func (c *anthropicClient) buildRequest(req Request) (*anthRequest, error) {
 	// The 1h TTL is only used for first-party subscription (OAuth) requests
 	// that opt in, mirroring the Claude Code CLI: 1h writes cost more than
 	// 5m writes, which pays off only for long-lived interactive sessions.
-	out.cacheTTLBeta = req.CacheTTL == PromptCacheTTL1h && c.claudeSubscription()
+	out.cacheTTLBeta = c.extendedCacheTTL(req.CacheTTL)
 	if c.oauthTok != "" {
 		out.System = []anthSystemBlock{{
 			Type:         "text",

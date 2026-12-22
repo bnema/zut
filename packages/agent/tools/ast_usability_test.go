@@ -85,7 +85,7 @@ func TestASTRewriteWritesThroughSymlink(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Skip("symlinks unavailable:", err)
 	}
-	if err := (&ASTTool{Env: os.Environ()}).applyRewrite([]astChange{{path: link, original: []byte("old"), content: []byte("new"), mode: 0o644}}); err != nil {
+	if _, err := (&ASTTool{Env: os.Environ()}).applyRewrite(context.Background(), []astChange{{path: link, original: []byte("old"), content: []byte("new"), mode: 0o644}}); err != nil {
 		t.Fatal(err)
 	}
 	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
@@ -109,7 +109,7 @@ func TestASTApplyRewriteRejectsSymlinkRetargetedOutsideJail(t *testing.T) {
 	}
 	sandbox := NewSandbox(root)
 	sandbox.Lock()
-	err := (&ASTTool{Env: os.Environ(), Sandbox: sandbox}).applyRewrite([]astChange{{path: link, original: []byte("old"), content: []byte("new"), mode: 0o644}})
+	_, err := (&ASTTool{Env: os.Environ(), Sandbox: sandbox}).applyRewrite(context.Background(), []astChange{{path: link, original: []byte("old"), content: []byte("new"), mode: 0o644}})
 	if err == nil {
 		t.Fatal("rewrite through escaping symlink succeeded")
 	}

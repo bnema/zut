@@ -3,6 +3,8 @@
 package tools
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -145,5 +147,45 @@ assert server._MCP__server(value=42).data == {"value": 42}
 zut.result("collision ok")`, 10, nil, &codemodeMCPCollisionTestTool{})
 	if result.IsError || !strings.Contains(codemodeOutput(t, result), "collision ok") {
 		t.Fatal(codemodeOutput(t, result))
+	}
+}
+
+func TestEditRefusesPipeWithoutBlocking(t *testing.T) {
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "pipe"), 0o600); err != nil {
+		t.Skip(err)
+	}
+	_, err := (&EditTool{CWD: dir}).Execute(context.Background(), json.RawMessage(`{"path":"pipe","edits":[{"oldText":"a","newText":"b"}]}`), nil)
+	if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestBashTailContinuesOutput(t *testing.T) {
+	tool := &BashTool{CWD: t.TempDir(), Env: os.Environ()}
+	run := func(lines int) map[string]any {
+		args := fmt.Sprintf(`{"command":"i=0; while [ $i -lt %d ]; do echo line $i; i=$((i+1)); done","timeout":20}`, lines)
+		result, err := tool.Execute(context.Background(), json.RawMessage(args), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.Data.(map[string]any)
+	}
+	want := func(from, to int) string {
+		var text strings.Builder
+		for i := from; i < to; i++ {
+			fmt.Fprintf(&text, "line %d\n", i)
+		}
+		return text.String()
+	}
+	// Cut by line count only: output and tail join exactly.
+	short := run(maxBashLines + 100)
+	if got := short["output"].(string) + short["tail"].(string); short["truncated"] != false || got != want(0, maxBashLines+100) {
+		t.Fatalf("truncated=%v, %d bytes", short["truncated"], len(got))
+	}
+	long := run(12_000)
+	tail := long["tail"].(string)
+	if long["truncated"] != true || !strings.HasPrefix(tail, "line ") || !strings.HasSuffix(want(0, 12_000), "\n"+tail) {
+		t.Fatalf("truncated=%v, tail %.40q", long["truncated"], tail)
 	}
 }

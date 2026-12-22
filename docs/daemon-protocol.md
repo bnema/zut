@@ -121,4 +121,19 @@ Event `kind` values:
 | `attach` | `state` (`attached\|detached`), `reason` |
 | `closed` | `reason`, optional `successor` |
 
+### Live nested calls
+
+Live tools in a `snapshot` may carry `started_at` and these optional `codemode` fields:
+
+| Field | Content |
+|---|---|
+| `calls` | Last 8 calls: `id`, `name`, `args_summary`, `done`, `is_error`, `denied`, `summary`, `started_at`, `step` |
+| `calls[].step` | Finished call: `name`, `target`, `dir`, `is_error`, `denied`, `duration_ms`, `exit_code`, `files`, `added`, `removed`, `output` (bounded end, failed calls only) |
+| `calls_total`, `calls_running`, `calls_errors`, `calls_denied`, `calls_earlier` | Counters over all calls (`calls_errors` excludes denials) |
+| `calls_active` | IDs of all running calls, including those outside `calls` |
+
+`args_summary` and `summary` are capped at 200 bytes. `args` and `nested` are legacy fields.
+
+In agent events, `nested_tool_started` may carry `Target`, `nested_tool_result` a `Step` with its bounded `diff`, and a finished tool result an `Activity` (retained steps, change totals, stop reason). Peers must tolerate their absence. None of these fields reach the model.
+
 Detached confirmation and question requests are denied and recorded as deferred items. On daemon start, the session registry starts empty; prior transcripts remain resumable from disk.

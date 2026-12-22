@@ -619,6 +619,16 @@ func (c *Controller) tool(id string) *LiveTool {
 	c.turn.live.Tools = append(c.turn.live.Tools, LiveTool{ID: id})
 	return &c.turn.live.Tools[len(c.turn.live.Tools)-1]
 }
+
+// freshTool returns the entry for a call being made. Providers may reuse an ID
+// in a later round, so a finished entry starts over.
+func (c *Controller) freshTool(id string) *LiveTool {
+	t := c.tool(id)
+	if t.Result != nil {
+		*t = LiveTool{ID: id}
+	}
+	return t
+}
 func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 	before := c.turn.projection
 	switch e := ev.(type) {
@@ -637,7 +647,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 			c.turn.projection.Activity = Activity{Kind: "streaming", Since: c.deps.Clock()}
 		}
 	case core.EvToolUseStart:
-		t := c.tool(e.ID)
+		t := c.freshTool(e.ID)
 		t.Name = e.Name
 		t.State = "composing"
 	case core.EvToolUseArgs:
@@ -646,7 +656,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 	case core.EvToolUseEnd:
 		c.tool(e.ID).State = "pending"
 	case core.EvToolCall:
-		t := c.tool(e.ID)
+		t := c.freshTool(e.ID)
 		t.Name = e.Name
 		t.Args = append([]byte(nil), e.Args...)
 		t.State = "pending"
@@ -654,13 +664,14 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 		t := c.tool(e.ID)
 		t.Name = e.Name
 		t.State = "running"
+		t.StartedAt = c.deps.Clock()
 		c.turn.projection.Activity = Activity{Kind: "tool", Tool: e.Name, Since: c.deps.Clock()}
 	case core.EvNestedToolStarted:
 		c.turn.projection.Activity.Tool = e.Name
 		for idx := range c.turn.live.Tools {
 			p := &c.turn.live.Tools[idx]
 			if p.ID == e.ParentID {
-				p.StartNestedCall(e.ID, e.Name, string(e.Args))
+				p.StartNestedCall(e.ID, e.Name, e.Target, c.deps.Clock())
 				break
 			}
 		}
@@ -670,7 +681,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 			if parent.ID != e.ParentID {
 				continue
 			}
-			parent.FinishNestedCall(e.ID, e.Name, e.IsError, e.Denied, e.Summary)
+			parent.FinishNestedCall(e)
 			status := "ok"
 			if e.IsError {
 				status = "error"

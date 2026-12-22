@@ -1,7 +1,8 @@
 package provider
 
 // SidePredictionSupporter lets a client opt out of optional side requests,
-// such as next-prompt prediction, that end in a synthetic user message.
+// such as next-prompt prediction or a compaction attempt on the cached prefix,
+// that end in a synthetic user message.
 type SidePredictionSupporter interface {
 	SupportsSidePrediction() bool
 }

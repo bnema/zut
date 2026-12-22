@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +36,8 @@ func (t *WriteTool) Description() string {
 }
 func (t *WriteTool) Schema() json.RawMessage { return json.RawMessage(writeSchema) }
 
+const maxCountedWriteBytes = 4 * 1024 * 1024
+
 func (t *WriteTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (core.ToolResult, error) {
 	if err := requireSessionCWD("write", t.CWD); err != nil {
 		return core.ToolResult{}, err
@@ -50,6 +54,14 @@ func (t *WriteTool) Execute(ctx context.Context, raw json.RawMessage, progress f
 		return core.ToolResult{}, err
 	}
 
+	// Line counts are optional: skip them when the old content may not be read.
+	previous, _, readErr := []byte(nil), fs.FileInfo(nil), t.Sandbox.CheckReadPath(path)
+	if readErr == nil {
+		previous, _, readErr = readRegularFile(path, maxCountedWriteBytes)
+	}
+	if err := beforeMutation(ctx, path); err != nil {
+		return core.ToolResult{}, err
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return core.ToolResult{}, err
 	}
@@ -77,6 +89,10 @@ func (t *WriteTool) Execute(ctx context.Context, raw json.RawMessage, progress f
 			"total_lines": totalLines,
 			"start_line":  1,
 		},
+	}
+	if readErr == nil || errors.Is(readErr, fs.ErrNotExist) {
+		details := result.Details.(map[string]any)
+		details["added"], details["removed"] = countLineChanges(string(previous), a.Content)
 	}
 	if t.LSPDiagnostics {
 		attachWriteDiagnostics(ctx, t.CWD, path, t.LSP, &result)

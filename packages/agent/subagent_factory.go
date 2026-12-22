@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -334,6 +336,7 @@ func residentChildArgs(args Args, parentProvider string, spec subagents.Resident
 	// receives its accepted profile instructions and exact child tool list.
 	next.Orchestrate = false
 	next.ResidentChild = true
+	next.residentCodemode = toolListContains(spec.Tools, "codemode") && codemodeChildTools(spec.Tools)
 	// An explicit CLI key belongs to the provider that resolved the parent.
 	// A child can select another provider, but it must resolve that provider's
 	// own credential rather than forwarding or persisting the parent's key.
@@ -378,6 +381,10 @@ func residentChildRegistry(catalogue core.Registry, names []string) (core.Regist
 			// child resumes without that tool instead of failing entirely.
 			continue
 		}
+		if !ok && name == "codemode" {
+			// The experimental setting can be turned off between runs.
+			continue
+		}
 		if !ok {
 			return nil, fmt.Errorf("resident child declares unavailable tool %q", name)
 		}
@@ -386,5 +393,14 @@ func residentChildRegistry(catalogue core.Registry, names []string) (core.Regist
 		}
 		registry[name] = tool
 	}
+	if !codemodeChildTools(slices.Collect(maps.Keys(registry))) {
+		delete(registry, "codemode")
+	}
 	return registry, nil
+}
+
+// codemodeChildTools reports whether a child's tools qualify it for codemode,
+// which gives Python the same host access as bash.
+func codemodeChildTools(names []string) bool {
+	return toolListContains(names, "bash") && toolListContains(names, "edit") && toolListContains(names, "write")
 }

@@ -26,6 +26,13 @@ type codemodeBridge struct {
 	calls, errors, denied int
 	result                json.RawMessage
 	ctxMerge              provider.ToolContext
+	cwd                   string
+	sandbox               *Sandbox
+	activity              codemodeActivity
+	trial                 *codemodeTrial
+	trials                int
+	trialErrors           []error
+	exception             codemodeException
 }
 
 func newCodemodeBridge(inv core.NestedInvoker, code string) *codemodeBridge {
@@ -36,7 +43,7 @@ func newCodemodeBridge(inv core.NestedInvoker, code string) *codemodeBridge {
 func (b *codemodeBridge) Counts() (calls, errors, denied int) { return b.calls, b.errors, b.denied }
 func (b *codemodeBridge) Result() json.RawMessage             { return bytes.Clone(b.result) }
 func (b *codemodeBridge) Context() provider.ToolContext {
-	return provider.ToolContext{Reads: slices.Clone(b.ctxMerge.Reads), Discovers: slices.Clone(b.ctxMerge.Discovers), Mutates: slices.Clone(b.ctxMerge.Mutates)}
+	return provider.ToolContext{Reads: slices.Clone(b.ctxMerge.Reads), Discovers: slices.Clone(b.ctxMerge.Discovers), Mutates: b.activity.mutates()}
 }
 
 type codemodeReply struct {
@@ -125,10 +132,40 @@ func (b *codemodeBridge) serve(ctx context.Context, r io.ReadCloser, w io.WriteC
 
 func codemodeAllowed(name string) bool {
 	switch name {
-	case "codemode", "subagent", "ask_user_question", "plan", RulesToolName, "update_goal", "schedule", "sessions", AdvisorToolName:
+	case "codemode", "ask_user_question", "plan", RulesToolName, "update_goal", "schedule", AdvisorToolName:
 		return false
 	}
 	return true
+}
+
+// codemodeReadOnlyActions lists the only actions of a multi-action tool that
+// codemode may run; the others start work or message someone.
+var codemodeReadOnlyActions = map[string][]string{
+	SubagentToolName: {SubagentActionStatus},
+	SessionsToolName: {"list", "tree"},
+}
+
+func codemodeActionError(name string, args json.RawMessage) *codemodeError {
+	allowed, restricted := codemodeReadOnlyActions[name]
+	if !restricted {
+		return nil
+	}
+	refusal := &codemodeError{Kind: "not_allowed", Message: fmt.Sprintf("tool %q only allows action %s in codemode", name, strings.Join(allowed, " or "))}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(args, &fields) != nil {
+		return refusal
+	}
+	for key := range fields {
+		// A tool may match argument names case-insensitively.
+		if key != "action" && strings.EqualFold(key, "action") {
+			return refusal
+		}
+	}
+	var action string
+	if json.Unmarshal(fields["action"], &action) != nil || !slices.Contains(allowed, action) {
+		return refusal
+	}
+	return nil
 }
 
 // codemodeNormalize accepts Python-friendly aliases without changing registry names.
@@ -211,10 +248,13 @@ func (b *codemodeBridge) handle(ctx context.Context, line []byte) codemodeReply 
 		Name        string          `json:"name"`
 		Code        *string         `json:"code"`
 		Description string          `json:"description"`
+		Scope       string          `json:"scope"`
+		Path        string          `json:"path"`
 		Args        json.RawMessage `json:"args"`
 		Query       string          `json:"query"`
 		Limit       int             `json:"limit"`
 		Value       json.RawMessage `json:"value"`
+		Files       []editArgs      `json:"files"`
 	}
 	if len(req.Params) != 0 {
 		if bytes.Equal(bytes.TrimSpace(req.Params), []byte("null")) || json.Unmarshal(req.Params, &p) != nil {
@@ -242,25 +282,27 @@ func (b *codemodeBridge) handle(ctx context.Context, line []byte) codemodeReply 
 		if req.Method == "describe" {
 			return codemodeReply{Result: map[string]any{"name": tool.Name(), "description": tool.Description(), "schema": tool.Schema(), "signature": codemodeSignature(tool.Name(), tool.Schema())}}
 		}
-		if b.calls >= 200 {
-			return codemodeFailure("limit", "codemode permits at most 200 tool calls")
+		if refusal := codemodeActionError(name, p.Args); refusal != nil {
+			return codemodeReply{Error: refusal}
 		}
-		b.calls++
-		out := b.inv.Invoke(ctx, name, p.Args)
-		text := codemodeText(out.Result.Content)
-		if out.Denied {
-			b.denied++
-			return codemodeFailure("denied", text)
+		return b.invoke(ctx, name, p.Args)
+	case "cd":
+		b.activity.dir = p.Path
+		return codemodeReply{Result: struct{}{}}
+	case "exception":
+		return b.reportException(req.Params)
+	case "trial_begin":
+		return b.beginTrial()
+	case "trial_end":
+		if b.trial == nil {
+			return codemodeFailure("bad_request", "no trial is open")
 		}
-		if out.Result.IsError {
-			b.errors++
+		if err := b.endTrial(); err != nil {
+			return codemodeFailure("trial_error", err.Error())
 		}
-		b.mergeContext(out.Result.Context)
-		data, err := json.Marshal(out.Result.Data)
-		if err != nil {
-			data = []byte("null")
-		}
-		return codemodeReply{Result: map[string]any{"id": out.ID, "is_error": out.Result.IsError, "text": text, "data": json.RawMessage(data)}}
+		return codemodeReply{Result: struct{}{}}
+	case "edit_files":
+		return b.editFiles(ctx, p.Files)
 	case "save_snippet", "snippets", "snippet", "delete_snippet":
 		if b.snippets == nil {
 			return codemodeFailure("not_allowed", "snippet storage unavailable")
@@ -276,7 +318,7 @@ func (b *codemodeBridge) handle(ctx context.Context, line []byte) codemodeReply 
 			if p.Code != nil {
 				code = *p.Code
 			}
-			err = b.snippets.save(p.Name, code, p.Description)
+			err = b.snippets.save(p.Scope, p.Name, code, p.Description)
 		case "snippets":
 			var entries []codemodeSnippetInfo
 			var warnings []string
@@ -416,11 +458,6 @@ func (b *codemodeBridge) mergeContext(c provider.ToolContext) {
 	for _, v := range c.Discovers {
 		if !slices.Contains(b.ctxMerge.Discovers, v) {
 			b.ctxMerge.Discovers = append(b.ctxMerge.Discovers, v)
-		}
-	}
-	for _, v := range c.Mutates {
-		if !slices.Contains(b.ctxMerge.Mutates, v) {
-			b.ctxMerge.Mutates = append(b.ctxMerge.Mutates, v)
 		}
 	}
 }

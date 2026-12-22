@@ -77,7 +77,6 @@ func (i *Interactive) chatCacheKeyLocked(cols int) chatCacheKey {
 		expandAll:            i.view.ExpandAll,
 		tailLimit:            i.view.TailLimit,
 		planRev:              i.planRevision,
-		nestedRecapRev:       i.nestedRecapRevision,
 		renderedMessageCount: len(i.view.Messages),
 		viewCacheRev:         i.view.RenderCacheRevision,
 	}
@@ -259,7 +258,6 @@ func (i *Interactive) stableChatRowsLocked(cols int) []string {
 }
 func (i *Interactive) buildChatLocked(cols int) []string {
 	if msgs, rev, ok := i.portTranscriptLocked(); ok {
-		i.pruneNestedRecapsLocked(msgs)
 		// While live text is on screen, show the transcript only as it was
 		// when the stream started. The agent appends the finished reply (and
 		// fast tool results) before the pacer has painted it; revealing them
@@ -290,7 +288,6 @@ func (i *Interactive) buildChatLocked(cols int) []string {
 	// so showing v.ToolCalls a second time would duplicate them below
 	// the final assistant text — which looks like the summary came
 	// "before" the tools.
-	i.view.ToolRecaps = i.nestedRecaps
 	i.view.ToolCalls = i.view.ToolCalls[:0]
 	if i.busy {
 		for _, id := range i.toolOrder {
@@ -303,7 +300,7 @@ func (i *Interactive) buildChatLocked(cols int) []string {
 				break
 			}
 			if tc, ok := i.toolCalls[id]; ok {
-				i.view.ToolCalls = append(i.view.ToolCalls, *tc)
+				i.view.ToolCalls = append(i.view.ToolCalls, timedToolView(*tc, i.clock()))
 			}
 		}
 	}

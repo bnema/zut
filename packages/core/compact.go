@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -18,16 +19,22 @@ import (
 // the summary. 0 means summarize everything; a typical useful value is
 // 4-8 (last couple of exchanges).
 //
-// The method blocks until the summary request completes. The optional sink
-// receives text deltas from the summary call.
+// While the provider still has the last turn in its prompt cache, the summary
+// request extends that turn. Otherwise, or when that reply is not a usable
+// summary, the transcript is sent as serialized text.
+//
+// The method blocks until the summary is complete. The optional sink receives
+// its text, in a single delta when it came from the cached request.
 func (a *Agent) Compact(ctx context.Context, keepTail int, sink func(delta string)) (summary string, err error) {
 	return a.compact(ctx, keepTail, sink, nil)
 }
 
 // CompactWithEvents is Compact for consumers that need factual provider
-// lifecycle observations in addition to the final summary. It emits only
-// request lifecycle and summary text-delta events; compaction has no tool or
-// model-loop turn events.
+// lifecycle observations in addition to the final summary. Each request emits
+// lifecycle events, assistant-start once its stream opens, and the usage the
+// provider reports; compaction has no tool or
+// model-loop turn events. A cached request whose reply is rejected emits no
+// text, and an accepted one emits it as a single delta after its usage.
 func (a *Agent) CompactWithEvents(ctx context.Context, keepTail int, sink func(AgentEvent)) (summary string, err error) {
 	return a.compact(ctx, keepTail, nil, sink)
 }
@@ -62,82 +69,51 @@ func (a *Agent) compact(ctx context.Context, keepTail int, textSink func(delta s
 	// so the model treats it as material to summarize, not to continue.
 	transcript := serializeTranscript(summarizable)
 
-	prompt := "<conversation>\n" + transcript + "\n</conversation>\n\n" + compactionPrompt
-
-	req := provider.Request{
-		Context:     a.beginTurn(),
-		Model:       a.Model,
-		System:      summarizationSystem,
-		MaxTokens:   4096,
-		Temperature: a.Temperature,
-		FastMode:    fastMode,
-		Messages: []provider.Message{
-			{
-				Role:    provider.RoleUser,
-				Content: []provider.Content{provider.TextBlock{Text: prompt}},
-				Time:    time.Now(),
-			},
-		},
-	}
-	if eventSink != nil || a.OnRetryLifecycle != nil {
-		lifecycleEventSink := eventSink
-		if lifecycleEventSink == nil {
-			lifecycleEventSink = func(AgentEvent) {}
+	var summaryText string
+	if cached, ok := a.cachedCompactionRequest(fastMode, keepTail, time.Now()); ok {
+		// Deltas are held back until the reply is accepted, so sinks never
+		// see text that the serialized request then replaces.
+		reply, err := a.requestSummary(ctx, cached, nil, eventSink, false)
+		if err != nil {
+			if ctx.Err() != nil || !cachedCompactionFallback(err) {
+				return "", err
+			}
+		} else if text, accepted := acceptCachedSummary(reply); accepted {
+			summaryText = text
+			if textSink != nil {
+				textSink(text)
+			}
+			if eventSink != nil {
+				eventSink(EvTextDelta{Delta: text})
+			}
 		}
-		lifecycle := &requestLifecycleSink{
-			sink:     lifecycleEventSink,
-			observe:  a.fireRetryLifecycle,
-			provider: a.Client.Name(),
-			model:    a.Model,
-		}
-		defer lifecycle.close()
-		req.Lifecycle = lifecycle
 	}
-	if eventSink != nil {
-		eventSink(EvRequestStarted{
-			Provider:    a.Client.Name(),
+	if summaryText == "" {
+		prompt := "<conversation>\n" + transcript + "\n</conversation>\n\n" + compactionPrompt
+		reply, err := a.requestSummary(ctx, provider.Request{
 			Model:       a.Model,
-			Scope:       RetryScopeAgent,
-			Attempt:     1,
-			MaxAttempts: 1,
-		})
+			System:      summarizationSystem,
+			MaxTokens:   4096,
+			Temperature: a.Temperature,
+			FastMode:    fastMode,
+			Messages: []provider.Message{
+				{
+					Role:    provider.RoleUser,
+					Content: []provider.Content{provider.TextBlock{Text: prompt}},
+					Time:    time.Now(),
+				},
+			},
+		}, textSink, eventSink, true)
+		if err != nil {
+			return "", err
+		}
+		summaryText = reply.text
 	}
-
-	a.beginProviderRequest()
-	stream, err := a.Client.Stream(ctx, req)
-	if err != nil {
+	// A sink can cancel while it receives the text.
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if eventSink != nil {
-		eventSink(EvAssistantStart{})
-	}
-
-	var sb strings.Builder
-	for ev := range stream {
-		switch e := ev.(type) {
-		case provider.EventTextDelta:
-			sb.WriteString(e.Delta)
-			if textSink != nil {
-				textSink(e.Delta)
-			}
-			if eventSink != nil {
-				eventSink(EvTextDelta{Delta: e.Delta})
-			}
-		case provider.EventUsage:
-			cum := a.addUsage(e.Usage)
-			if eventSink != nil {
-				eventSink(EvUsage{Usage: e.Usage, Cumulative: cum})
-			}
-			if a.OnUsage != nil {
-				a.OnUsage(cum)
-			}
-		case provider.EventDone:
-			if e.Err != nil {
-				return "", e.Err
-			}
-		}
-	}
-	summary = strings.TrimSpace(sb.String())
+	summary = strings.TrimSpace(summaryText)
 	if summary == "" {
 		return "", fmt.Errorf("empty summary from model")
 	}
@@ -195,6 +171,8 @@ func (a *Agent) compact(ctx context.Context, keepTail int, textSink func(delta s
 
 	a.mu.Lock()
 	a.messages = next
+	// It no longer matches, and would keep the old transcript in memory.
+	a.promptCache = nil
 	a.rev++
 	onCompacted := a.OnTranscriptCompacted
 	persisted := append([]provider.Message(nil), next...)
@@ -205,6 +183,99 @@ func (a *Agent) compact(ctx context.Context, keepTail int, textSink func(delta s
 	}
 
 	return summary, nil
+}
+
+// summaryReply is one completed summary request.
+type summaryReply struct {
+	text    string
+	stop    provider.StopReason
+	message provider.Message
+}
+
+// requestSummary sends one summary request and collects its reply. Lifecycle
+// and usage always reach the sinks; text deltas only when streamText is set.
+func (a *Agent) requestSummary(ctx context.Context, req provider.Request, textSink func(delta string), eventSink func(AgentEvent), streamText bool) (summaryReply, error) {
+	req.Context = a.beginTurn()
+	if eventSink != nil || a.OnRetryLifecycle != nil {
+		lifecycleEventSink := eventSink
+		if lifecycleEventSink == nil {
+			lifecycleEventSink = func(AgentEvent) {}
+		}
+		lifecycle := &requestLifecycleSink{
+			sink:     lifecycleEventSink,
+			observe:  a.fireRetryLifecycle,
+			provider: a.Client.Name(),
+			model:    a.Model,
+		}
+		defer lifecycle.close()
+		req.Lifecycle = lifecycle
+	}
+	if eventSink != nil {
+		eventSink(EvRequestStarted{
+			Provider:    a.Client.Name(),
+			Model:       a.Model,
+			Scope:       RetryScopeAgent,
+			Attempt:     1,
+			MaxAttempts: 1,
+		})
+	}
+
+	a.beginProviderRequest()
+	stream, err := a.Client.Stream(ctx, req)
+	if err != nil {
+		return summaryReply{}, err
+	}
+	if eventSink != nil {
+		eventSink(EvAssistantStart{})
+	}
+
+	var (
+		sb    strings.Builder
+		reply summaryReply
+		done  bool
+	)
+	for ev := range stream {
+		switch e := ev.(type) {
+		case provider.EventTextDelta:
+			sb.WriteString(e.Delta)
+			if !streamText {
+				continue
+			}
+			if textSink != nil {
+				textSink(e.Delta)
+			}
+			if eventSink != nil {
+				eventSink(EvTextDelta{Delta: e.Delta})
+			}
+		case provider.EventUsage:
+			cum := a.addUsage(e.Usage)
+			if eventSink != nil {
+				eventSink(EvUsage{Usage: e.Usage, Cumulative: cum})
+			}
+			if a.OnUsage != nil {
+				a.OnUsage(cum)
+			}
+		case provider.EventDone:
+			if e.Err != nil {
+				return summaryReply{}, e.Err
+			}
+			done = true
+			reply.stop, reply.message = e.Stop, e.Message
+		}
+	}
+	// A canceled stream can end without an error event. Its partial text must
+	// neither replace the transcript nor start a second request.
+	if err := ctx.Err(); err != nil {
+		return summaryReply{}, err
+	}
+	if reply.stop == provider.StopAborted {
+		return summaryReply{}, fmt.Errorf("summary request aborted: %w", context.Canceled)
+	}
+	if !done {
+		return summaryReply{}, errors.New("summary stream ended without a result")
+	}
+	reply.text = sb.String()
+	return reply, nil
 }
 
 // planContextStepLimit bounds the steps carried into the retained internal

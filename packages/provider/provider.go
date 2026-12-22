@@ -98,6 +98,8 @@ type ToolResultBlock struct {
 	// Context records resource provenance used to remove stale tool output
 	// from later provider requests without rewriting the durable transcript.
 	Context ToolContext `json:"context,omitzero"`
+	// Activity is display-only; provider clients must not send it.
+	Activity *ToolActivity `json:"activity,omitempty"`
 }
 
 // ToolContext describes how a tool result relates to workspace resources.

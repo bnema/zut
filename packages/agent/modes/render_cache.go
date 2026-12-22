@@ -23,7 +23,6 @@ type chatCacheKey struct {
 	expandAll            bool
 	tailLimit            int
 	planRev              uint64
-	nestedRecapRev       uint64
 	renderedMessageCount int
 	viewCacheRev         uint64
 }

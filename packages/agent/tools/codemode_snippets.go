@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -10,8 +11,10 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -22,17 +25,42 @@ var codemodeSnippetName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 
 type codemodeSnippetInfo struct {
 	Name        string `json:"name"`
+	Scope       string `json:"scope,omitempty"`
 	Description string `json:"description"`
 	CreatedAt   string `json:"created_at"`
 	UpdatedAt   string `json:"updated_at"`
 }
 
+const (
+	codemodeScopeProject = "project"
+	codemodeScopeGlobal  = "global"
+)
+
+// codemodeSnippetStore keeps global snippets in one directory and each
+// project's snippets in a subdirectory of it. Lookups prefer the project.
 type codemodeSnippetStore struct {
 	home    func() string
 	sandbox *Sandbox
+	// project names the project directory; it is resolved on first use.
+	project func() string
 }
 
-func (s *codemodeSnippetStore) open(create bool) (*os.Root, error) {
+// codemodeProjectID identifies the repository owning cwd, so its worktrees
+// share snippets, or cwd itself outside a repository.
+func codemodeProjectID(ctx context.Context, cwd string) func() string {
+	return sync.OnceValue(func() string {
+		root := cwd
+		if dir, err := createWorktreeGitOutput(ctx, cwd, "rev-parse", "--git-common-dir"); err == nil {
+			root = resolvePath(cwd, dir)
+		}
+		if resolved, err := canonical(root); err == nil {
+			root = resolved
+		}
+		return worktreeRepoID(root)
+	})
+}
+
+func (s *codemodeSnippetStore) open(scope string, create bool) (*os.Root, error) {
 	if s == nil || s.home == nil {
 		return nil, errors.New("snippet storage unavailable")
 	}
@@ -52,7 +80,11 @@ func (s *codemodeSnippetStore) open(create bool) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, part := range []string{"codemode", "snippets"} {
+	parts := []string{"codemode", "snippets"}
+	if scope == codemodeScopeProject {
+		parts = append(parts, s.project())
+	}
+	for _, part := range parts {
 		if create {
 			if err := root.Mkdir(part, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 				root.Close()
@@ -124,10 +156,31 @@ func readCodemodeSnippet(root *os.Root, name string) (codemodeSnippetInfo, strin
 	return info, string(code), nil
 }
 
+// list returns both scopes; a project snippet hides a global one of that name.
 func (s *codemodeSnippetStore) list() ([]codemodeSnippetInfo, []string, error) {
+	entries, warnings, err := s.listScope(codemodeScopeProject)
+	if err != nil {
+		return nil, nil, err
+	}
+	global, globalWarnings, err := s.listScope(codemodeScopeGlobal)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, info := range global {
+		if !slices.ContainsFunc(entries, func(e codemodeSnippetInfo) bool { return e.Name == info.Name }) {
+			entries = append(entries, info)
+		}
+	}
+	warnings = append(warnings, globalWarnings...)
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	sort.Strings(warnings)
+	return entries, warnings, nil
+}
+
+func (s *codemodeSnippetStore) listScope(scope string) ([]codemodeSnippetInfo, []string, error) {
 	entries := []codemodeSnippetInfo{}
 	warnings := []string{}
-	root, err := s.open(false)
+	root, err := s.open(scope, false)
 	if errors.Is(err, os.ErrNotExist) {
 		return entries, warnings, nil
 	}
@@ -156,14 +209,19 @@ func (s *codemodeSnippetStore) list() ([]codemodeSnippetInfo, []string, error) {
 			warnings = append(warnings, fmt.Sprintf("skipping snippet %q: %v", file.Name(), err))
 			continue
 		}
+		info.Scope = scope
 		entries = append(entries, info)
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
-	sort.Strings(warnings)
 	return entries, warnings, nil
 }
 
-func (s *codemodeSnippetStore) save(name, code, description string) error {
+func (s *codemodeSnippetStore) save(scope, name, code, description string) error {
+	if scope != codemodeScopeProject && scope != codemodeScopeGlobal {
+		return errors.New("snippet scope must be project or global")
+	}
+	if strings.TrimSpace(description) == "" {
+		return errors.New("snippet description is required: say what it does and which inputs it takes")
+	}
 	if !codemodeSnippetName.MatchString(name) {
 		return errors.New("invalid snippet name (use 1-64 letters, digits, _, . or -)")
 	}
@@ -173,7 +231,7 @@ func (s *codemodeSnippetStore) save(name, code, description string) error {
 	if len(description) > 1024 {
 		return errors.New("snippet description exceeds 1024 bytes")
 	}
-	root, err := s.open(true)
+	root, err := s.open(scope, true)
 	if err != nil {
 		return err
 	}
@@ -208,27 +266,42 @@ func (s *codemodeSnippetStore) save(name, code, description string) error {
 	return root.Rename(temp, name+".py")
 }
 
+// find opens the scope holding name, preferring the project.
+func (s *codemodeSnippetStore) find(name string) (*os.Root, string, error) {
+	for _, scope := range []string{codemodeScopeProject, codemodeScopeGlobal} {
+		root, err := s.open(scope, false)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		_, code, err := readCodemodeSnippet(root, name)
+		if err == nil {
+			return root, code, nil
+		}
+		root.Close()
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, "", err
+		}
+	}
+	return nil, "", fmt.Errorf("snippet %q: %w", name, os.ErrNotExist)
+}
+
 func (s *codemodeSnippetStore) read(name string) (string, error) {
-	root, err := s.open(false)
+	root, code, err := s.find(name)
 	if err != nil {
 		return "", err
 	}
-	defer root.Close()
-	_, code, err := readCodemodeSnippet(root, name)
-	return code, err
+	root.Close()
+	return code, nil
 }
 
 func (s *codemodeSnippetStore) delete(name string) error {
-	if !codemodeSnippetName.MatchString(name) {
-		return errors.New("invalid snippet name")
-	}
-	root, err := s.open(false)
+	root, _, err := s.find(name)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	if _, _, err := readCodemodeSnippet(root, name); err != nil {
-		return err
-	}
 	return root.Remove(name + ".py")
 }

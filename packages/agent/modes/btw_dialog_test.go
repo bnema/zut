@@ -340,3 +340,17 @@ func TestBtwToolCallReplacesInvalidStreamedArgs(t *testing.T) {
 	require.Len(t, d.turns[0].Tools, 1)
 	require.JSONEq(t, string(args), d.turns[0].Tools[0].RawJSONBuf)
 }
+
+func TestBtwInterruptedCodemodeStopsClock(t *testing.T) {
+	d := &btwDialog{active: true, loading: true, generation: 1, turns: []btwTurn{{User: "q"}}}
+	d.handleAgentEvent(0, 1, core.EvToolCall{ID: "p", Name: "codemode", Args: []byte(`{"title":"t","code":"x"}`)})
+	d.handleAgentEvent(0, 1, core.EvToolExecutionStarted{ID: "p", Name: "codemode"})
+	d.handleAgentEvent(0, 1, core.EvNestedToolStarted{ID: "p/1", ParentID: "p", Name: "bash", Target: "make"})
+	if tool := d.turns[0].Tools[0]; len(tool.Running) != 1 || tool.StartedAt.IsZero() {
+		t.Fatalf("live step not shown: %+v", tool)
+	}
+	d.completeTurn(0, 1, "interrupted")
+	if tool := d.turns[0].Tools[0]; len(tool.Running) != 0 || !tool.StartedAt.IsZero() || len(d.nested) != 0 {
+		t.Fatalf("interrupted tool still running: %+v, nested %v", tool, d.nested)
+	}
+}

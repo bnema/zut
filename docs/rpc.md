@@ -75,6 +75,8 @@ One JSON object per line (`\n`-delimited).
 | `ext_alert` | `extension`, `kind`, optional `reason` | Extension alert |
 | `ext_widget` / `ext_widget_clear` / `ext_chrome_clear` | `extension`, ... | Extension chrome updates |
 
+Events omit the display metadata of `codemode` calls (step details and saved activity). Live tool snapshots belong to the [daemon protocol](daemon-protocol.md#live-nested-calls).
+
 ## Message shape
 
 Used in `get_messages`, `user_message`, and `assistant_message`:
