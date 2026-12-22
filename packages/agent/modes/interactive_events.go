@@ -336,7 +336,6 @@ func (i *Interactive) attachPort(ctx context.Context) error {
 	i.mu.Unlock()
 	i.syncPortDialogs()
 	i.openDeferredDialog()
-	i.scrollToBottom()
 	i.invalidate()
 	return nil
 }
@@ -1040,7 +1039,6 @@ func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult)
 	}
 	i.mu.Unlock()
 	i.syncPortDialogs()
-	i.scrollToBottom()
 	i.runPendingFinderJump(i.currentSessionPath())
 	i.invalidate()
 	return false

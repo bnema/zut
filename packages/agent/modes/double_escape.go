@@ -77,6 +77,7 @@ func (i *Interactive) sessionTreeEscapeBlocked() bool {
 	i.mu.Lock()
 	loginActive := i.dialog != nil && i.dialog.Active()
 	rescueActive := i.rescueDialog != nil && i.rescueDialog.Active()
+	forkActive := i.forkDialog.Active()
 	i.mu.Unlock()
 	if loginActive ||
 		i.modelDialog != nil && i.modelDialog.Active() ||
@@ -87,7 +88,7 @@ func (i *Interactive) sessionTreeEscapeBlocked() bool {
 		i.searchReader.Active() ||
 		i.residentSubagentsDialog != nil && i.residentSubagentsDialog.Active() ||
 		i.residentChildSession != nil ||
-		i.jumpDialog != nil && i.jumpDialog.Active() ||
+		forkActive ||
 		i.btwDialog != nil && i.btwDialog.Active() ||
 		i.skillsDialog != nil && i.skillsDialog.Active() ||
 		i.changelogDialog != nil && i.changelogDialog.Active() ||
@@ -126,9 +127,8 @@ func (i *Interactive) canArmSessionTreeEscape() bool {
 	i.mu.Lock()
 	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.sessionLoading || i.modelRefreshing
 	queued := i.hasQueuedInputLocked()
-	pendingFork := i.pendingFork
 	i.mu.Unlock()
-	if busy || queued || pendingFork || !i.sessionTreeBackendReady() {
+	if busy || queued || !i.sessionTreeBackendReady() {
 		return false
 	}
 	return i.currentSessionPath() != ""
@@ -150,9 +150,8 @@ func (i *Interactive) canOpenSessionTree() bool {
 	i.mu.Lock()
 	busy := i.busy || i.stream.Active() || i.shellRunning || i.autoCompacting || i.sessionLoading || i.modelRefreshing
 	queued := i.hasQueuedInputLocked()
-	pendingFork := i.pendingFork
 	i.mu.Unlock()
-	if busy || queued || pendingFork || !i.sessionTreeBackendReady() {
+	if busy || queued || !i.sessionTreeBackendReady() {
 		return false
 	}
 

@@ -357,15 +357,10 @@ func (i *Interactive) applySessionTreeTarget(target sessionTreeTarget, turnNo in
 	}, &selection)
 }
 func (i *Interactive) applyForkSelection(msgIdx int) {
-	i.pendingFork = false
 	i.portForkSession(msgIdx + 1)
 }
 func (i *Interactive) resetTranscriptRenderLocked() {
 	i.view.InvalidateRenderCache()
 	i.chatCache.full.invalidate()
-	i.prevChatLen = 0
-	i.prevChatCols = 0
-	i.prevChatRows = 0
-	i.prevScrollOffset = 0
 	i.requestRendererInvalidate()
 }

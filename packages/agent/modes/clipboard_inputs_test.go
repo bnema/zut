@@ -15,10 +15,10 @@ func TestFilterInputsAcceptPaste(t *testing.T) {
 		t.Fatalf("model query = %q", model.query.String())
 	}
 
-	jump := &jumpDialog{}
-	jump.HandleKey(paste)
-	if jump.filter != "pasted query" {
-		t.Fatalf("jump filter = %q", jump.filter)
+	fork := &forkDialog{}
+	fork.HandleKey(paste)
+	if fork.filter != "pasted query" {
+		t.Fatalf("fork filter = %q", fork.filter)
 	}
 
 	rescue := &rescueDialog{}

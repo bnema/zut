@@ -60,9 +60,6 @@ func (i *Interactive) startShellEscape(parent context.Context, cmd string) {
 	// Clear stale extension notes the same way a new turn would so the
 	// screen doesn't accumulate transient state.
 	i.extNotes = nil
-	i.scrollOffset = 0
-	i.parkedTurn = 0
-	i.parkedTotal = 0
 	i.helpBlock = nil
 	i.mu.Unlock()
 	i.invalidate()

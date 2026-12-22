@@ -96,7 +96,7 @@ func TestInputHistorySkipsCompactionContext(t *testing.T) {
 	}
 }
 
-func TestJumpTargetsSkipInternalUserContext(t *testing.T) {
+func TestForkTargetsSkipInternalUserContext(t *testing.T) {
 	msgs := []provider.Message{
 		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "prompt"}}},
 		{Role: provider.RoleAssistant, Content: []provider.Content{provider.ToolCallBlock{ID: "call-1", Name: "read"}}},
@@ -105,12 +105,12 @@ func TestJumpTargetsSkipInternalUserContext(t *testing.T) {
 		{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "new prompt"}}},
 	}
 
-	targets := buildJumpTargets(msgs)
+	targets := buildForkTargets(msgs)
 	if len(targets) != 2 {
-		t.Fatalf("jump target count = %d, want 2", len(targets))
+		t.Fatalf("fork target count = %d, want 2", len(targets))
 	}
 	if targets[0].TurnNo != 1 || targets[0].ToolCount != 1 || targets[1].TurnNo != 2 {
-		t.Fatalf("jump targets = %+v, want real turns and tool count", targets)
+		t.Fatalf("fork targets = %+v, want real turns and tool count", targets)
 	}
 }
 

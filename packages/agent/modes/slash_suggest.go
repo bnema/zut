@@ -77,7 +77,6 @@ var slashCatalog = []slashCommand{
 	{Name: "/pin", Desc: "pin this session to the top of /find, or unpin it (/pin [reason])"},
 	{Name: "/fork", Desc: "pick a user message and fork; inherits parent launch settings"},
 	{Name: "/session", Desc: "inspect, export, import, fork, or browse the current session"},
-	{Name: "/jump", Desc: "scroll the chat to a previous turn (or /jump <text>)"},
 	{Name: "/compact", Desc: "summarize and replace the transcript to free up context"},
 	{Name: "/study", Desc: "read every file in the cwd (or a passed file/dir) so the agent has full context"},
 	{Name: "/btw", Desc: "side-chat that doesn't add to the main thread (saves tokens)"},

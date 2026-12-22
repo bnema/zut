@@ -324,7 +324,7 @@ func TestForkCommandsOnEmptyTranscriptReportError(t *testing.T) {
 		if i.statusErr != "fork: transcript is empty; nothing to fork from" {
 			t.Fatalf("%s status = %q", command, i.statusErr)
 		}
-		if i.pendingFork {
+		if i.forkDialog.Active() {
 			t.Fatalf("%s armed the fork picker on an empty transcript", command)
 		}
 	}

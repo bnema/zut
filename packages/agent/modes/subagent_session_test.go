@@ -190,6 +190,21 @@ func TestInteractiveResidentChildMouseWheelScrollsHistory(t *testing.T) {
 	}
 }
 
+func TestInteractiveResidentChildPageKeysScrollHistory(t *testing.T) {
+	interactive := NewInteractive(InteractiveConfig{Theme: tui.Dark})
+	session := newResidentChildSession(nil, "child", tui.Dark)
+	interactive.residentChildSession = session
+
+	interactive.handleKey(context.Background(), tui.Key{Kind: tui.KeyPageUp})
+	if session.scrollOffset != 10 {
+		t.Fatalf("PgUp scroll offset = %d, want 10", session.scrollOffset)
+	}
+	interactive.handleKey(context.Background(), tui.Key{Kind: tui.KeyPageDown})
+	if session.scrollOffset != 0 {
+		t.Fatalf("PgDn scroll offset = %d, want 0", session.scrollOffset)
+	}
+}
+
 func TestInteractiveResidentChildMouseReportingFollowsOverlay(t *testing.T) {
 	term := &alertTestTerminal{}
 	interactive := NewInteractive(InteractiveConfig{Terminal: term, Theme: tui.Dark})

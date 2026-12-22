@@ -165,9 +165,7 @@ type View struct {
 	// rendered. Messages older than the limit emit a zero-row slice
 	// so first paint after a session resume doesn't pay the markdown
 	// / chroma cost for the entire transcript at once. 0 means no
-	// limit (render everything, the historical behaviour). Interactive
-	// raises the cap when the user scrolls past the top of the
-	// already-rendered tail.
+	// limit (render everything, the historical behaviour).
 	TailLimit int
 }
 
@@ -409,8 +407,7 @@ type ToolCallView struct {
 }
 
 // MessageAnchor records where a rendered message starts in the chat
-// line slice. Used by /jump so the dialog can scroll the viewport to
-// the row where a turn's user prompt begins.
+// line slice, for callers that place rows next to a given message.
 type MessageAnchor struct {
 	MessageIdx int // index into v.Messages
 	Row        int // first row of that message in the Build() output
@@ -529,9 +526,8 @@ func (v *View) renderStartupResources(width int) []string {
 }
 
 // BuildWithAnchors is like Build but additionally reports the first
-// row occupied by each message in v.Messages. Callers that need to
-// scroll to a specific turn (the /jump dialog) use the anchor slice
-// to map a message index back to a row offset.
+// row occupied by each message in v.Messages, so callers can map a
+// message index back to a row offset.
 func (v *View) BuildWithAnchors(width int) ([]string, []MessageAnchor) {
 	themeKey := toolThemeKey(v.Theme)
 	if v.MessagesRevision == 0 && v.messageCacheRevision != 0 {
@@ -585,8 +581,7 @@ func (v *View) BuildWithAnchors(width int) ([]string, []MessageAnchor) {
 	total := 0
 	// renderFrom is the first index we actually render. Anything
 	// below it emits a zero-row placeholder; the message still gets
-	// an anchor entry so /jump and scroll math keep working, and a
-	// later Build with a higher TailLimit fills the gap.
+	// an anchor entry so anchors stay indexed by message.
 	renderFrom := 0
 	if v.TailLimit > 0 && len(v.Messages) > v.TailLimit {
 		renderFrom = len(v.Messages) - v.TailLimit

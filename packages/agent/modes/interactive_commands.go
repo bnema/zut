@@ -351,10 +351,6 @@ func (i *Interactive) executeSlash(ctx context.Context, cmd, head, args string) 
 		i.helpBlock = renderHelpBlock(i.cfg.Theme, i.lastCols(), i.llamaConfigured)
 		i.statusErr = ""
 		i.statusOK = ""
-		// Pin the viewport to the newest content so the help block,
-		// which we just appended to the end of the transcript, is
-		// what the user actually sees.
-		i.scrollOffset = 0
 		i.mu.Unlock()
 	case "/info":
 		i.showSessionInfo()
@@ -440,8 +436,6 @@ func (i *Interactive) executeSlash(ctx context.Context, cmd, head, args string) 
 		i.runPinCommand(ctx, args)
 	case "/fork":
 		i.portOpenFork()
-	case "/jump":
-		i.openJumpDialog(parts[1:])
 	case "/btw":
 		i.openBtwDialog(parts[1:])
 	case "/skills":
@@ -949,93 +943,6 @@ func (i *Interactive) openPortBtwDialog(args []string) {
 func (i *Interactive) submitOrQueuePrompt(ctx context.Context, prompt string) {
 	i.portSubmit(ctx, prompt, nil)
 }
-func (i *Interactive) openJumpDialog(args []string) {
-	if i.view == nil || len(i.view.Messages) == 0 {
-		i.mu.Lock()
-		i.statusErr = "nothing to jump to \u2014 the session is empty"
-		i.mu.Unlock()
-		return
-	}
-	filter := strings.TrimSpace(strings.Join(args, " "))
-	i.jumpDialog.Open(i.view.Messages, filter)
-	// Shortcut: with a filter argument that matches exactly one turn,
-	// jump immediately and skip the picker.
-	if filter != "" {
-		if tgts := i.jumpDialog.Targets(); len(tgts) == 1 {
-			t := tgts[0]
-			i.jumpDialog.Close()
-			i.applyJumpSelection(t.MessageIdx, t.TurnNo)
-		}
-	}
-}
-func (i *Interactive) applyJumpSelection(msgIdx, turnNo int) {
-	cols := i.lastCols()
-	// A resumed transcript renders only its tail; widen it so the target
-	// gets an anchor. Redraw keeps expanding from here as the user scrolls.
-	i.mu.Lock()
-	if limit := i.view.TailLimit; limit > 0 && msgIdx >= 0 && msgIdx < len(i.view.Messages)-limit {
-		i.view.TailLimit = len(i.view.Messages) - msgIdx
-		if i.view.TailLimit >= len(i.view.Messages) {
-			i.view.TailLimit = 0
-		}
-		i.chatCache.full.invalidate()
-	}
-	i.mu.Unlock()
-	chat, anchors := i.view.BuildWithAnchors(cols)
-	var row int
-	found := false
-	for _, a := range anchors {
-		if a.MessageIdx == msgIdx {
-			row = a.Row
-			found = true
-			break
-		}
-	}
-	if !found {
-		i.mu.Lock()
-		i.statusErr = "could not resolve jump target"
-		i.mu.Unlock()
-		return
-	}
-
-	chatLen := len(chat)
-	page := i.chatPage()
-	if page < 1 {
-		page = 1
-	}
-	// scrollOffset is measured from the bottom of the chat slice, so
-	// to place `row` at the top of the viewport we want:
-	//     chatLen - scrollOffset - page == row
-	// Solve for scrollOffset and clamp to [0, chatLen-page].
-	offset := chatLen - (row + page)
-	if offset < 0 {
-		offset = 0
-	}
-	maxOffset := chatLen - page
-	if maxOffset < 0 {
-		maxOffset = 0
-	}
-	if offset > maxOffset {
-		offset = maxOffset
-	}
-
-	i.mu.Lock()
-	i.scrollOffset = offset
-	i.parkedTurn = turnNo
-	i.parkedTotal = totalTurnsLocked(i.view.Messages)
-	i.statusOK = fmt.Sprintf("jumped to turn %d", turnNo)
-	i.statusErr = ""
-	i.mu.Unlock()
-}
-func totalTurnsLocked(msgs []provider.Message) int {
-	n := 0
-	for _, m := range msgs {
-		if m.Role == provider.RoleUser {
-			n++
-		}
-	}
-	return n
-}
 func (i *Interactive) canResumeSessionSelection() bool {
 	if i == nil {
 		return false
@@ -1179,8 +1086,7 @@ func (i *Interactive) portOpenFork() {
 	} else if len(msgs) == 0 {
 		i.statusErr, i.statusOK = "fork: transcript is empty; nothing to fork from", ""
 	} else {
-		i.pendingFork = true
-		i.jumpDialog.Open(msgs, "")
+		i.forkDialog.Open(msgs)
 	}
 	i.mu.Unlock()
 	i.invalidate()

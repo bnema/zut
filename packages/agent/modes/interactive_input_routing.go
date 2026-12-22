@@ -69,7 +69,7 @@ func (i *Interactive) confirmChildActiveLocked() bool {
 		i.searchReader.Active() ||
 		i.residentSubagentsDialog.Active() ||
 		i.residentChildSession != nil ||
-		i.jumpDialog.Active() ||
+		i.forkDialog.Active() ||
 		i.btwDialog.Active() ||
 		i.skillsDialog.Active() ||
 		i.changelogDialog.Active() ||
@@ -228,7 +228,9 @@ func (i *Interactive) handleKey(ctx context.Context, k tui.Key) (done bool) {
 		return false
 	}
 
-	if i.inputHistoryIndex >= 0 && k.Kind != tui.KeyUp && k.Kind != tui.KeyDown {
+	// PgUp/PgDn do nothing here, so they keep the history position.
+	if i.inputHistoryIndex >= 0 && k.Kind != tui.KeyUp && k.Kind != tui.KeyDown &&
+		k.Kind != tui.KeyPageUp && k.Kind != tui.KeyPageDown {
 		i.inputHistoryIndex = -1
 	}
 
@@ -474,6 +476,27 @@ func (i *Interactive) handleResidentSubagentKey(ctx context.Context, k tui.Key) 
 	return false, false
 }
 
+// handleForkDialogKey routes k to the open fork picker. The renderer reads the
+// dialog, so it is only touched under i.mu; the fork starts after unlocking.
+func (i *Interactive) handleForkDialogKey(k tui.Key) (handled bool) {
+	i.mu.Lock()
+	if !i.forkDialog.Active() {
+		i.mu.Unlock()
+		return false
+	}
+	var act forkDialogAction
+	if k.Kind == tui.KeyCtrlC {
+		i.forkDialog.Close()
+	} else {
+		act = i.forkDialog.HandleKey(k)
+	}
+	i.mu.Unlock()
+	if act.Select {
+		i.applyForkSelection(act.MessageIdx)
+	}
+	return true
+}
+
 func (i *Interactive) handlePanelKey(ctx context.Context, k tui.Key) (handled, done bool) {
 	if i.logoutDialog.Active() {
 		if k.Kind == tui.KeyCtrlC {
@@ -566,26 +589,7 @@ func (i *Interactive) handlePanelKey(ctx context.Context, k tui.Key) (handled, d
 		i.sendPanelInput(ext, id, extproto.PanelKeyFromHost{Type: "panel_key", PanelID: id, Key: panelKeyName(k), Text: panelKeyText(k)})
 		return true, false
 	}
-	if i.jumpDialog.Active() {
-		if k.Kind == tui.KeyCtrlC {
-			i.jumpDialog.Close()
-			i.pendingFork = false
-			return true, false
-		}
-		act := i.jumpDialog.HandleKey(k)
-		if act.Select {
-			if i.pendingFork {
-				i.applyForkSelection(act.MessageIdx)
-			} else {
-				i.applyJumpSelection(act.MessageIdx, act.TurnNo)
-			}
-		}
-		// If the user dismissed the dialog without selecting, also
-		// clear the pending-fork flag so a later plain /jump isn't
-		// hijacked.
-		if act.Close {
-			i.pendingFork = false
-		}
+	if handled := i.handleForkDialogKey(k); handled {
 		return true, false
 	}
 	if i.btwDialog.Active() {
@@ -789,19 +793,13 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 	case tui.KeyCtrlR:
 		i.cycleReasoningSetting()
 		return true, false
-	case tui.KeyPageUp:
-		i.scrollBy(+i.chatPage())
-		return true, false
-	case tui.KeyPageDown:
-		i.scrollBy(-i.chatPage())
-		return true, false
 	case tui.KeyUp:
 		// Alt/Option+Up: pop the most recently queued ("sliding in")
 		// user message (never host evidence) so the user can edit and
 		// resend it. Repeated presses keep peeling messages off the
 		// tail of the queue; each press *replaces* the editor
 		// contents (we don't append/push). When the queue is empty
-		// the keypress falls through to the normal scroll behavior.
+		// the keypress falls through to the normal Up behavior.
 		if k.Alt {
 			if i.port != nil {
 				if i.portRecall != nil && i.portRecall.gen == i.sessionGen {
@@ -825,8 +823,7 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 		}
 		// In multi-line / wrapped input, Up first moves inside the editor.
 		// At the editor's top edge, plain Up can browse input history when
-		// history browsing is safe/active; otherwise it falls back to chat
-		// scrolling, preserving the old single-line scroll behavior.
+		// history browsing is safe/active.
 		if !i.suggest.Active(i.ed.Value()) && !i.fileSuggest.Active(i.ed.Value()) {
 			if i.ed.MoveVertical(-1) {
 				i.invalidate()
@@ -835,7 +832,6 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 			if !k.Alt && i.handleInputHistoryKey(k) {
 				return true, false
 			}
-			i.scrollBy(+3)
 			return true, false
 		}
 	case tui.KeyDown:
@@ -850,9 +846,6 @@ func (i *Interactive) handleGlobalKey(ctx context.Context, k tui.Key) (handled, 
 			}
 			if !k.Alt && i.handleInputHistoryKey(k) {
 				return true, false
-			}
-			if i.scrollOffset > 0 {
-				i.scrollBy(-3)
 			}
 			return true, false
 		}

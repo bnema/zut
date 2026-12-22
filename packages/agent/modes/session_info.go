@@ -134,7 +134,6 @@ func (i *Interactive) showSessionInfo() {
 	})
 	i.statusErr = ""
 	i.statusOK = ""
-	i.scrollOffset = 0
 	i.mu.Unlock()
 }
 

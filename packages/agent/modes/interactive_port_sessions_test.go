@@ -120,7 +120,7 @@ func TestPortForkCreatesFork(t *testing.T) {
 	require.Eventually(t, func() bool {
 		r.i.mu.Lock()
 		defer r.i.mu.Unlock()
-		return r.i.jumpDialog.Active() && r.i.pendingFork
+		return r.i.forkDialog.Active()
 	}, 5*time.Second, 10*time.Millisecond)
 	r.term.send("\r")
 	r.requireSwitched(t, "s4", s4)
@@ -189,7 +189,7 @@ func TestPortForkUnknownParentKeepsSessionWithNote(t *testing.T) {
 	require.Eventually(t, func() bool {
 		r.i.mu.Lock()
 		defer r.i.mu.Unlock()
-		return r.i.jumpDialog.Active() && r.i.pendingFork
+		return r.i.forkDialog.Active()
 	}, 5*time.Second, 10*time.Millisecond)
 	r.term.send("\r")
 	require.Eventually(t, func() bool {

@@ -483,22 +483,8 @@ type Interactive struct {
 	modelRefresh      chan modelRefreshResult
 	modelRefreshing   bool
 	cancelTurn        context.CancelFunc
-	scrollOffset      int // rows from the bottom; 0 = pinned to latest
-	prevScrollOffset  int // last value redraw snapped against; tracks intent
-
-	// prevChatLen and prevChatCols track the chat buffer's size at the
-	// last redraw so that when content grows below the user's viewport
-	// while they're scrolled up reading history, we can bump
-	// scrollOffset by exactly the growth and keep the visible content
-	// pinned. Without this, every streamed line shifts the visible
-	// window down through the buffer (because scrollOffset is measured
-	// from the bottom) and the user's reading position drifts upward
-	// and off the top.
-	prevChatLen     int
-	prevChatCols    int
-	prevChatRows    int
-	prevOverlayOpen bool
-	cursorDimmed    bool
+	prevOverlayOpen   bool
+	cursorDimmed      bool
 
 	// chatCache holds the built chat rows reused across frames
 	// (render_cache.go). Guarded by mu.
@@ -555,7 +541,7 @@ type Interactive struct {
 	residentSubagentsDialog *residentSubagentsDialog
 	residentChildSession    *residentChildSession
 	residentChildMouse      bool
-	jumpDialog              *jumpDialog
+	forkDialog              *forkDialog
 	btwDialog               *btwDialog
 	skillsDialog            *skillsDialog
 	changelogDialog         *changelogDialog
@@ -577,21 +563,9 @@ type Interactive struct {
 	// skillPins caches the session's skill list; guarded by mu.
 	skillPins skillPinState
 
-	// pendingFork is true when the user ran /session fork: the next
-	// jump-picker selection should branch off that message instead
-	// of scrolling. Flag resets after the action fires or the dialog
-	// is dismissed, so repeated /jump calls don't turn into forks.
-	pendingFork bool
 	suggest     *slashSuggester
 	fileSuggest *fileSuggester
 	spin        *spinner
-
-	// parkedTurn is the 1-based turn number the viewport is currently
-	// scrolled to by /jump. 0 = not parked, showing the tail as usual.
-	// Rendered as a muted footer at the bottom of the chat so users
-	// don't forget they're looking at history.
-	parkedTurn  int
-	parkedTotal int
 
 	// inputHistoryIndex is -1 when not browsing history. When the
 	// editor is empty, Up/Down can walk previous user prompts without
@@ -668,21 +642,11 @@ type Interactive struct {
 const welcomeVersionDuration = 1500 * time.Millisecond
 
 // initialResumeTailLimit caps how many messages from a freshly-resumed
-// transcript we render on the first paint. The full transcript is
-// still in memory; older messages are rendered (and their cached
-// lines kept for the lifetime of the View) as soon as the user
-// scrolls past the rendered tail. Picked to comfortably fill the
-// largest realistic terminal viewport while keeping first paint
-// snappy on multi-thousand-message sessions where markdown / syntax
-// highlighting dominates the redraw cost.
+// transcript are rendered in the chat. The full transcript is still in
+// memory. Picked to comfortably fill the largest realistic terminal viewport
+// while keeping first paint snappy on multi-thousand-message sessions where
+// markdown / syntax highlighting dominates the redraw cost.
 const initialResumeTailLimit = 80
-
-// resumeTailExpandStep is how many additional messages the tail
-// limit grows by each time the user scrolls past the currently
-// rendered top. Pre-rendering this many messages on a single tick
-// keeps scroll-up smooth without falling back to a one-by-one
-// reveal that would feel jerky.
-const resumeTailExpandStep = 80
 
 // NewInteractive constructs an Interactive from cfg.
 func NewInteractive(cfg InteractiveConfig) *Interactive {
@@ -755,7 +719,7 @@ func NewInteractive(cfg InteractiveConfig) *Interactive {
 		modelDialog:       newModelDialog(),
 		llamaDialog:       newLlamaDialog(),
 		rescueDialog:      newRescueDialog(),
-		jumpDialog:        newJumpDialog(),
+		forkDialog:        newForkDialog(),
 		btwDialog:         newBtwDialog(),
 		skillsDialog:      newSkillsDialog(),
 		changelogDialog:   newChangelogDialog(),
@@ -1306,7 +1270,7 @@ func (i *Interactive) Run(ctx context.Context) error {
 			// Only force a periodic redraw when something is actually
 			// animating (the main spinner during a busy turn, or the
 			// btw side-chat spinner while it's awaiting a response).
-			// Static pickers (model, completed session, jump, etc.) don't
+			// Static pickers (model, completed session, fork, etc.) don't
 			// need the tick and firing it cancels the terminal's cursor
 			// blink inside dialogs that host their own editor (btw),
 			// because each frame re-emits hide-cursor + show-cursor.
@@ -1328,28 +1292,8 @@ const maxExtensionStatusRows = 6
 
 // lastCols returns the current terminal width in columns.
 
-// chatPage returns the number of chat rows currently visible, used
-// as the page size for PageUp/PageDown.
-
-// scrollBy adjusts the scroll offset. Positive = up (into history).
-// Clearing the parked-turn label when we're back at the bottom means
-// the "viewing turn N" footer goes away automatically as soon as you
-// scroll back to the live tail.
-
-// anchorScrollOffset keeps the user's reading position pinned when the
-// chat buffer grows/shrinks or the viewport height changes between two
-// redraws while they're scrolled up.
-//
-// scrollOffset is measured from the bottom of the chat buffer, so the
-// top visible row is start = chatLen - scrollOffset - chatRows. To hold
-// `start` constant we adjust the offset by the buffer-length delta minus
-// the viewport-height delta. The result is clamped to [0, newLen] so a
-// shrinking buffer can't push it negative.
-
-// scrollToBottom pins the view to the latest content.
-
 // snapViewportStartToImageBlock treats inline images as atomic blocks for
-// scrolling. Terminal image protocols draw from a single escape row into a
+// the viewport. Terminal image protocols draw from a single escape row into a
 // separate graphics layer; the following blank rows are only zut's reserved
 // footprint. If the viewport starts on one of those blank rows, there is no
 // correct partial-image state to render. Snap back to the escape row instead

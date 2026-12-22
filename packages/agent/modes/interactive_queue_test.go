@@ -233,8 +233,8 @@ func TestPortSessionForkOpensForkPicker(t *testing.T) {
 
 	i.runSlash(context.Background(), "/session fork")
 
-	if !i.pendingFork || i.statusErr != "" {
-		t.Fatalf("fork picker not opened: pendingFork=%v statusErr=%q", i.pendingFork, i.statusErr)
+	if !i.forkDialog.Active() || i.statusErr != "" {
+		t.Fatalf("fork picker not opened: active=%v statusErr=%q", i.forkDialog.Active(), i.statusErr)
 	}
 }
 
@@ -247,7 +247,7 @@ func TestPortForkOpensWhileOnlyResidentsRun(t *testing.T) {
 
 	i.runSlash(context.Background(), "/fork")
 
-	if !i.pendingFork || i.statusErr != "" {
-		t.Fatalf("fork picker not opened: pendingFork=%v statusErr=%q", i.pendingFork, i.statusErr)
+	if !i.forkDialog.Active() || i.statusErr != "" {
+		t.Fatalf("fork picker not opened: active=%v statusErr=%q", i.forkDialog.Active(), i.statusErr)
 	}
 }

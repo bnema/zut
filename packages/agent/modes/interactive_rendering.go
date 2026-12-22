@@ -402,62 +402,6 @@ func (i *Interactive) lastCols() int {
 	cols, _ := i.cfg.Terminal.Size()
 	return cols
 }
-func (i *Interactive) chatPage() int {
-	_, rows := i.cfg.Terminal.Size()
-	p := rows - 6 // rough reservation for status + editor + a dialog line
-	if p < 4 {
-		p = 4
-	}
-	return p
-}
-func (i *Interactive) scrollBy(delta int) {
-	i.mu.Lock()
-	i.scrollOffset += delta
-	if i.scrollOffset < 0 {
-		i.scrollOffset = 0
-	}
-	if i.scrollOffset == 0 {
-		i.parkedTurn = 0
-		i.parkedTotal = 0
-	}
-	if i.rend != nil {
-		// VS Code's terminal is especially prone to leaving stray
-		// wrapped-character fragments behind during scroll-driven
-		// viewport changes. Force a full repaint on scroll, but
-		// avoid a whole-screen clear because that visibly flickers.
-		i.requestRendererInvalidate()
-	}
-	i.mu.Unlock()
-	i.invalidate()
-}
-func anchorScrollOffset(offset, prevLen, newLen, prevRows, newRows int) int {
-	adj := (newLen - prevLen) - (newRows - prevRows)
-	offset += adj
-	if offset < 0 {
-		offset = 0
-	}
-	if offset > newLen {
-		offset = newLen
-	}
-	return offset
-}
-func (i *Interactive) scrollToBottom() {
-	i.mu.Lock()
-	i.scrollOffset = 0
-	i.parkedTurn = 0
-	i.parkedTotal = 0
-	// Reset the auto-follow baseline. scrollToBottom is the resume /
-	// session-swap snap point, where the chat buffer changes length
-	// wholesale. Without zeroing these, the next render's follow guard
-	// compares the fresh transcript's length against a stale baseline
-	// and nudges scrollOffset, which reads as a viewport jump right
-	// after resume. See commit 43da5e5 for the same fix on new turns.
-	i.prevChatLen = 0
-	i.prevChatCols = 0
-	i.requestRendererInvalidate()
-	i.mu.Unlock()
-	i.invalidate()
-}
 
 // applyEditorPrompt sets the input prompt for the configured input style.
 func (i *Interactive) applyEditorPrompt(ed *tui.Editor) {
@@ -600,9 +544,9 @@ func (i *Interactive) redraw() {
 	case i.residentChildSession != nil:
 		dialogID = "subagent-session"
 		dialog = i.residentChildSession.Render(dialogWidth, paneMax.ContentHeight())
-	case i.jumpDialog.Active():
-		dialogID = "jump"
-		dialog = i.jumpDialog.Render(i.cfg.Theme, dialogWidth)
+	case i.forkDialog.Active():
+		dialogID = "fork"
+		dialog = i.forkDialog.Render(i.cfg.Theme, dialogWidth)
 	case i.extPanel.Active() && (!i.confirmDialog.Active() || !i.confirmDialog.Focused()):
 		dialogID = "extension-panel"
 		dialog = i.extPanel.Render(i.cfg.Theme, dialogWidth)
@@ -693,7 +637,7 @@ func (i *Interactive) redraw() {
 	var suggest []string
 	// Slash popup renders even while the agent is busy so the user
 	// can queue a destructive command (/clear, /compact, /logout,
-	// /model) or a read-only one (/help, /jump, /find, etc.)
+	// /model) or a read-only one (/help, /find, etc.)
 	// without waiting for the current turn to finish. The dispatcher
 	// in runSlash already handles the busy case per-command: safe
 	// ones run immediately, destructive ones cancel the turn first.
@@ -867,7 +811,6 @@ func (i *Interactive) redraw() {
 		})
 	}
 
-	const rendererBottomMarginRows = 1
 	maxBottomRows := rows - rendererBottomMarginRows - 1
 	bottom, inputStartRow := composeBottom(nil)
 	if !residentViewActive && len(i.portInfo.Residents) > 0 {
@@ -896,149 +839,6 @@ func (i *Interactive) redraw() {
 	// extension rows, and the activity rows.
 	noticeStart := len(suggest) + len(queue) + len(pinnedSkillLines) + 1 + len(extensionLines) + len(status.Above)
 	noticeVisible := len(noticeLines) > 0 && len(bottom)-noticeStart+rendererBottomMarginRows <= rows
-
-	chatRows := rows - len(bottom)
-	if chatRows < 1 {
-		chatRows = 1
-	}
-
-	// Auto-follow guard: when the user has scrolled up (scrollOffset
-	// > 0) and the agent appends new content below the viewport while
-	// they're reading, compensate so the visible content stays
-	// anchored. scrollOffset is measured from the bottom of `chat`,
-	// so without compensation a growing buffer pushes the window
-	// downward through the content and the lines the user was
-	// reading scroll off the top.
-	//
-	// Skip compensation when the terminal width changed (a resize
-	// reflows the whole buffer and the line-count delta no longer
-	// corresponds to appended content) and when scrollOffset is 0
-	// (the user is following the tail and wants new content to push
-	// the view down as usual).
-	//
-	// The window the user sees starts at row
-	//   start = len(chat) - scrollOffset - chatRows
-	// so to keep `start` fixed across a redraw we must offset by both
-	// the buffer growth (len delta) AND the viewport-height change
-	// (chatRows delta, e.g. the status band or sliding-in queue
-	// appearing during a turn). Compensating only for the len delta
-	// let a shrinking chatRows pull the window toward the tail, which
-	// read as the viewport jumping to the bottom whenever the agent
-	// streamed text or a tool call grew the bottom band.
-	if i.scrollOffset > 0 && i.prevChatCols == mainCols && i.prevChatLen > 0 {
-		i.scrollOffset = anchorScrollOffset(i.scrollOffset,
-			i.prevChatLen, len(chat), i.prevChatRows, chatRows)
-	}
-	i.prevChatLen = len(chat)
-	i.prevChatCols = mainCols
-	i.prevChatRows = chatRows
-
-	// Apply scroll offset to the chat slice.
-	maxOffset := len(chat) - chatRows
-	if maxOffset < 0 {
-		maxOffset = 0
-	}
-	// Tail-render expansion: if the user has scrolled to (or above)
-	// the top of the currently rendered tail and there are still
-	// truncated messages above, widen view.TailLimit and rebuild.
-	// The chat cache is keyed on tailLimit so the next cachedChatLocked
-	// will re-issue Build instead of returning the stale slice. We
-	// rebuild immediately so the same redraw shows the freshly-revealed
-	// rows; otherwise the user would have to scroll again to see them.
-	if i.scrollOffset >= maxOffset && i.view.TailLimit > 0 && i.view.TailLimit < len(i.view.Messages) {
-		prevLen := len(chat)
-		i.view.TailLimit += resumeTailExpandStep
-		if i.view.TailLimit >= len(i.view.Messages) {
-			i.view.TailLimit = 0 // unbounded
-		}
-		i.chatCache.full.invalidate()
-		chat = i.cachedChatLocked(mainCols)
-		for len(chat) > 0 && strings.TrimSpace(chat[len(chat)-1]) == "" {
-			chat = chat[:len(chat)-1]
-		}
-		// Newly-revealed rows are older messages prepended at the top.
-		// scrollOffset counts rows from the bottom, so to keep the
-		// viewport visually anchored on the same content the user was
-		// looking at we shift it up by the number of rows added. Keep
-		// the auto-follow baseline (prevChatLen) in sync with the
-		// post-expansion length too, so the next render's follow guard
-		// doesn't see this growth as a synthetic delta and yank the
-		// viewport again.
-		if grew := len(chat) - prevLen; grew > 0 {
-			i.scrollOffset += grew
-		}
-		i.prevChatLen = len(chat)
-		i.prevChatCols = mainCols
-		maxOffset = len(chat) - chatRows
-		if maxOffset < 0 {
-			maxOffset = 0
-		}
-	}
-	if i.scrollOffset > maxOffset {
-		i.scrollOffset = maxOffset
-	}
-	if i.scrollOffset < 0 {
-		i.scrollOffset = 0
-	}
-
-	var visibleChat []string
-	if len(chat) <= chatRows {
-		visibleChat = chat
-	} else {
-		end := len(chat) - i.scrollOffset
-		rawStart := end - chatRows
-		if rawStart < 0 {
-			rawStart = 0
-		}
-		start := snapViewportStartToImageBlock(chat, rawStart)
-		// If the snap pulled start upward (an image-block was atomic) while
-		// the user is scrolling downward, the viewport would sit on the same
-		// image until the user mashes down past every reserved row. Bump
-		// scrollOffset past the image so one keypress always clears it.
-		if start < rawStart && i.scrollOffset < i.prevScrollOffset {
-			jump := rawStart - start
-			i.scrollOffset -= jump
-			if i.scrollOffset < 0 {
-				i.scrollOffset = 0
-			}
-			end = len(chat) - i.scrollOffset
-			rawStart = end - chatRows
-			if rawStart < 0 {
-				rawStart = 0
-			}
-			start = snapViewportStartToImageBlock(chat, rawStart)
-		}
-		end = start + chatRows
-		if end > len(chat) {
-			end = len(chat)
-			start = end - chatRows
-			if start < 0 {
-				start = 0
-			}
-		}
-		visibleChat = chat[start:end]
-	}
-	i.prevScrollOffset = i.scrollOffset
-	visibleChat = clipBottomClippedImages(visibleChat)
-
-	// A tiny "scrolled up" indicator in the top-right of the chat pane
-	// so you know you're not at the bottom. When the viewport was
-	// parked by /jump we include the turn number so the user remembers
-	// they're reading history rather than the live conversation.
-	if i.scrollOffset > 0 && len(visibleChat) > 0 {
-		var text string
-		if i.parkedTurn > 0 && i.parkedTotal > 0 {
-			text = fmt.Sprintf("  ↑ viewing turn %d of %d - %d lines more below (pgdn / end)",
-				i.parkedTurn, i.parkedTotal, i.scrollOffset)
-		} else {
-			text = fmt.Sprintf("  ↑ %d lines more below (end to jump)", i.scrollOffset)
-		}
-		note := i.cfg.Theme.FGColor(i.cfg.Theme.Muted, text)
-		visibleChat = append([]string{note}, visibleChat...)
-		if len(visibleChat) > chatRows {
-			visibleChat = visibleChat[:chatRows]
-		}
-	}
 
 	// Default: the real terminal cursor sits on the main editor's
 	// input position. In main-screen log mode cursor rows are relative
@@ -1122,11 +922,10 @@ func (i *Interactive) redraw() {
 	// this renderer goroutine and must not hold the global state mutex.
 	i.mu.Unlock()
 	if modalBackdrop {
-		background := floatingBackgroundFrame(visibleChat, bottom, rows)
+		background := floatingBackdrop(chat, bottom, rows)
 		pane, paneCursorRow, paneCursorCol := i.floatingPane.Compose(theme, dialogID, dialogTitle, background, dialog, cols, rows, dialogCursorRow, dialogCursorCol)
 		i.rend.DrawFloating(pane, paneCursorRow, paneCursorCol)
 	} else {
-		_ = visibleChat // maintained for legacy scroll state/indicators; DrawLog owns chat viewport.
 		i.rend.DrawLog(chat, bottom, cursorRow, cursorCol)
 	}
 	i.mu.Lock()
@@ -1169,6 +968,29 @@ func floatingDialogBody(lines []string) (title string, body []string, removedTop
 		body = body[:last]
 	}
 	return title, body, removedTopRows
+}
+
+// rendererBottomMarginRows mirrors the blank row DrawLog keeps under the bottom
+// band.
+const rendererBottomMarginRows = 1
+
+// visibleChatTail returns the rows of chat shown above the bottom band. An
+// inline image cut by the top edge is kept from its first row.
+func visibleChatTail(chat []string, rows int) []string {
+	if rows < 1 {
+		return nil
+	}
+	if len(chat) > rows {
+		start := snapViewportStartToImageBlock(chat, len(chat)-rows)
+		chat = chat[start : start+rows]
+	}
+	return clipBottomClippedImages(chat)
+}
+
+// floatingBackdrop is the frame behind a floating pane: the chat tail above
+// the bottom band.
+func floatingBackdrop(chat, bottom []string, rows int) []string {
+	return floatingBackgroundFrame(visibleChatTail(chat, rows-len(bottom)-rendererBottomMarginRows), bottom, rows)
 }
 
 // floatingBackgroundFrame preserves the regular viewport layout while an

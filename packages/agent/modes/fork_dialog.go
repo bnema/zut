@@ -8,82 +8,69 @@ import (
 	"github.com/bnema/zut/packages/tui"
 )
 
-// jumpTarget describes one "turn" in the current session — a user
-// prompt plus the preview metadata the picker renders. MessageIdx
-// maps back into view.Messages so we can resolve the row offset via
-// view.BuildWithAnchors when the user picks a target.
-type jumpTarget struct {
+// forkTarget describes one "turn" in the current session — a user
+// prompt plus the preview metadata the picker renders.
+type forkTarget struct {
 	MessageIdx int    // index into view.Messages
 	TurnNo     int    // 1-based turn number in session order
-	Preview    string // first ~60 chars of the user prompt (one line)
+	Line       string // first line of the user prompt, matched by the filter
+	Preview    string // Line made safe to draw, cut to forkPreviewRunes
 	ToolCount  int    // tools invoked by the assistant in this turn
 }
 
-// jumpDialog is the picker shown when the user runs /jump. Rows are
+// forkPreviewRunes bounds the preview, which every frame measures. It is
+// longer than any picker row.
+const forkPreviewRunes = 512
+
+// forkDialog is the picker shown when the user runs /fork. Rows are
 // turns: one per user message. Filtering happens as the user types;
 // arrow keys move within the filtered set.
-type jumpDialog struct {
+type forkDialog struct {
 	active  bool
-	all     []jumpTarget
-	visible []jumpTarget // filtered subset
+	all     []forkTarget
+	visible []forkTarget // filtered subset
 	cursor  int
 	filter  string
 }
 
-// jumpDialogAction is returned by HandleKey.
-type jumpDialogAction struct {
+// forkDialogAction is returned by HandleKey.
+type forkDialogAction struct {
 	Select     bool
 	MessageIdx int
-	TurnNo     int
-	Close      bool
 }
 
-func newJumpDialog() *jumpDialog { return &jumpDialog{} }
+func newForkDialog() *forkDialog { return &forkDialog{} }
 
-// Open scans the current transcript for user-message anchor points,
-// applies the optional initial filter, and makes the dialog visible.
-// If the filter already narrows the list to exactly one match the
-// caller should check len(d.visible)==1 and treat that as an
-// immediate select rather than opening the full picker.
-func (d *jumpDialog) Open(msgs []provider.Message, initialFilter string) {
-	d.all = buildJumpTargets(msgs)
-	d.filter = initialFilter
+// Open scans the current transcript for user-message fork points and
+// makes the dialog visible, with the cursor on the oldest turn.
+func (d *forkDialog) Open(msgs []provider.Message) {
+	d.all = buildForkTargets(msgs)
+	d.filter = ""
 	d.applyFilter()
-	// Start on the last (most recent) target so enter-without-typing
-	// goes to the newest turn, which is almost never what you want
-	// for /jump — flip to the oldest filtered match instead so the
-	// picker opens at the top of the list.
 	d.cursor = 0
 	d.active = true
 }
 
-// Close hides the dialog.
-func (d *jumpDialog) Close() { d.active = false }
-
-// Active reports whether the dialog is visible and consumes input.
-func (d *jumpDialog) Active() bool { return d != nil && d.active }
-
-// Targets returns the current filtered target slice. Interactive uses
-// this right after Open() to detect the "one unique match" shortcut
-// and jump without showing the picker.
-func (d *jumpDialog) Targets() []jumpTarget {
-	if d == nil {
-		return nil
-	}
-	return d.visible
+// Close hides the dialog and drops its targets.
+func (d *forkDialog) Close() {
+	d.active = false
+	d.all, d.visible = nil, nil
 }
 
+// Active reports whether the dialog is visible and consumes input.
+func (d *forkDialog) Active() bool { return d != nil && d.active }
+
 // applyFilter re-computes d.visible from d.all + d.filter. Matching
-// is case-insensitive substring on the preview. An empty filter
+// is case-insensitive substring on the prompt's first line. An empty filter
 // returns all targets.
-func (d *jumpDialog) applyFilter() {
+func (d *forkDialog) applyFilter() {
 	if d.filter == "" {
 		d.visible = append(d.visible[:0], d.all...)
 	} else {
 		q := strings.ToLower(d.filter)
 		d.visible = d.visible[:0]
 		for _, t := range d.all {
-			if strings.Contains(strings.ToLower(t.Preview), q) {
+			if strings.Contains(strings.ToLower(t.Line), q) {
 				d.visible = append(d.visible, t)
 			}
 		}
@@ -97,12 +84,12 @@ func (d *jumpDialog) applyFilter() {
 }
 
 // Render draws the dialog.
-func (d *jumpDialog) Render(th tui.Theme, width int) []string {
+func (d *forkDialog) Render(th tui.Theme, width int) []string {
 	if !d.Active() {
 		return nil
 	}
 	var lines []string
-	lines = append(lines, frameHeader(th, "jump to turn", width))
+	lines = append(lines, frameHeader(th, "fork from turn", width))
 	if len(d.all) == 0 {
 		lines = append(lines, th.FGColor(th.Muted, "no turns in this session yet"))
 		lines = append(lines, th.FGColor(th.Muted, "press esc to close"))
@@ -111,7 +98,7 @@ func (d *jumpDialog) Render(th tui.Theme, width int) []string {
 	}
 
 	// Status line: shows the active filter, visible count, and hints.
-	hint := "↑/↓ pick - enter jump - esc cancel - type to filter"
+	hint := "↑/↓ pick - enter fork - esc cancel - type to filter"
 	if d.filter != "" {
 		hint = fmt.Sprintf("filter: %q - %d match - ", d.filter, len(d.visible)) + hint
 	}
@@ -144,7 +131,7 @@ func (d *jumpDialog) Render(th tui.Theme, width int) []string {
 	}
 	for i := start; i < end; i++ {
 		t := d.visible[i]
-		plain := "  " + formatJumpRowPlain(t, width-2)
+		plain := "  " + formatForkRowPlain(t, width-2)
 		if i == d.cursor {
 			lines = append(lines, th.PadHighlight(plain, width))
 		} else {
@@ -159,23 +146,11 @@ func (d *jumpDialog) Render(th tui.Theme, width int) []string {
 	return lines
 }
 
-// formatJumpRowPlain renders one target as a single line with turn
-// number, tool count, and the prompt preview trimmed to fit.
-func formatJumpRowPlain(t jumpTarget, maxWidth int) string {
+// formatForkRowPlain renders one target as a single line with turn
+// number, tool count, and the prompt preview, cut to maxWidth cells.
+func formatForkRowPlain(t forkTarget, maxWidth int) string {
 	left := fmt.Sprintf("#%-3d  %s  ", t.TurnNo, toolBadge(t.ToolCount))
-	room := maxWidth - len(left)
-	if room < 10 {
-		room = 10
-	}
-	preview := t.Preview
-	if len(preview) > room {
-		if room <= 3 {
-			preview = "..."[:room]
-		} else {
-			preview = preview[:room-3] + "..."
-		}
-	}
-	return left + preview
+	return fitSessionTreeLabel(left+t.Preview, maxWidth)
 }
 
 func toolBadge(n int) string {
@@ -190,7 +165,7 @@ func toolBadge(n int) string {
 
 // HandleKey advances the dialog state and returns an action to apply.
 // Runes are added to the filter; backspace removes the last rune.
-func (d *jumpDialog) HandleKey(k tui.Key) jumpDialogAction {
+func (d *forkDialog) HandleKey(k tui.Key) forkDialogAction {
 	switch k.Kind {
 	case tui.KeyUp:
 		if d.cursor > 0 {
@@ -225,38 +200,49 @@ func (d *jumpDialog) HandleKey(k tui.Key) jumpDialogAction {
 		d.applyFilter()
 	case tui.KeyEsc:
 		d.Close()
-		return jumpDialogAction{Close: true}
+		return forkDialogAction{}
 	case tui.KeyEnter:
 		if len(d.visible) == 0 {
-			return jumpDialogAction{}
+			return forkDialogAction{}
 		}
 		t := d.visible[d.cursor]
 		d.Close()
-		return jumpDialogAction{Select: true, MessageIdx: t.MessageIdx, TurnNo: t.TurnNo}
+		return forkDialogAction{Select: true, MessageIdx: t.MessageIdx}
 	}
-	return jumpDialogAction{}
+	return forkDialogAction{}
 }
 
-// buildJumpTargets walks the session transcript and produces one
-// jumpTarget per user message, enriched with the tool count from
+// buildForkTargets walks the session transcript and produces one
+// forkTarget per user message, enriched with the tool count from
 // the following assistant messages up to the next user boundary.
-func buildJumpTargets(msgs []provider.Message) []jumpTarget {
-	var out []jumpTarget
+func buildForkTargets(msgs []provider.Message) []forkTarget {
+	var out []forkTarget
 	turn := 0
 	for i, m := range msgs {
 		if !isForkableUserMessage(m) {
 			continue
 		}
 		turn++
-		t := jumpTarget{
+		line := firstLineOfUserMessage(m)
+		t := forkTarget{
 			MessageIdx: i,
 			TurnNo:     turn,
-			Preview:    firstLineOfUserMessage(m),
+			Line:       line,
+			Preview:    forkPreview(line),
 			ToolCount:  countToolsUntilNextUser(msgs, i),
 		}
 		out = append(out, t)
 	}
 	return out
+}
+
+// forkPreview strips terminal control sequences from line and bounds it.
+func forkPreview(line string) string {
+	runes := []rune(sanitizeSessionTreeText(line))
+	if len(runes) > forkPreviewRunes {
+		return string(runes[:forkPreviewRunes]) + "..."
+	}
+	return string(runes)
 }
 
 // firstLineOfUserMessage returns the first non-empty text line of a

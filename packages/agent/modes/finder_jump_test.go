@@ -1,14 +1,12 @@
 package modes
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
-	"github.com/bnema/zut/packages/tui"
 )
 
 func jumpTextMsg(role provider.Role, text string) provider.Message {
@@ -51,44 +49,4 @@ func TestResolveHitInView(t *testing.T) {
 			require.Equal(t, tc.want, idx, tc.comment)
 		})
 	}
-}
-
-func TestApplyJumpSelectionWidensResumeTail(t *testing.T) {
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}})
-	var msgs []provider.Message
-	for n := range 100 {
-		msgs = append(msgs, jumpTextMsg(provider.RoleUser, fmt.Sprintf("question %d", n)), jumpTextMsg(provider.RoleAssistant, fmt.Sprintf("answer %d", n)))
-	}
-	i.view.Messages = msgs
-	i.view.TailLimit = initialResumeTailLimit
-	target := 20 // older than the 80-message tail
-	require.Less(t, target, len(msgs)-initialResumeTailLimit)
-
-	i.applyJumpSelection(target, 11)
-	require.Empty(t, i.statusErr)
-	require.Equal(t, "jumped to turn 11", i.statusOK)
-	require.Equal(t, len(msgs)-target, i.view.TailLimit)
-
-	chat, anchors := i.view.BuildWithAnchors(i.lastCols())
-	row := -1
-	for _, a := range anchors {
-		if a.MessageIdx == target {
-			row = a.Row
-		}
-	}
-	require.GreaterOrEqual(t, row, 0)
-	require.Equal(t, row, len(chat)-i.scrollOffset-i.chatPage(), "target at the top of the viewport")
-}
-
-func TestApplyJumpSelectionKeepsTailWhenTargetVisible(t *testing.T) {
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}})
-	var msgs []provider.Message
-	for n := range 100 {
-		msgs = append(msgs, jumpTextMsg(provider.RoleUser, fmt.Sprintf("q %d", n)), jumpTextMsg(provider.RoleAssistant, "a"))
-	}
-	i.view.Messages = msgs
-	i.view.TailLimit = initialResumeTailLimit
-	i.applyJumpSelection(len(msgs)-initialResumeTailLimit, 61)
-	require.Empty(t, i.statusErr)
-	require.Equal(t, initialResumeTailLimit, i.view.TailLimit)
 }

@@ -164,7 +164,7 @@ func ExportSession(srcPath, dstPath string) (string, error) {
 // of the created session file, ready to pass to OpenSession.
 //
 // The imported session is a first-class zut session: it'll show up
-// in the Finder, /jump, and on-disk summaries just like any other.
+// in the Finder, /fork, and on-disk summaries just like any other.
 // Messages and usage rows are preserved verbatim.
 func ImportSession(srcPath, root, cwd, version string) (string, error) {
 	if srcPath == "" {

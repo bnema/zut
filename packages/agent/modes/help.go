@@ -27,8 +27,7 @@ var helpKeyRows = [][2]string{
 	{"ctrl+r", "cycle reasoning levels for the active model"},
 	{"ctrl+f", "open the Finder: search sessions and messages across all projects; enter opens a session, alt+enter previews it without switching"},
 	{"ctrl+1…9", "activate model + reasoning + fast-mode profile (AZERTY top row also works); empty slots open the model picker"},
-	{"pgup / pgdn", "scroll the chat one page up / down"},
-	{"up / down", "move in input, browse prompt history at top edge, scroll chat when empty"},
+	{"up / down", "move in input, browse prompt history at top edge"},
 }
 
 // renderHelpBlock builds the friendly /help view. Uses the shared
