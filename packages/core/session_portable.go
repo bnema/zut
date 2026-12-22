@@ -290,8 +290,8 @@ func BranchSession(parentPath, root, cwd, version string, upToMessageIdx int) (s
 	return branchSession(context.Background(), parentPath, root, cwd, version, upToMessageIdx, false)
 }
 
-// BranchSessionHidden creates a branch that participates in /session tree but
-// is hidden from the Finder session list. Used for in-place tree navigation.
+// BranchSessionHidden creates a branch that participates in /session tree and
+// /find but is omitted from flat session lists. Used for in-place tree navigation.
 func BranchSessionHidden(parentPath, root, cwd, version string, upToMessageIdx int) (string, error) {
 	return branchSession(context.Background(), parentPath, root, cwd, version, upToMessageIdx, true)
 }

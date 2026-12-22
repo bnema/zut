@@ -169,8 +169,8 @@ type SessionMeta struct {
 	// are copied from the parent verbatim; the user's next turn on
 	// the child session continues from there.
 	ForkPoint int `json:"fork_point,omitempty"`
-	// HideFromSessions hides internal tree-navigation branches from the
-	// Finder session list while keeping them available to /session tree.
+	// HideFromSessions keeps internal tree-navigation branches out of flat
+	// session lists while leaving them available to /session tree and /find.
 	HideFromSessions bool `json:"hide_from_sessions,omitempty"`
 }
 
@@ -271,7 +271,9 @@ func NewSessionAtPath(path, cwd, providerName, model, version string) (*Session,
 // freshFile bookkeeping, and id format stay identical.
 func newSessionAt(p, cwd, providerName, model, version string) (*Session, error) {
 	id := uuid.NewString()
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	// O_APPEND keeps rows that RenameSession adds through its own handle: at a
+	// fixed offset, the next write of this session would overwrite them.
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
 	}
@@ -853,8 +855,9 @@ type SessionSummary struct {
 	TotalCost     float64
 	Title         string
 	BranchDepth   int
-	// HideFromSessions marks internal branches that session lists and
-	// search leave out.
+	// Renamed reports that the user explicitly chose the final Title.
+	Renamed bool
+	// HideFromSessions marks internal branches omitted from flat session lists.
 	HideFromSessions bool
 }
 
@@ -979,6 +982,8 @@ func describeSessionContext(ctx context.Context, path string) SessionSummary {
 	messageIdx := 0
 	renameMessageIdx := -1
 	renameGenerated := false
+	chosenByUser := false
+	compactedRow, renameAfterCompaction := false, false
 	_ = func() error {
 		f, err := os.Open(path)
 		if err != nil {
@@ -994,6 +999,7 @@ func describeSessionContext(ctx context.Context, path string) SessionSummary {
 			case "message":
 				messageIdx++
 			case "compaction":
+				compactedRow = true
 				if compacted, err := hydrateCompaction(line); err == nil {
 					messageIdx = len(compacted)
 				}
@@ -1003,14 +1009,21 @@ func describeSessionContext(ctx context.Context, path string) SessionSummary {
 					Generated bool   `json:"generated"`
 				}
 				if err := json.Unmarshal(line, &row); err == nil && row.Title != "" {
+					// Renaming a running session also records the title through
+					// its daemon, as a generated row with the same text.
+					if !row.Generated || NormalizeSessionTitle(row.Title) != s.Title {
+						chosenByUser = !row.Generated
+					}
 					s.Title = NormalizeSessionTitle(row.Title)
 					renameMessageIdx = messageIdx
+					renameAfterCompaction = compactedRow
 					renameGenerated = row.Generated
 				}
 			}
 			return nil
 		})
 	}()
+	s.Renamed = chosenByUser
 	if isBranch {
 		// A rename written after the branch has diverged is user intent
 		// and must win. Older generated branch titles were written at
@@ -1018,10 +1031,14 @@ func describeSessionContext(ctx context.Context, path string) SessionSummary {
 		// allowed to be replaced by the branch prompt fallback. Current
 		// generated titles are marked so a fast hidden request that writes
 		// before the first post-fork message still wins.
-		explicitRename := !renameGenerated && renameMessageIdx > forkPoint
+		// A compaction row proves the branch has diverged (branch files are
+		// created without one) and restarts the message count, so the fork
+		// point no longer compares.
+		explicitRename := !renameGenerated && (renameAfterCompaction || renameMessageIdx > forkPoint)
 		if !renameGenerated && renameMessageIdx == forkPoint && s.Title != lastUser {
 			explicitRename = true
 		}
+		s.Renamed = explicitRename || renameGenerated && chosenByUser
 		if !renameGenerated && !explicitRename && branchPrompt != "" {
 			s.Title = branchPrompt
 		} else if s.Title == "" && lastUser != "" {
@@ -1809,10 +1826,9 @@ func (s *Session) writeLineLocked(row sessionLine) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.buf.Write(b); err != nil {
-		return err
-	}
-	if err := s.buf.WriteByte('\n'); err != nil {
+	// The row and its newline reach the file in one write: RenameSession may
+	// append through another handle at any time.
+	if _, err := s.buf.Write(append(b, '\n')); err != nil {
 		return err
 	}
 	return s.buf.Flush()

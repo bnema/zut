@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -38,13 +39,46 @@ func scanAll(t *testing.T, path string, from SessionScanCursor) ([]SessionTextRo
 	t.Helper()
 	var rows []SessionTextRow
 	cur, meta, err := ScanSessionText(context.Background(), path, from, func(r SessionTextRow) error {
-		rows = append(rows, r)
+		if len(r.Texts) > 0 {
+			rows = append(rows, r)
+		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return rows, cur, meta
+}
+
+func TestScanSessionTextEmitsUserRowsWithoutText(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	at := func(m provider.Message, sec int64) provider.Message {
+		m.Time = time.Unix(sec, 0).UTC()
+		return m
+	}
+	big := make([]byte, maxSessionSearchRowBytes)
+	image := provider.ImageBlock{MimeType: "image/png", Data: []byte{1}}
+	writeSessionText(t, path,
+		sessionTextMeta(t, "s1"),
+		sessionTextMsg(t, at(textMsg(provider.RoleUser, image), 1)),
+		sessionTextMsg(t, at(textMsg(provider.RoleAssistant, image), 2)),
+		sessionTextMsg(t, at(textMsg(provider.RoleUser, provider.TextBlock{Text: "look"}, provider.ImageBlock{MimeType: "image/png", Data: big}), 3)),
+		sessionTextMsg(t, at(textMsg(provider.RoleTool, provider.ToolResultBlock{CallID: "c", Content: []provider.Content{provider.ImageBlock{MimeType: "image/png", Data: big}}}), 4)),
+		sessionTextMsg(t, at(textMsg(provider.RoleUser, provider.TextBlock{Text: "after"}), 5)),
+	)
+	var seqs []int
+	var texts []int
+	var secs []int64
+	cur, _, err := ScanSessionText(context.Background(), path, SessionScanCursor{}, func(r SessionTextRow) error {
+		seqs, texts, secs = append(seqs, r.MsgSeq), append(texts, len(r.Texts)), append(secs, r.Time.Unix())
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(seqs, []int{0, 2, 4}) || !reflect.DeepEqual(texts, []int{0, 0, 1}) || !reflect.DeepEqual(secs, []int64{1, 3, 5}) || cur.MsgSeq != 5 {
+		t.Fatalf("seqs=%v texts=%v secs=%v next=%d", seqs, texts, secs, cur.MsgSeq)
+	}
 }
 
 func writeSessionText(t *testing.T, path string, parts ...string) {

@@ -69,12 +69,13 @@ func SessionFiles(ctx context.Context, root string) ([]SessionFile, error) {
 	return files, nil
 }
 
-// SessionListable reports whether path is a session the Finder lists:
-// valid metadata, not hidden, and stored in the bucket its cwd hashes to.
-// It reads the whole file to find the latest metadata.
+// SessionListable reports whether path is a session the Finder and /pin
+// accept: valid metadata and storage in the bucket its cwd hashes to. Hidden
+// tree branches are listable too. It reads the whole file to find the latest
+// metadata.
 func SessionListable(ctx context.Context, root, path string) bool {
 	meta, err := scanSessionMetaContext(ctx, path)
-	if err != nil || meta.ID == "" || meta.CWD == "" || meta.HideFromSessions {
+	if err != nil || meta.ID == "" || meta.CWD == "" {
 		return false
 	}
 	return filepath.Clean(SessionsDir(root, meta.CWD)) == filepath.Clean(filepath.Dir(path))

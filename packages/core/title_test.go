@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,6 +174,172 @@ func TestOpenSessionRestoresAppendOnlyTitle(t *testing.T) {
 	}
 	if reopened.Meta.Title != "" {
 		t.Fatalf("meta title = %q, want append-only meta title to remain empty", reopened.Meta.Title)
+	}
+}
+
+func TestDescribeSessionRenamed(t *testing.T) {
+	newSession := func(t *testing.T) *Session {
+		t.Helper()
+		s, err := NewSession(t.TempDir(), t.TempDir(), "test", "test-model", "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AppendMessage(provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "work"}}}); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	t.Run("user rename", func(t *testing.T) {
+		s := newSession(t)
+		path := s.Path
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := RenameSession(path, "Chosen title"); err != nil {
+			t.Fatal(err)
+		}
+		summary := DescribeSession(path)
+		if !summary.Renamed || summary.Title != "Chosen title" {
+			t.Fatalf("summary = %+v, want explicit title", summary)
+		}
+	})
+	t.Run("generated then user rename", func(t *testing.T) {
+		s := newSession(t)
+		if err := s.UpdateTitle("Generated title"); err != nil {
+			t.Fatal(err)
+		}
+		path := s.Path
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := RenameSession(path, "Final user title"); err != nil {
+			t.Fatal(err)
+		}
+		summary := DescribeSession(path)
+		if !summary.Renamed || summary.Title != "Final user title" {
+			t.Fatalf("summary = %+v, want final explicit title", summary)
+		}
+	})
+	t.Run("user rename of a running session", func(t *testing.T) {
+		s := newSession(t)
+		if err := RenameSession(s.Path, "Chosen title"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.UpdateTitle("Chosen title"); err != nil {
+			t.Fatal(err)
+		}
+		path := s.Path
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if summary := DescribeSession(path); !summary.Renamed || summary.Title != "Chosen title" {
+			t.Fatalf("summary = %+v, want explicit title", summary)
+		}
+	})
+	t.Run("generated title", func(t *testing.T) {
+		s := newSession(t)
+		if err := s.UpdateTitle("Generated title"); err != nil {
+			t.Fatal(err)
+		}
+		path := s.Path
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		summary := DescribeSession(path)
+		if summary.Renamed || summary.Title != "Generated title" {
+			t.Fatalf("summary = %+v, want generated title", summary)
+		}
+	})
+	t.Run("no title", func(t *testing.T) {
+		s := newSession(t)
+		path := s.Path
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if summary := DescribeSession(path); summary.Renamed || summary.Title != "" {
+			t.Fatalf("summary = %+v, want no title", summary)
+		}
+	})
+}
+
+func TestDescribeSessionRenamedAfterBranchCompaction(t *testing.T) {
+	root, cwd := t.TempDir(), t.TempDir()
+	message := func(text string) provider.Message {
+		return provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: text}}}
+	}
+	s, err := NewSession(root, cwd, "test", "test-model", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		if err := s.AppendMessage(message("work")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path, err := BranchSessionHidden(s.Path, root, cwd, "test", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch, _, err := OpenSession(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := branch.AppendCompaction([]provider.Message{message("summary")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := branch.AppendMessage(message("next")); err != nil {
+		t.Fatal(err)
+	}
+	if err := branch.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := RenameSession(path, "Chosen title"); err != nil {
+		t.Fatal(err)
+	}
+	if summary := DescribeSession(path); !summary.Renamed || summary.Title != "Chosen title" {
+		t.Fatalf("summary = %+v, want explicit title", summary)
+	}
+}
+
+// Rows above the writer's buffer size must not be split around a rename.
+func TestRenameDuringLargeWritesKeepsRowsWhole(t *testing.T) {
+	s, err := NewSession(t.TempDir(), t.TempDir(), "test", "test-model", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	large := provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: strings.Repeat("x", 8<<10)}}}
+	if err := s.AppendMessage(large); err != nil {
+		t.Fatal(err)
+	}
+	const n = 300
+	renamed := make(chan error, 1)
+	go func() {
+		for range n {
+			if err := RenameSession(s.Path, "Chosen title"); err != nil {
+				renamed <- err
+				return
+			}
+		}
+		renamed <- nil
+	}()
+	for range n {
+		if err := s.AppendMessage(large); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := <-renamed; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := ReadSessionSnapshot(s.Path)
+	if err != nil || len(snapshot.Messages) != n+1 {
+		t.Fatalf("messages = %d, %v; want %d", len(snapshot.Messages), err, n+1)
 	}
 }
 

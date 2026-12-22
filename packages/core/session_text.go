@@ -24,6 +24,9 @@ const oversizedRowPrefixBytes = 64
 
 var messageRowPrefix = []byte(`{"type":"message"`)
 
+// userRowPrefix starts a user message row; it fits oversizedRowPrefixBytes.
+var userRowPrefix = []byte(`{"type":"message","message":{"role":"user"`)
+
 // SessionTextRow is the searchable text of one persisted user or assistant
 // message row.
 type SessionTextRow struct {
@@ -32,7 +35,8 @@ type SessionTextRow struct {
 	MsgSeq int
 	Role   provider.Role
 	Time   time.Time
-	// Texts holds the non-empty provider text blocks in order.
+	// Texts holds the non-empty provider text blocks in order. It is empty
+	// for a user row without searchable text (see ScanSessionText).
 	Texts []string
 	// Offset and Len are the byte range of the JSONL row, excluding '\n'.
 	Offset, Len int64
@@ -96,7 +100,9 @@ func messageTexts(m provider.Message) []string {
 
 // ScanSessionText streams user/assistant text rows starting at from. It stops
 // at the last complete line, so a partially written trailing row is left for
-// a later scan. Rows larger than maxSessionSearchRowBytes are skipped (still
+// a later scan. User rows without searchable text (only images, or larger than
+// maxSessionSearchRowBytes) are emitted with empty Texts, so callers can still
+// tell when the user last wrote. Other rows above that size are skipped (still
 // counted in MsgSeq when they start with a message type prefix). Malformed
 // rows are skipped too. Oversized rows whose bytes do not start with
 // {"type":"message" (all zut writers marshal sessionLine, type first) are not
@@ -168,12 +174,30 @@ func ScanSessionText(ctx context.Context, path string, from SessionScanCursor, f
 		}
 		rowOff := cur.Offset
 		if rowLen > int64(len(line)) {
+			seq := cur.MsgSeq
 			if bytes.HasPrefix(line, messageRowPrefix) {
 				cur.MsgSeq++
 			} else {
 				cur.SawMetaChange = true
 			}
 			cur.Offset += rowLen + 1
+			if !bytes.HasPrefix(line, userRowPrefix) {
+				continue
+			}
+			// A prompt with a large image: rare enough to decode in full.
+			var wire textRowWire
+			if json.NewDecoder(io.NewSectionReader(file, rowOff, rowLen)).Decode(&wire) != nil {
+				continue
+			}
+			row, ok := decodeTextMessage(wire.Message)
+			if !ok {
+				continue
+			}
+			row.MsgSeq, row.Offset, row.Len, row.Texts = seq, rowOff, rowLen, nil
+			if err := fn(row); err != nil {
+				cur.Offset, cur.MsgSeq = rowOff, seq
+				return cur, meta, err
+			}
 			continue
 		}
 		cur.Offset += rowLen + 1
@@ -221,7 +245,7 @@ func ReadSessionTextRowAt(r io.ReaderAt, off, n int64) (SessionTextRow, error) {
 		return SessionTextRow{}, errors.New("read session text row: not a message row")
 	}
 	row, ok := decodeTextMessage(wire.Message)
-	if !ok {
+	if !ok || len(row.Texts) == 0 {
 		return SessionTextRow{}, errors.New("read session text row: no user or assistant text")
 	}
 	row.Offset, row.Len = off, n
@@ -265,7 +289,7 @@ func decodeTextMessage(raw json.RawMessage) (SessionTextRow, bool) {
 		return SessionTextRow{}, false
 	}
 	texts := messageTexts(msg)
-	if len(texts) == 0 {
+	if len(texts) == 0 && msg.Role != provider.RoleUser {
 		return SessionTextRow{}, false
 	}
 	return SessionTextRow{Role: msg.Role, Time: msg.Time, Texts: texts, Fingerprint: MessageTextFingerprint(msg), Message: msg}, true
