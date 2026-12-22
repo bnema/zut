@@ -1,9 +1,11 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -316,9 +318,14 @@ func TestRenameDuringLargeWritesKeepsRowsWhole(t *testing.T) {
 		t.Fatal(err)
 	}
 	const n = 300
+	// One rename before the next write: without O_APPEND that write lands on
+	// the rename row, whatever the goroutines below do.
+	if err := RenameSession(s.Path, "Chosen title"); err != nil {
+		t.Fatal(err)
+	}
 	renamed := make(chan error, 1)
 	go func() {
-		for range n {
+		for range n - 1 {
 			if err := RenameSession(s.Path, "Chosen title"); err != nil {
 				renamed <- err
 				return
@@ -340,6 +347,23 @@ func TestRenameDuringLargeWritesKeepsRowsWhole(t *testing.T) {
 	snapshot, err := ReadSessionSnapshot(s.Path)
 	if err != nil || len(snapshot.Messages) != n+1 {
 		t.Fatalf("messages = %d, %v; want %d", len(snapshot.Messages), err, n+1)
+	}
+	data, err := os.ReadFile(s.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renames := 0
+	for i, line := range bytes.Split(bytes.TrimSuffix(data, []byte("\n")), []byte("\n")) {
+		var row struct{ Type, Title string }
+		if err := json.Unmarshal(line, &row); err != nil {
+			t.Fatalf("row %d is not whole: %v", i, err)
+		}
+		if row.Type == "rename" && row.Title == "Chosen title" {
+			renames++
+		}
+	}
+	if renames != n {
+		t.Fatalf("rename rows = %d, want %d", renames, n)
 	}
 }
 

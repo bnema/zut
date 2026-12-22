@@ -557,11 +557,14 @@ func TestBuildLastUserAtFiltersSkippedAndWatcherNotes(t *testing.T) {
 	}
 	watcher := atMessage("watcher", 4)
 	watcher.Meta = map[string]string{core.WatcherNoteMetaKey: "true"}
+	summary := atMessage("summary", 5)
+	summary.Meta = map[string]string{"compaction": "true"}
 	path := newRootSession(t, root, "/proj/a",
 		atMessage("first", 1),
 		atMessage("last", 2),
 		atMessage("skipped", 3),
 		watcher,
+		summary,
 	)
 	got := buildDoc(context.Background(), scanJob{path: path}, Options{Skip: func(m provider.Message) bool {
 		return len(m.Content) > 0 && m.Content[0].(provider.TextBlock).Text == "skipped"

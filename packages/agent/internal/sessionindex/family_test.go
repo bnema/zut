@@ -3,9 +3,7 @@ package sessionindex
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"reflect"
-	"sort"
 	"testing"
 	"time"
 
@@ -51,12 +49,17 @@ func familyQuery(t *testing.T, x *Index, text string, mode Mode) Result {
 	return r
 }
 
-func familyResultPaths(r Result) []string {
-	out := make([]string, len(r.Sessions))
-	for i, s := range r.Sessions {
-		out[i] = s.Doc.Path
+// familyMatch returns the result row of path. Rows of files written in the
+// same clock tick have no stable order, so tests look them up.
+func familyMatch(t *testing.T, r Result, path string) SessionMatch {
+	t.Helper()
+	for _, m := range r.Sessions {
+		if m.Doc.Path == path {
+			return m
+		}
 	}
-	return out
+	t.Fatalf("no result row for %q in %+v", path, r.Sessions)
+	return SessionMatch{}
 }
 
 func TestFamilyEditedMessageAndSessionsMode(t *testing.T) {
@@ -95,35 +98,25 @@ func TestFamilyEditedMessageAndSessionsMode(t *testing.T) {
 		t.Fatalf("old-only query = %+v", r.Sessions)
 	}
 
+	// A word in both the edited and the replaced message: one row per
+	// version, each with its own message only.
+	r = familyQuery(t, x, "u2", ModeMessages)
+	if len(r.Sessions) != 2 {
+		t.Fatalf("edited rows = %+v", r.Sessions)
+	}
+	for path, older := range map[string]bool{branch: false, parent: true} {
+		m := familyMatch(t, r, path)
+		if m.Doc.Older != older || m.Count != 1 || !reflect.DeepEqual(seqs(m), []int{2}) || m.Hits[0].Path != path {
+			t.Fatalf("edited row of %q = %+v", path, m)
+		}
+	}
+
 	r = familyQuery(t, x, "u1 replacement", ModeSessions)
 	if len(r.Sessions) != 1 || r.Sessions[0].Doc.Path != branch {
 		t.Fatalf("shared+new session query = %+v", r.Sessions)
 	}
 	if r := familyQuery(t, x, "obsolete replacement", ModeSessions); len(r.Sessions) != 0 {
 		t.Fatalf("old+new tokens should not match one version: %+v", r.Sessions)
-	}
-}
-
-func TestFamilyMessageModeShowsEditedRowsOncePerVersion(t *testing.T) {
-	root, cwd := t.TempDir(), t.TempDir()
-	base := time.Unix(1_700_000_100, 0)
-	x := openTestIndex(t, root)
-	parent := familyRoot(t, root, cwd,
-		familyMessage(provider.RoleUser, "shared", base.Add(time.Second)),
-		familyMessage(provider.RoleUser, "same old", base.Add(2*time.Second)),
-	)
-	branch := familyBranch(t, parent, root, cwd, 1, true,
-		familyMessage(provider.RoleUser, "same new", base.Add(3*time.Second)),
-	)
-	mustUpdate(t, x)
-	r := familyQuery(t, x, "same", ModeMessages)
-	if len(r.Sessions) != 2 || r.Sessions[0].Doc.Path != branch || r.Sessions[1].Doc.Path != parent || r.Sessions[0].Doc.Older || !r.Sessions[1].Doc.Older {
-		t.Fatalf("rows = %+v", r.Sessions)
-	}
-	for _, s := range r.Sessions {
-		if s.Count != 1 {
-			t.Fatalf("%s hits = %+v", s.Doc.Path, s.Hits)
-		}
 	}
 }
 
@@ -183,7 +176,7 @@ func TestFamilyBranchOfBranchSiblingsAndParentWrites(t *testing.T) {
 	first := familyBranch(t, parent, root, cwd, 1, true,
 		familyMessage(provider.RoleUser, "first write", base.Add(2*time.Second)),
 	)
-	second := familyBranch(t, first, root, cwd, 2, true,
+	familyBranch(t, first, root, cwd, 2, true,
 		familyMessage(provider.RoleUser, "second write", base.Add(3*time.Second)),
 	)
 	sibling := familyBranch(t, parent, root, cwd, 1, true,
@@ -200,9 +193,6 @@ func TestFamilyBranchOfBranchSiblingsAndParentWrites(t *testing.T) {
 	recent, err = x.Recent(context.Background(), "", 0)
 	if err != nil || len(recent) != 1 || recent[0].Path != parent {
 		t.Fatalf("parent write did not win: %+v, %v", recent, err)
-	}
-	if recent[0].Path == second {
-		t.Fatal("unreachable branch selected")
 	}
 }
 
@@ -283,41 +273,57 @@ func TestFamilyVoluntaryForkStartsSeparateFamily(t *testing.T) {
 	}
 }
 
-func TestFamilyOrphansCyclesAndDuplicateIDs(t *testing.T) {
-	at := time.Unix(100, 0)
-	doc := func(path, id, parent string, hidden bool, last int64) docEntry {
-		return docEntry{SessionDoc: SessionDoc{Path: path, ID: id, Parent: parent, Hidden: hidden, LastUserAt: time.Unix(last, 0), Updated: at}}
+func TestNewFamilySet(t *testing.T) {
+	doc := func(path, id, parent string, hidden bool) docEntry {
+		return docEntry{SessionDoc: SessionDoc{Path: path, ID: id, Parent: parent, Hidden: hidden}}
 	}
-	docs := []docEntry{
-		doc("/b", "b", "missing", true, 2),
-		doc("/a", "a", "missing", true, 1),
-		doc("/other", "other", "elsewhere", true, 3),
+	excluded := doc("/parent", "parent", "", false)
+	excluded.Excluded = true
+	type want struct {
+		members []int
+		root    int // -1: the parent is not indexed
 	}
-	fs := newFamilySet(docs)
-	if len(fs.families) != 2 || !reflect.DeepEqual(fs.families[0].members, []int{1, 0}) || fs.families[0].root != -1 {
-		t.Fatalf("orphan families = %+v", fs.families)
-	}
-
-	docs = []docEntry{
-		doc("/a", "a", "b", true, 0),
-		doc("/b", "b", "a", true, 0),
-		doc("/a-copy", "a", "", false, 0),
-	}
-	fs = newFamilySet(docs)
-	if len(fs.families) == 0 {
-		t.Fatal("no families")
-	}
-	for fi := range fs.families {
-		for _, v := range fs.families[fi].members {
-			if chain := fs.chain(v); len(chain) == 0 || len(chain) > len(fs.families[fi].members) {
-				t.Fatalf("cycle chain = %v", chain)
+	for _, tc := range []struct {
+		name string
+		docs []docEntry
+		want []want
+	}{
+		{
+			name: "orphans of one missing parent are siblings",
+			docs: []docEntry{doc("/b", "b", "missing", true), doc("/a", "a", "missing", true), doc("/other", "other", "elsewhere", true)},
+			want: []want{{[]int{1, 0}, -1}, {[]int{2}, -1}},
+		},
+		{
+			name: "orphans do not borrow an indexed root",
+			docs: []docEntry{doc("/root", "root", "", false), doc("/orphan-a", "a", "missing", true), doc("/orphan-b", "b", "missing", true)},
+			want: []want{{[]int{1, 2}, -1}, {[]int{0}, 0}},
+		},
+		{
+			name: "cycle and duplicate ID",
+			docs: []docEntry{doc("/a", "a", "b", true), doc("/b", "b", "a", true), doc("/a-copy", "a", "", false)},
+			want: []want{{[]int{0, 1}, 0}, {[]int{2}, 2}},
+		},
+		{
+			name: "excluded parent is missing",
+			docs: []docEntry{excluded, doc("/a", "a", "parent", true), doc("/b", "b", "parent", true)},
+			want: []want{{[]int{1, 2}, -1}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs := newFamilySet(tc.docs)
+			var got []want
+			for _, f := range fs.families {
+				got = append(got, want{f.members, f.root})
 			}
-		}
-	}
-	// Rebuilding must make the same deterministic choice.
-	again := newFamilySet(docs)
-	if !reflect.DeepEqual(fs.families, again.families) {
-		t.Fatalf("non-deterministic families:\n%+v\n%+v", fs.families, again.families)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("families = %+v, want %+v", got, tc.want)
+			}
+			for i, d := range tc.docs {
+				if d.Excluded && fs.byDoc[i] != -1 {
+					t.Fatalf("excluded doc %d is in family %d", i, fs.byDoc[i])
+				}
+			}
+		})
 	}
 }
 
@@ -354,6 +360,20 @@ func TestFamilyTitles(t *testing.T) {
 		docs, err := x.Recent(context.Background(), "", 0)
 		if err != nil || len(docs) != 1 || docs[0].Title != "Branch title" || !docs[0].Renamed {
 			t.Fatalf("branch title = %+v, %v", docs, err)
+		}
+	})
+	t.Run("current branch title beats renamed root", func(t *testing.T) {
+		x, parent, branch := newFamily(t)
+		if err := core.RenameSession(branch, "Branch title"); err != nil {
+			t.Fatal(err)
+		}
+		if err := core.RenameSession(parent, "Root title"); err != nil {
+			t.Fatal(err)
+		}
+		mustUpdate(t, x)
+		docs, err := x.Recent(context.Background(), "", 0)
+		if err != nil || len(docs) != 1 || docs[0].Path != branch || docs[0].Title != "Branch title" || !docs[0].Renamed {
+			t.Fatalf("current branch title = %+v, %v", docs, err)
 		}
 	})
 	t.Run("renamed root beats older branch", func(t *testing.T) {
@@ -413,32 +433,6 @@ func TestFamilyLimitCWDAndOverview(t *testing.T) {
 	}
 }
 
-func TestFamilyCompactionFilterIncludesForkAt(t *testing.T) {
-	root, cwd := t.TempDir(), t.TempDir()
-	base := time.Unix(1_700_000_800, 0)
-	parent := familyRoot(t, root, cwd, familyMessage(provider.RoleUser, "ordinary", base.Add(time.Second)))
-	s, _, err := core.OpenSession(parent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	summary := familyMessage(provider.RoleUser, "summary-only", base.Add(2*time.Second))
-	summary.Meta = map[string]string{"compaction": "true"}
-	if err := s.AppendMessage(summary); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	branch := familyBranch(t, parent, root, cwd, 2, true)
-	doc := buildDoc(context.Background(), scanJob{path: branch}, Options{}).doc
-	if !doc.ForkAt.Equal(base.Add(time.Second)) {
-		t.Fatalf("ForkAt = %v, want ordinary copied row", doc.ForkAt)
-	}
-	if doc.LastUserAt.Equal(base.Add(2 * time.Second)) {
-		t.Fatal("compaction summary counted as user activity")
-	}
-}
-
 func TestFamilyHitOrderingAndLimit(t *testing.T) {
 	root, cwd := t.TempDir(), t.TempDir()
 	base := time.Unix(1_700_000_900, 0)
@@ -452,82 +446,27 @@ func TestFamilyHitOrderingAndLimit(t *testing.T) {
 		familyMessage(provider.RoleUser, "word branch", base.Add(3*time.Second)),
 	)
 	other := familyRoot(t, root, cwd, familyMessage(provider.RoleUser, "word other", base.Add(4*time.Second)))
+	for i, path := range []string{parent, branch, other} {
+		mtime := base.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+	}
 	mustUpdate(t, x)
 	r, err := x.Query(context.Background(), Query{Text: "word", Mode: ModeMessages, Limit: 1})
-	if err != nil || len(r.Sessions) != 1 {
+	if err != nil || len(r.Sessions) != 1 || r.Sessions[0].Doc.Path != other {
 		t.Fatalf("limit = %+v, %v", r.Sessions, err)
 	}
 	r = familyQuery(t, x, "word", ModeMessages)
-	var main *SessionMatch
-	for i := range r.Sessions {
-		if r.Sessions[i].Doc.Path == branch {
-			main = &r.Sessions[i]
-		}
+	var got []string
+	for _, m := range r.Sessions {
+		got = append(got, m.Doc.Path)
 	}
-	if main == nil || main.Count != 3 {
-		t.Fatalf("main = %+v", main)
+	if want := []string{other, branch, parent}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("result order = %v, want %v", got, want)
 	}
-	got := []string{main.Hits[0].Path, main.Hits[1].Path, main.Hits[2].Path}
-	want := []string{branch, branch, branch}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("hit order = %v, want %v", got, want)
-	}
-	if !sort.SliceIsSorted(r.Sessions, func(i, j int) bool {
-		a, b := r.Sessions[i].Doc, r.Sessions[j].Doc
-		return a.Updated.After(b.Updated) || (a.Updated.Equal(b.Updated) && a.Path < b.Path)
-	}) {
-		t.Fatalf("result ordering = %+v", r.Sessions)
-	}
-	if filepath.Clean(other) == filepath.Clean(branch) {
-		t.Fatal("invalid fixture")
-	}
-	if got := familyResultPaths(r); len(got) == 0 {
-		t.Fatal("no paths")
-	}
-}
-
-func TestFamilySessionOlderRowsSuppressShownHits(t *testing.T) {
-	root, cwd := t.TempDir(), t.TempDir()
-	base := time.Unix(1_700_001_000, 0)
-	x := openTestIndex(t, root)
-	parent := familyRoot(t, root, cwd, familyMessage(provider.RoleUser, "old shared", base.Add(time.Second)))
-	first := familyBranch(t, parent, root, cwd, 1, true,
-		familyMessage(provider.RoleUser, "middle unique", base.Add(2*time.Second)),
-	)
-	current := familyBranch(t, first, root, cwd, 2, true,
-		familyMessage(provider.RoleUser, "current unique", base.Add(3*time.Second)),
-	)
-	mustUpdate(t, x)
-	r := familyQuery(t, x, "shared", ModeSessions)
-	if len(r.Sessions) != 1 || r.Sessions[0].Doc.Path != current {
-		t.Fatalf("current should match shared history: %+v", r.Sessions)
-	}
-	// The current timeline contains all three unique rows and therefore
-	// matches; no older rows are returned.
-	r = familyQuery(t, x, "unique", ModeSessions)
-	if len(r.Sessions) != 1 || r.Sessions[0].Doc.Path != current {
-		t.Fatalf("current unique row = %+v", r.Sessions)
-	}
-	// Every version continues the root's shared row, so shared+current
-	// matches only the current version; the parent alone has no current row.
-	r = familyQuery(t, x, "shared current", ModeSessions)
-	if len(r.Sessions) != 1 || r.Sessions[0].Doc.Path != current {
-		t.Fatalf("shared+current = %+v", r.Sessions)
-	}
-}
-
-func TestFamilyVirtualRootDoesNotBorrowIndexedRoot(t *testing.T) {
-	docs := []docEntry{
-		{SessionDoc: SessionDoc{Path: "/root", ID: "root"}},
-		{SessionDoc: SessionDoc{Path: "/orphan-a", ID: "a", Parent: "missing", Hidden: true}},
-		{SessionDoc: SessionDoc{Path: "/orphan-b", ID: "b", Parent: "missing", Hidden: true}},
-	}
-	fs := newFamilySet(docs)
-	if len(fs.families) != 2 {
-		t.Fatalf("families = %+v", fs.families)
-	}
-	if f := fs.families[0]; !reflect.DeepEqual(f.members, []int{1, 2}) || f.root != -1 {
-		t.Fatalf("orphan component borrowed indexed root: %+v", f)
+	if main := r.Sessions[1]; main.Count != 3 || !reflect.DeepEqual(seqs(main), []int{0, 1, 2}) {
+		t.Fatalf("main hits = %+v", main.Hits)
 	}
 }
 
@@ -548,79 +487,6 @@ func TestFamilyCurrentVersionZeroTimeTie(t *testing.T) {
 	}
 }
 
-func TestFamilyHiddenParentMustBeIndexedAndNotExcluded(t *testing.T) {
-	docs := []docEntry{
-		{SessionDoc: SessionDoc{Path: "/parent", ID: "parent"}, Excluded: true},
-		{SessionDoc: SessionDoc{Path: "/a", ID: "a", Parent: "parent", Hidden: true}},
-		{SessionDoc: SessionDoc{Path: "/b", ID: "b", Parent: "parent", Hidden: true}},
-	}
-	fs := newFamilySet(docs)
-	if len(fs.families) != 1 || !reflect.DeepEqual(fs.families[0].members, []int{1, 2}) || fs.families[0].root != -1 {
-		t.Fatalf("excluded parent should produce orphan family: %+v", fs.families)
-	}
-}
-
-func TestFamilySessionModeReturnsOlderOnlyWhenCurrentDoesNotMatch(t *testing.T) {
-	root, cwd := t.TempDir(), t.TempDir()
-	base := time.Unix(1_700_001_200, 0)
-	x := openTestIndex(t, root)
-	parent := familyRoot(t, root, cwd,
-		familyMessage(provider.RoleUser, "shared", base.Add(time.Second)),
-		familyMessage(provider.RoleUser, "old-only", base.Add(2*time.Second)),
-	)
-	// Fork before old-only. The current timeline has shared and new-only,
-	// never old-only; the parent's older timeline has shared and old-only.
-	branch := familyBranch(t, parent, root, cwd, 1, true,
-		familyMessage(provider.RoleUser, "new-only", base.Add(3*time.Second)),
-	)
-	mustUpdate(t, x)
-	r := familyQuery(t, x, "shared old-only", ModeSessions)
-	if len(r.Sessions) != 1 || r.Sessions[0].Doc.Path != parent || !r.Sessions[0].Doc.Older {
-		t.Fatalf("older match = %+v (branch %q)", r.Sessions, branch)
-	}
-	r = familyQuery(t, x, "shared new-only", ModeSessions)
-	if len(r.Sessions) != 1 || r.Sessions[0].Doc.Path != branch {
-		t.Fatalf("current match = %+v", r.Sessions)
-	}
-}
-
-func TestFamilyMixedIndexKeepsSingleSessionBehavior(t *testing.T) {
-	root, cwd := t.TempDir(), t.TempDir()
-	base := time.Unix(1_700_001_300, 0)
-	x := openTestIndex(t, root)
-	plain := familyRoot(t, root, cwd,
-		familyMessage(provider.RoleUser, "plain one", base.Add(time.Second)),
-		familyMessage(provider.RoleAssistant, "plain two", base.Add(2*time.Second)),
-	)
-	parent := familyRoot(t, root, cwd, familyMessage(provider.RoleUser, "family root", base.Add(3*time.Second)))
-	branch := familyBranch(t, parent, root, cwd, 1, true,
-		familyMessage(provider.RoleUser, "family branch", base.Add(4*time.Second)),
-	)
-	mustUpdate(t, x)
-	for _, tc := range []struct {
-		text string
-		mode Mode
-		want int
-	}{
-		{"plain", ModeMessages, 1},
-		{"plain one", ModeSessions, 1},
-		{"one two", ModeMessages, 0},
-		{"family", ModeMessages, 1},
-	} {
-		r := familyQuery(t, x, tc.text, tc.mode)
-		if len(r.Sessions) != tc.want {
-			t.Fatalf("%q mode %v = %+v", tc.text, tc.mode, r.Sessions)
-		}
-		if tc.text == "plain" && (r.Sessions[0].Doc.Path != plain || len(r.Sessions[0].Doc.Versions) != 0 || r.Sessions[0].Count != 2) {
-			t.Fatalf("plain result changed = %+v", r.Sessions[0])
-		}
-	}
-	if docs, err := x.Recent(context.Background(), "", 0); err != nil || len(docs) != 2 {
-		t.Fatalf("mixed recent = %+v, %v", docs, err)
-	}
-	_ = branch
-}
-
 func TestFamilyQueryHonorsCancellation(t *testing.T) {
 	root, cwd := t.TempDir(), t.TempDir()
 	base := time.Unix(1_700_001_400, 0)
@@ -638,7 +504,7 @@ func TestFamilyQueryHonorsCancellation(t *testing.T) {
 	}
 }
 
-func TestFamilyNestedTimelineUsesMinimumForkBound(t *testing.T) {
+func TestFamilyNestedTimelineStopsAtLastCopiedRow(t *testing.T) {
 	root, cwd := t.TempDir(), t.TempDir()
 	base := time.Unix(1_700_001_500, 0)
 	x := openTestIndex(t, root)
@@ -658,22 +524,8 @@ func TestFamilyNestedTimelineUsesMinimumForkBound(t *testing.T) {
 	)
 	mustUpdate(t, x)
 	r := familyQuery(t, x, "root", ModeMessages)
-	if len(r.Sessions) == 0 {
-		t.Fatal("no root hits")
-	}
-	var main *SessionMatch
-	for i := range r.Sessions {
-		if r.Sessions[i].Doc.Path == second {
-			main = &r.Sessions[i]
-		}
-	}
-	if main == nil {
-		t.Fatalf("second branch not current: %+v", r.Sessions)
-	}
-	for _, hit := range main.Hits {
-		if hit.MsgSeq == 3 {
-			t.Fatalf("row beyond minimum fork bound included: %+v", main.Hits)
-		}
+	if main := familyMatch(t, r, second); !reflect.DeepEqual(seqs(main), []int{0, 1, 2}) {
+		t.Fatalf("rows past the copied ones included: %+v", main.Hits)
 	}
 	r = familyQuery(t, x, "first", ModeMessages)
 	for _, s := range r.Sessions {
@@ -708,36 +560,44 @@ func TestFamilyDroppedQueuedMessageStaysInOlderVersion(t *testing.T) {
 	}
 }
 
-func TestFamilySessionOlderHitsAreNotRepeated(t *testing.T) {
+// ModeSessions returns the current version alone when it has every token, and
+// otherwise the older versions that do, without repeating a hit.
+func TestFamilySessionModeOlderRows(t *testing.T) {
 	root, cwd := t.TempDir(), t.TempDir()
 	base := time.Unix(1_700_001_600, 0)
 	x := openTestIndex(t, root)
 	parent := familyRoot(t, root, cwd,
 		familyMessage(provider.RoleUser, "common", base.Add(time.Second)),
-		familyMessage(provider.RoleUser, "ancient", base.Add(2*time.Second)),
+		familyMessage(provider.RoleUser, "ancient topic", base.Add(2*time.Second)),
 	)
 	middle := familyBranch(t, parent, root, cwd, 2, true,
 		familyMessage(provider.RoleUser, "middle", base.Add(3*time.Second)),
 	)
 	current := familyBranch(t, middle, root, cwd, 1, true,
-		familyMessage(provider.RoleUser, "current", base.Add(4*time.Second)),
+		familyMessage(provider.RoleUser, "current topic", base.Add(4*time.Second)),
 	)
 	mustUpdate(t, x)
-	// Current has common + current, so it does not match ancient.
-	// Middle and parent both match common + ancient through their own
-	// timelines; only the first older row should show common.
-	r := familyQuery(t, x, "common ancient", ModeSessions)
-	if len(r.Sessions) != 1 || r.Sessions[0].Doc.Path != middle {
-		t.Fatalf("older rows = %+v (current %q)", r.Sessions, current)
-	}
-	if len(r.Sessions[0].Hits) != 2 {
-		t.Fatalf("older hits = %+v", r.Sessions[0].Hits)
-	}
-	// The main row in the complementary query retains all matching rows,
-	// while an older row contains only hits not already shown.
-	r = familyQuery(t, x, "common", ModeSessions)
-	if len(r.Sessions) != 1 || r.Sessions[0].Doc.Path != current || len(r.Sessions[0].Hits) != 1 {
-		t.Fatalf("main shared hit = %+v", r.Sessions)
+	for _, tc := range []struct {
+		name, text string
+		path       string
+		older      bool
+		seqs       []int
+	}{
+		// The parent matches too but has nothing left to show.
+		{"only older versions match", "common ancient", middle, true, []int{0, 1}},
+		{"current matches", "common current", current, false, []int{0, 1}},
+		// Older versions have their own "topic" message.
+		{"current match hides older hits", "topic", current, false, []int{1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := familyQuery(t, x, tc.text, ModeSessions)
+			if len(r.Sessions) != 1 {
+				t.Fatalf("rows = %+v", r.Sessions)
+			}
+			if m := r.Sessions[0]; m.Doc.Path != tc.path || m.Doc.Older != tc.older || !reflect.DeepEqual(seqs(m), tc.seqs) {
+				t.Fatalf("row = %+v, want %q older=%v seqs=%v", m, tc.path, tc.older, tc.seqs)
+			}
+		})
 	}
 }
 
@@ -757,7 +617,117 @@ func TestFamilyNoRowsMutated(t *testing.T) {
 	if !reflect.DeepEqual(before, after) || len(after.Versions) != 0 || after.Older {
 		t.Fatalf("segment doc mutated: before=%+v after=%+v", before, after)
 	}
-	if _, err := os.Stat(filepath.Join(root, "sessions")); err != nil {
-		t.Fatal(err)
+}
+
+func TestFamilyQueryFiltersCWD(t *testing.T) {
+	root, cwdA, cwdB := t.TempDir(), t.TempDir(), t.TempDir()
+	base := time.Unix(1_700_001_700, 0)
+	x := openTestIndex(t, root)
+	parent := familyRoot(t, root, cwdA,
+		familyMessage(provider.RoleUser, "start", base.Add(time.Second)),
+		familyMessage(provider.RoleUser, "word old", base.Add(2*time.Second)),
+	)
+	branch := familyBranch(t, parent, root, cwdA, 1, true,
+		familyMessage(provider.RoleUser, "word new", base.Add(3*time.Second)),
+	)
+	other := familyRoot(t, root, cwdB, familyMessage(provider.RoleUser, "word other", base.Add(4*time.Second)))
+	mustUpdate(t, x)
+	for _, tc := range []struct {
+		name string
+		mode Mode
+		cwd  string
+		want []string
+	}{
+		{"sessions, family directory", ModeSessions, cwdA, []string{branch}},
+		{"sessions, other directory", ModeSessions, cwdB, []string{other}},
+		{"messages, family directory", ModeMessages, cwdA, []string{branch, parent}},
+		{"messages, other directory", ModeMessages, cwdB, []string{other}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := x.Query(context.Background(), Query{Text: "word", Mode: tc.mode, CWD: tc.cwd})
+			if err != nil || len(r.Sessions) != len(tc.want) {
+				t.Fatalf("rows = %+v, %v; want %v", r.Sessions, err, tc.want)
+			}
+			for _, path := range tc.want {
+				familyMatch(t, r, path)
+			}
+		})
 	}
+}
+
+// A branch that copied only a compaction summary shares no indexed row with
+// its parent, so ForkAt bounds the parent's rows by time.
+func TestFamilySummaryOnlyForkBoundsRowsByTime(t *testing.T) {
+	base := time.Unix(1_700_001_800, 0)
+	at := func(text string, seconds int) provider.Message {
+		return familyMessage(provider.RoleUser, text, base.Add(time.Duration(seconds)*time.Second))
+	}
+	compact := func(t *testing.T, path string, seconds int, tail ...provider.Message) {
+		t.Helper()
+		summary := at("summary", seconds)
+		summary.Meta = map[string]string{"compaction": "true"}
+		s, _, err := core.OpenSession(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AppendCompaction(append([]provider.Message{summary}, tail...)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// check asserts the text before the fork is on the main row and the text
+	// after it only on an Older row.
+	check := func(t *testing.T, x *Index, main, before, after, afterPath string) {
+		t.Helper()
+		r := familyQuery(t, x, before, ModeMessages)
+		if len(r.Sessions) != 1 || r.Sessions[0].Doc.Path != main || r.Sessions[0].Doc.Older {
+			t.Fatalf("%q = %+v, want the main row", before, r.Sessions)
+		}
+		r = familyQuery(t, x, after, ModeMessages)
+		if len(r.Sessions) != 1 || r.Sessions[0].Doc.Path != afterPath || !r.Sessions[0].Doc.Older {
+			t.Fatalf("%q = %+v, want an older row of %q", after, r.Sessions, afterPath)
+		}
+	}
+
+	t.Run("parent", func(t *testing.T) {
+		root, cwd := t.TempDir(), t.TempDir()
+		x := openTestIndex(t, root)
+		parent := familyRoot(t, root, cwd, at("before", 1))
+		compact(t, parent, 3)
+		branch := familyBranch(t, parent, root, cwd, 1, true, at("branch", 9))
+		appendSession(t, parent, at("later", 4))
+		mustUpdate(t, x)
+		check(t, x, branch, "before", "later", parent)
+	})
+	// The grandparent is bounded by the older of the two forks, not by the
+	// fork of the main version.
+	t.Run("older fork higher in the chain", func(t *testing.T) {
+		root, cwd := t.TempDir(), t.TempDir()
+		x := openTestIndex(t, root)
+		parent := familyRoot(t, root, cwd, at("before", 1))
+		compact(t, parent, 3)
+		middle := familyBranch(t, parent, root, cwd, 1, true, at("middle", 5))
+		appendSession(t, parent, at("later", 4))
+		compact(t, middle, 6)
+		leaf := familyBranch(t, middle, root, cwd, 1, true, at("leaf", 9))
+		mustUpdate(t, x)
+		check(t, x, leaf, "before", "later", parent)
+		check(t, x, leaf, "middle", "later", parent)
+	})
+	// The main version forked before the middle one did: its older ForkAt
+	// still applies to the grandparent.
+	t.Run("older fork lower in the chain", func(t *testing.T) {
+		root, cwd := t.TempDir(), t.TempDir()
+		x := openTestIndex(t, root)
+		parent := familyRoot(t, root, cwd, at("before", 1))
+		compact(t, parent, 3)
+		appendSession(t, parent, at("later", 4))
+		// middle copies the summary and "later", leaf only the summary.
+		middle := familyBranch(t, parent, root, cwd, 2, true, at("middle", 5))
+		leaf := familyBranch(t, middle, root, cwd, 1, true, at("leaf", 9))
+		mustUpdate(t, x)
+		check(t, x, leaf, "before", "later", middle)
+	})
 }
