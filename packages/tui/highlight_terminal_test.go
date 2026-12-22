@@ -19,12 +19,12 @@ func TestTerminalSyntaxPreservesPaletteSlots(t *testing.T) {
 	}
 }
 
-func TestTerminalSyntaxUsesReportedRGBPalette(t *testing.T) {
+func TestTerminalSyntaxUsesPaletteSlots(t *testing.T) {
 	profile := terminalTestProfile(ColorDepthTrueColor)
 	th := TerminalTheme(profile)
 	got := strings.Join(th.HighlightCode("func main() {}", "go"), "\n")
-	if !strings.Contains(got, "\x1b[38;2;40;100;240m") {
-		t.Fatalf("highlight output did not use reported bright-blue palette: %q", got)
+	if !strings.Contains(got, "\x1b[94m\x1b[1mfunc") || strings.Contains(got, "38;2;40;100;240") {
+		t.Fatalf("highlight output did not use the bright-blue slot: %q", got)
 	}
 }
 

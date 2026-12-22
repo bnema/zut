@@ -6,7 +6,7 @@
 
 Select in `/settings` → **color theme**, or force for one process with `ZUT_THEME=dark|light` (unset or `auto` uses the saved setting):
 
-- `auto` (default): follows terminal foreground/background, ANSI palette, color depth, and live light/dark scheme changes (DEC mode 2031 / OSC 11 fallback). Does not paint full-row backgrounds.
+- `auto` (default): follows terminal foreground/background, ANSI palette, color depth, and live light/dark scheme changes (DEC mode 2031 / OSC 11 fallback). Palette colors are sent as ANSI slot codes and follow the terminal palette live. Blended colors (dimmed text, diff and row tints) use the RGB values the terminal last reported, so they may keep the old palette until the next appearance change or a restart; terminals that do not report them keep fallback tints. Does not paint full-row backgrounds.
 - `dark` / `light`: fixed palettes independent of terminal appearance.
 - Custom theme: overlays `auto`; unspecified roles remain terminal-owned.
 

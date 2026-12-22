@@ -68,8 +68,8 @@ func TestTerminalThemeUsesTerminalDefaultsAndPaletteSlots(t *testing.T) {
 	if got := th.FGColor(th.FG, "x"); got != "\x1b[39mx\x1b[0m" {
 		t.Fatalf("default foreground = %q", got)
 	}
-	if got := th.FGColor(th.Accent, "x"); !strings.Contains(got, "\x1b[38;2;40;100;240m") {
-		t.Fatalf("accent did not use reported palette: %q", got)
+	if got := th.FGColor(th.Accent, "x"); got != "\x1b[94mx\x1b[0m" {
+		t.Fatalf("accent did not use the terminal palette slot: %q", got)
 	}
 }
 
@@ -86,7 +86,7 @@ func TestTerminalThemeUnknownProfileUsesANSI(t *testing.T) {
 func TestTerminalPaletteSlotsDoNotAliasExplicitIndexedColors(t *testing.T) {
 	profile := terminalTestProfile(ColorDepthTrueColor)
 	th := TerminalTheme(profile)
-	if got := th.FGColor(TerminalPaletteSlot(12), "x"); !strings.Contains(got, "40;100;240") {
+	if got := th.FGColor(TerminalPaletteSlot(12), "x"); got != "\x1b[94mx\x1b[0m" {
 		t.Fatalf("terminal slot = %q", got)
 	}
 	if got := th.FGColor(Color256(12), "x"); !strings.Contains(got, "0;0;255") {

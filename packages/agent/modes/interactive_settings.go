@@ -895,13 +895,13 @@ func (i *Interactive) installResolvedTheme(resolution tui.ThemeResolution) {
 	i.chatCache.invalidate()
 	i.ed.Prompt = th.AccentBar(th.Accent)
 	i.ed.GhostStyle = nextPromptGhostStyle(th)
+	i.spin.Configure(th)
 	i.mu.Unlock()
 	i.btwDialog.setTheme(th)
 	if i.residentChildSession != nil {
 		i.residentChildSession.setTheme(th)
 	}
 	i.applyInputCursorColor()
-	i.spin.Configure(th)
 	i.requestRendererTheme(th)
 	i.invalidate()
 }

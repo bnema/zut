@@ -53,8 +53,9 @@ const (
 )
 
 // TerminalProfile is the best-effort color snapshot reported by the
-// controlling terminal. Palette entries are optional; an unknown slot is
-// emitted as its direct ANSI SGR rather than substituted with a fixed zut RGB.
+// controlling terminal. Palette entries are optional. TerminalPaletteSlot colors
+// are always emitted as ANSI codes; reported entries are still used for RGB
+// blending and for resolving explicit ANSI colors.
 type TerminalProfile struct {
 	Foreground TerminalColor
 	Background TerminalColor
@@ -115,9 +116,9 @@ type Theme struct {
 	DiffAddBG *TerminalColor
 	DiffDelBG *TerminalColor
 
-	// UseTerminalPalette resolves TerminalPaletteSlot roles against the
-	// reported palette on truecolor terminals. It has no effect on explicit
-	// Color256 values from a custom theme.
+	// UseTerminalPalette marks a theme that follows the terminal: syntax
+	// highlighting uses the theme roles and palette slots instead of a chroma
+	// style, and blends use the reported colors.
 	UseTerminalPalette bool
 	Terminal           TerminalProfile
 
@@ -277,6 +278,12 @@ func (t Theme) bgPrefix(color TerminalColor) string {
 func (t Theme) DimColor(color TerminalColor, percent int) TerminalColor {
 	percent = clampPercent(percent)
 	foreground := t.resolveColor(color)
+	// Blending needs real channels, so use the reported slot color here.
+	if color.Mode == terminalColorPalette && t.Terminal.ColorDepth() == ColorDepthTrueColor {
+		if reported, ok := t.Terminal.PaletteColor(clampANSIIndex(color.Index)); ok {
+			foreground = reported
+		}
+	}
 	background := t.Terminal.Background
 	if !t.Terminal.HasBackground {
 		background = Color256(0)
@@ -296,13 +303,9 @@ func (t Theme) resolveColor(color TerminalColor) TerminalColor {
 	case terminalColorDefault:
 		return color
 	case terminalColorPalette:
-		index := clampANSIIndex(color.Index)
-		if depth == ColorDepthTrueColor {
-			if palette, ok := t.Terminal.PaletteColor(index); ok {
-				return palette
-			}
-		}
-		return ColorANSI(ansiIndexForegroundSGR(index))
+		// The terminal applies its live palette to slot codes, whereas a
+		// reported RGB value goes stale when only the palette changes.
+		return ColorANSI(ansiIndexForegroundSGR(color.Index))
 	case terminalColor256:
 		index := clampXtermIndex(color.Index)
 		switch depth {
