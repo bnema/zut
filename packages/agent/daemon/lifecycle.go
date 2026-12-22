@@ -266,6 +266,18 @@ func (d *Daemon) cleanupPreviousSessions() {
 	}
 }
 
+// TranscriptRequester is optionally implemented by session handles that were
+// asked for a transcript named by their launch args rather than the spec.
+type TranscriptRequester interface {
+	RequestedTranscript() string
+}
+
+// Reconciler is optionally implemented by session handles that reconcile stored
+// sub-agents in the background; the channel closes when that is done.
+type Reconciler interface {
+	Reconciled() <-chan struct{}
+}
+
 // PreOutputSource is optionally implemented by session handles that captured
 // zutfile entry.pre output during creation.
 type PreOutputSource interface {
@@ -334,7 +346,11 @@ func (d *Daemon) createHandleLocked(spec session.CreateSpec) (session.Handle, er
 	if cwd == "" {
 		cwd = info.CWD
 	}
-	if err := d.register(h, session.CreateSpec{CWD: cwd, Env: spec.Env, Args: spec.Args, Headless: spec.Headless, Zutfile: spec.Zutfile.WithoutPre(), NoAdvisor: spec.NoAdvisor, Jail: spec.Jail}, lock); err != nil {
+	requested := spec.ResumePath
+	if src, ok := h.(TranscriptRequester); ok && src.RequestedTranscript() != "" {
+		requested = src.RequestedTranscript()
+	}
+	if err := d.register(h, session.CreateSpec{CWD: cwd, Env: spec.Env, Args: spec.Args, Headless: spec.Headless, Zutfile: spec.Zutfile.WithoutPre(), NoAdvisor: spec.NoAdvisor, Jail: spec.Jail}, requested, lock); err != nil {
 		return nil, err
 	}
 	return h, nil
@@ -349,7 +365,7 @@ func (d *Daemon) closeHandle(h session.Handle, reason string) {
 }
 
 // register adds h to the registry and starts its exit watcher. Callers hold opMu.
-func (d *Daemon) register(h session.Handle, s session.CreateSpec, lock *flock.Lock) error {
+func (d *Daemon) register(h session.Handle, s session.CreateSpec, requested string, lock *flock.Lock) error {
 	id := session.ID(h.Info().ID)
 	d.mu.Lock()
 	if id == "" || d.reg[id] != nil {
@@ -358,9 +374,20 @@ func (d *Daemon) register(h session.Handle, s session.CreateSpec, lock *flock.Lo
 		d.closeHandle(h, "duplicate_id")
 		return fmt.Errorf("session id %q is empty or already registered", id)
 	}
-	e := &entry{parentPath: normParentPath(h.Info().SessionPath), id: id, h: h, spec: s, lock: lock, detachedAt: d.now()}
+	e := &entry{parentPath: normParentPath(h.Info().SessionPath), requestedPath: normParentPath(requested), id: id, h: h, spec: s, lock: lock, detachedAt: d.now()}
 	d.reg[id] = e
 	d.mu.Unlock()
+	d.generation.Add(1)
+	d.openedOnce.Do(func() {
+		if r, ok := h.(Reconciler); ok {
+			d.reconciled = r.Reconciled()
+		} else {
+			done := make(chan struct{})
+			close(done)
+			d.reconciled = done
+		}
+		close(d.opened)
+	})
 	d.goLoop(func(ctx context.Context) { d.watch(ctx, e) })
 	return nil
 }
@@ -390,6 +417,7 @@ func (d *Daemon) forget(e *entry, reason string) {
 	delete(d.reg, e.id)
 	delete(d.controller, e.id)
 	d.mu.Unlock()
+	d.generation.Add(1)
 	_ = e.lock.Close()
 	d.notifyClosed(e.id, "", reason)
 }
@@ -496,6 +524,7 @@ func (d *Daemon) closeLocked(id session.ID, reason string, successor session.ID)
 	ctx, cancel := context.WithTimeout(context.Background(), d.stopTimeout())
 	err := e.h.Close(ctx, reason)
 	cancel()
+	d.generation.Add(1)
 	_ = e.lock.Close()
 	d.notifyClosed(id, successor, reason)
 	return err
@@ -552,6 +581,7 @@ func (d *Daemon) changeCWD(ctx context.Context, c *client, id session.ID, path s
 	// Once admitted, wait for the outcome even if the client disconnects.
 	// ChangeCWD can also report a tool refresh error after switching files.
 	err := e.h.ChangeCWD(context.WithoutCancel(ctx), path)
+	defer d.generation.Add(1)
 	newPath := e.h.Info().SessionPath
 	parentPath := normParentPath(newPath)
 	if parentPath == e.parentPath {

@@ -1090,32 +1090,6 @@ func readSessionMetaHeader(path string) (SessionMeta, error) {
 	return decodeSessionMetaHeader(f)
 }
 
-// VerifySessionHeaderID verifies the expected regular file and session ID
-// without parsing the transcript body.
-func VerifySessionHeaderID(path string, expected os.FileInfo, id string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || !os.SameFile(expected, info) {
-		return errors.New("session file changed")
-	}
-	meta, err := decodeSessionMetaHeader(f)
-	if err != nil {
-		return err
-	}
-	if meta.ID != id {
-		return errors.New("session ID changed")
-	}
-	after, err := os.Lstat(path)
-	if err != nil || !after.Mode().IsRegular() || !os.SameFile(info, after) || !info.ModTime().Equal(after.ModTime()) || !expected.ModTime().Equal(info.ModTime()) {
-		return errors.New("session file changed")
-	}
-	return nil
-}
-
 func decodeSessionMetaHeader(f io.Reader) (SessionMeta, error) {
 	line, err := bufio.NewReader(f).ReadBytes('\n')
 	if err != nil && len(line) == 0 {

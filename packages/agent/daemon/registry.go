@@ -57,6 +57,14 @@ type Daemon struct {
 	nextClient uint64
 	stopping   bool
 	ran        atomic.Bool
+	// opened closes when the first session is registered.
+	opened     chan struct{}
+	openedOnce sync.Once
+	// reconciled is set before opened closes.
+	reconciled <-chan struct{}
+	// generation counts the changes to the set of open sessions and to the
+	// transcripts they use.
+	generation atomic.Uint64
 	// stopOverride is daemon_stop's graceful_ms as a Duration (0 = unset).
 	stopOverride atomic.Int64
 	// sessCtx is passed to the factory; it outlives ctx so sessions can be
@@ -77,11 +85,14 @@ type Daemon struct {
 
 type entry struct {
 	parentPath string
-	id         session.ID
-	h          session.Handle
-	spec       session.CreateSpec
-	lock       *flock.Lock
-	detachedAt time.Time
+	// requestedPath is the transcript the session was created on. A session
+	// without credentials or persistence does not report it.
+	requestedPath string
+	id            session.ID
+	h             session.Handle
+	spec          session.CreateSpec
+	lock          *flock.Lock
+	detachedAt    time.Time
 }
 
 // New returns a daemon that builds sessions with factory. The factory may
@@ -89,6 +100,7 @@ type entry struct {
 func New(factory session.Factory) *Daemon {
 	return &Daemon{
 		factory:    factory,
+		opened:     make(chan struct{}),
 		reg:        make(map[session.ID]*entry),
 		controller: make(map[session.ID]*client),
 		clients:    make(map[uint64]*client),

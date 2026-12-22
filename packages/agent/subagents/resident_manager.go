@@ -968,6 +968,12 @@ func (m *ResidentManager) Reconcile() []error {
 		}
 		childDir := filepath.Join(m.root, childID)
 		metadata, spec, reconcileErr := reconcileResidentJournalWithSpec(childDir)
+		// A purge may remove a child after the listing above.
+		if reconcileErr != nil {
+			if _, err := os.Lstat(childDir); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+		}
 		// Unknown journal versions cannot be resumed. Leave them on disk
 		// without reporting the same incompatibility at every host startup.
 		// Match the exact sentinel so a joined journal-close error is still
@@ -993,6 +999,10 @@ func (m *ResidentManager) Reconcile() []error {
 					errs = append(errs, fmt.Errorf("resident child %s: invalid terminal state", childID))
 					continue
 				}
+			}
+			// The owner may have been a purge that has since detached the child.
+			if _, err := os.Lstat(childDir); errors.Is(err, os.ErrNotExist) {
+				continue
 			}
 			state, updatedAt := foreign.State, foreign.UpdatedAt
 			if readErr != nil || state == "" {

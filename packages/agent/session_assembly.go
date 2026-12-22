@@ -175,6 +175,8 @@ type sessionAssembly struct {
 	transition sync.RWMutex
 	mu         sync.Mutex
 	sess       *core.Session
+	// requested is the transcript the launch asked for and did not open.
+	requested  string
 	baseline   int
 	fresh      bool
 	live       *core.Agent
@@ -402,12 +404,36 @@ func (a *sessionAssembly) openSession(ctx, life context.Context, spec session.Cr
 		}
 		a.sess = sess
 	}
+	if a.sess == nil {
+		a.requested = requestedTranscript(ctx, a.args, a.r.CWD)
+	}
 	a.timer.phase("session file open/resume", "fresh", a.fresh)
 	a.wireAgentPersist(ag, method)
 	a.next = ag
 	announceSession(a.extMgr, a.sess)
 	a.runtime.SetActiveSession(ctx, a.sess)
 	return nil
+}
+
+// requestedTranscript names the transcript args ask for, chosen as
+// openOrCreateSessionState does, for a launch that opens none. It is empty when
+// there is none or it cannot be identified. A relative --session is resolved
+// against the session's directory here, unlike by core.OpenSession, which
+// leaves it to the process's.
+func requestedTranscript(ctx context.Context, args Args, cwd string) string {
+	path := ""
+	switch {
+	case args.Session != "":
+		path = args.Session
+	case args.Continue:
+		path = core.LatestSession(agentSessionsRoot(config.ZutHome(), args), args.CWD)
+	case args.Resume && args.ResumeSessionID != "":
+		path, _ = core.FindManagedSessionByID(ctx, config.ZutHome(), args.ResumeSessionID)
+	}
+	if path != "" && !filepath.IsAbs(path) {
+		path = filepath.Join(cwd, path)
+	}
+	return path
 }
 
 func (a *sessionAssembly) attachQuestionAsker(reg core.Registry) {

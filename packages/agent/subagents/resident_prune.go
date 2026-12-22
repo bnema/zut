@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,28 @@ import (
 )
 
 var ErrPruneParentUnresolved = errors.New("parent session could not be verified")
+
+// ErrPruneKept matches the errors of Delete for a child that stopped being
+// eligible after the preview, including one that is already gone.
+var ErrPruneKept = errors.New("child kept")
+
+type pruneKeptError string
+
+func (e pruneKeptError) Error() string      { return string(e) }
+func (pruneKeptError) Is(target error) bool { return target == ErrPruneKept }
+
+// ErrPruneStale reports that what Delete checked changed before it could detach
+// the child. Delete checks again, then keeps the child.
+var ErrPruneStale error = pruneKeptError("changed while being checked")
+
+// ErrPruneIncomplete matches the errors of Delete for a child that was moved to
+// staging and could not be removed.
+var ErrPruneIncomplete = errors.New("detached child was not removed")
+
+// ErrPruneLeftover matches the Scan notices for staging entries left behind.
+var ErrPruneLeftover = errors.New("preserving staging entry")
+
+const pruneAttempts = 3
 
 // ResidentPruneCandidate is a read-only preview, not authorization to delete.
 type ResidentPruneCandidate struct {
@@ -29,13 +52,22 @@ type ResidentPruneCandidate struct {
 }
 
 // ResidentPruner checks age and parent activity both during preview and under
-// the existing journal lease. ParentActivity returns zero for a missing parent.
+// the existing journal lease. ParentActivity returns zero for a parent known to
+// be gone; ParentResolver provides it.
 type ResidentPruner struct {
 	Root           string
 	Cutoff         time.Time
 	ParentActivity func(string) (time.Time, error)
-	// RecheckParentActivity optionally verifies parent identity afresh before staging.
+	// Prepare optionally refreshes what the parent checks rely on, before each
+	// attempt to delete a child and outside Guard.
+	Prepare func(parentID string) error
+	// RecheckParentActivity optionally verifies parent identity afresh before
+	// staging. It runs inside Guard, so it should be cheap.
 	RecheckParentActivity func(string) (time.Time, error)
+	// Guard, when set, runs around the part of Delete that takes the lease,
+	// confirms the earlier checks and detaches the child. It keeps the child by
+	// returning without calling detach.
+	Guard func(parentID string, detach func() error) error
 }
 
 func (p ResidentPruner) openRoot() (*os.Root, os.FileInfo, error) {
@@ -60,7 +92,7 @@ func (p ResidentPruner) openRoot() (*os.Root, os.FileInfo, error) {
 
 // Scan never creates files or takes a lease. Busy children can appear in the
 // preview; they will be skipped during deletion.
-func (p ResidentPruner) Scan() ([]ResidentPruneCandidate, []error, error) {
+func (p ResidentPruner) Scan(ctx context.Context) ([]ResidentPruneCandidate, []error, error) {
 	root, info, err := p.openRoot()
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, nil
@@ -76,9 +108,12 @@ func (p ResidentPruner) Scan() ([]ResidentPruneCandidate, []error, error) {
 	var candidates []ResidentPruneCandidate
 	var notices []error
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		id := entry.Name()
 		if strings.HasPrefix(id, ".prune-") {
-			notices = append(notices, fmt.Errorf("preserving staging entry %q; inspect it manually", id))
+			notices = append(notices, fmt.Errorf("%w %q; inspect it manually", ErrPruneLeftover, id))
 			continue
 		}
 		parsed, err := uuid.Parse(id)
@@ -332,106 +367,222 @@ func prunableRecords(records []residentRecord, m ResidentMetadata) (ResidentChil
 	return spec, last, state, state == m.State || (m.State == ResidentStopped && residentSettled(state))
 }
 
-// Delete revalidates the preview under the existing owner.lock, then detaches
-// the directory from discovery before releasing the lease. Failed staging
-// operations leave the original or staged directory for manual inspection.
+// Delete revalidates the preview, then detaches the directory from discovery
+// under the existing owner.lock. The journal is read before the lease is taken;
+// under the lease its files must still be the ones that were read. Failed
+// staging operations leave the original or staged directory for manual
+// inspection.
 func (p ResidentPruner) Delete(ctx context.Context, c ResidentPruneCandidate) error {
-	if err := ctx.Err(); err != nil {
+	var finish func() error
+	var err error
+	for attempt := 1; ; attempt++ {
+		finish, err = p.attempt(ctx, c)
+		if finish != nil || attempt == pruneAttempts || !errors.Is(err, ErrPruneStale) {
+			break
+		}
+	}
+	if finish == nil {
 		return err
+	}
+	if cleanup := finish(); cleanup != nil {
+		return errors.Join(err, fmt.Errorf("%w: %w", ErrPruneIncomplete, cleanup))
+	}
+	return err
+}
+
+// attempt checks the child and, inside Guard, detaches it. finish is set once
+// the child is detached and removes it.
+func (p ResidentPruner) attempt(ctx context.Context, c ResidentPruneCandidate) (finish func() error, err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	parsed, err := uuid.Parse(c.ID)
 	if err != nil || parsed.String() != c.ID || c.rootInfo == nil || c.dirInfo == nil {
-		return errors.New("invalid prune candidate")
+		return nil, errors.New("invalid prune candidate")
 	}
 	root, info, err := p.openRoot()
 	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if finish == nil {
+			root.Close()
+		}
+	}()
+	if !os.SameFile(c.rootInfo, info) {
+		return nil, errors.New("subagents root changed")
+	}
+	dir, err := pruneChildDir(root, c)
+	if err != nil {
+		return nil, err
+	}
+	// Recorded before reading, so that any change during the read shows.
+	files, err := pruneFiles(root, c.ID)
+	if err != nil {
+		return nil, err
+	}
+	checked, err := p.inspect(root, c.ID, dir)
+	if err != nil || checked.ID == "" || !checked.UpdatedAt.Equal(c.UpdatedAt) || checked.State != c.State {
+		// Without the lease, another host may have been writing.
+		if now, filesErr := pruneFiles(root, c.ID); filesErr == nil && !maps.EqualFunc(files, now, samePruneFile) {
+			return nil, ErrPruneStale
+		}
+		if err != nil {
+			return nil, err
+		}
+		return nil, pruneKeptError("child changed or no longer eligible")
+	}
+	// Last, to leave as little time as possible before the final checks.
+	if p.Prepare != nil {
+		if err := p.Prepare(checked.parentID); err != nil {
+			return nil, err
+		}
+	}
+	detach := func() (err error) {
+		finish, err = p.detach(ctx, root, c, checked.parentID, files)
 		return err
 	}
-	defer root.Close()
-	if !os.SameFile(c.rootInfo, info) {
-		return errors.New("subagents root changed")
+	if p.Guard != nil {
+		err = p.Guard(checked.parentID, detach)
+	} else {
+		err = detach()
 	}
+	if finish == nil && err == nil {
+		err = pruneKeptError("child was not detached")
+	}
+	return finish, err
+}
+
+func pruneChildDir(root *os.Root, c ResidentPruneCandidate) (os.FileInfo, error) {
 	dir, err := root.Lstat(c.ID)
-	if err != nil || !dir.IsDir() || !os.SameFile(c.dirInfo, dir) {
-		return errors.New("child directory changed")
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && (!dir.IsDir() || !os.SameFile(c.dirInfo, dir))) {
+		return nil, pruneKeptError("child directory changed")
+	}
+	return dir, err
+}
+
+// pruneFiles records the entries of a child directory.
+func pruneFiles(root *os.Root, id string) (map[string]os.FileInfo, error) {
+	child, err := root.OpenRoot(id)
+	if err != nil {
+		return nil, err
+	}
+	defer child.Close()
+	entries, err := fs.ReadDir(child.FS(), ".")
+	if err != nil {
+		return nil, err
+	}
+	files := make(map[string]os.FileInfo, len(entries))
+	for _, entry := range entries {
+		info, err := child.Lstat(entry.Name())
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, ErrPruneStale
+		}
+		if err != nil {
+			return nil, err
+		}
+		files[entry.Name()] = info
+	}
+	return files, nil
+}
+
+func samePruneFile(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.Mode() == b.Mode() && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+// detach takes the lease, confirms the child is unchanged, moves it into a
+// private staging directory and releases the lease. finish removes what was
+// detached.
+func (p ResidentPruner) detach(ctx context.Context, root *os.Root, c ResidentPruneCandidate, parentID string, checked map[string]os.FileInfo) (finish func() error, err error) {
+	dir, err := pruneChildDir(root, c)
+	if err != nil {
+		return nil, err
 	}
 	name := filepath.Join(c.ID, residentLeaseName)
 	lockInfo, err := root.Lstat(name)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !lockInfo.Mode().IsRegular() {
-		return errors.New("owner.lock is not a regular file")
+		return nil, errors.New("owner.lock is not a regular file")
 	}
 	f, err := root.OpenFile(name, os.O_RDWR, 0)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	actual, err := f.Stat()
 	if err != nil || !os.SameFile(lockInfo, actual) {
 		f.Close()
-		return errors.New("owner.lock changed")
+		return nil, errors.New("owner.lock changed")
 	}
 	lease, err := flock.TryLockFile(f)
 	if errors.Is(err, flock.ErrBusy) {
-		return fmt.Errorf("in use: %w", ErrResidentLeaseBusy)
+		return nil, fmt.Errorf("in use: %w", ErrResidentLeaseBusy)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer lease.Close()
-	checked, err := p.inspect(root, c.ID, dir)
+	files, err := pruneFiles(root, c.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if checked.ID == "" || !checked.UpdatedAt.Equal(c.UpdatedAt) || checked.State != c.State {
-		return errors.New("child changed or no longer eligible")
+	if !maps.EqualFunc(checked, files, samePruneFile) {
+		return nil, ErrPruneStale
 	}
 	stage := ".prune-" + uuid.NewString()
 	if err := root.Mkdir(stage, 0o700); err != nil {
-		return err
+		return nil, err
 	}
-	defer root.Remove(stage) // only removes an empty staging directory
+	defer func() {
+		if finish == nil {
+			_ = root.Remove(stage) // only removes an empty staging directory
+		}
+	}()
 	current, err := root.Lstat(c.ID)
 	if err != nil || !current.IsDir() || !os.SameFile(dir, current) {
-		return errors.New("child directory changed before staging")
+		return nil, errors.New("child directory changed before staging")
 	}
 	currentLock, err := root.Lstat(name)
 	if err != nil || !os.SameFile(lockInfo, currentLock) {
-		return errors.New("owner.lock changed before staging")
+		return nil, errors.New("owner.lock changed before staging")
 	}
 	recheck := p.RecheckParentActivity
 	if recheck == nil {
 		recheck = p.ParentActivity
 	}
 	if recheck != nil {
-		at, err := recheck(checked.parentID)
+		at, err := recheck(parentID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if at.After(p.Cutoff) {
-			return errors.New("parent became recently active")
+			return nil, pruneKeptError("parent became recently active")
 		}
 	}
 	staged := filepath.Join(stage, c.ID)
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	// After detaching, finish cleanup even if cancellation arrives.
 	if err := root.Rename(c.ID, staged); err != nil {
-		return fmt.Errorf("cannot stage while holding lease (preserved): %w", err)
+		return nil, fmt.Errorf("cannot stage while holding lease (preserved): %w", err)
 	}
 	moved, err := root.Lstat(staged)
 	if err != nil || !moved.IsDir() || !os.SameFile(dir, moved) {
-		return fmt.Errorf("staged identity could not be verified; preserving %s", staged)
+		return nil, fmt.Errorf("%w: staged identity could not be verified; preserving %s", ErrPruneIncomplete, staged)
 	}
 	if err := lease.Close(); err != nil {
-		return fmt.Errorf("release lease; preserving %s: %w", staged, err)
+		return nil, fmt.Errorf("%w: release lease; preserving %s: %w", ErrPruneIncomplete, staged, err)
 	}
-	if err := cleanupPrunedDir(root, staged, dir); err != nil {
-		return fmt.Errorf("detached, cleanup incomplete at %s: %w", staged, err)
-	}
-	return nil
+	return func() error {
+		defer root.Close()
+		defer root.Remove(stage) // only removes an empty staging directory
+		if err := cleanupPrunedDir(root, staged, dir); err != nil {
+			return fmt.Errorf("cleanup of %s: %w", staged, err)
+		}
+		return nil
+	}, nil
 }
 
 func pruneAllowedFile(name string) bool {

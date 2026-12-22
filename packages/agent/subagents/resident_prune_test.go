@@ -41,6 +41,11 @@ func TestReconcileIgnoresPruneStaging(t *testing.T) {
 
 func oldResidentForPrune(t *testing.T, root string) string {
 	t.Helper()
+	return oldResidentForPruneOf(t, root, "parent")
+}
+
+func oldResidentForPruneOf(t *testing.T, root, parent string) string {
+	t.Helper()
 	id := uuid.NewString()
 	j, err := OpenResidentJournal(root, id)
 	if err != nil {
@@ -48,7 +53,7 @@ func oldResidentForPrune(t *testing.T, root string) string {
 	}
 	defer j.Close()
 	at := time.Now().Add(-8 * 24 * time.Hour)
-	spec := ResidentChildSpec{ID: id, SessionID: "child", ParentSessionID: "parent", InitialTurnID: "turn", Provider: "test", Model: "test"}
+	spec := ResidentChildSpec{ID: id, SessionID: "child", ParentSessionID: parent, InitialTurnID: "turn", Provider: "test", Model: "test"}
 	for _, r := range []residentRecord{
 		{Version: residentJournalVersion, Type: residentRecordAccepted, Time: at, Spec: &spec},
 		{Version: residentJournalVersion, Type: residentRecordTurnStarted, Time: at, TurnID: "turn"},
@@ -101,7 +106,7 @@ func TestPruneRechecksParentBeforeStaging(t *testing.T) {
 		}
 		return cutoff.Add(-time.Hour), nil
 	}}
-	candidates, notices, err := p.Scan()
+	candidates, notices, err := p.Scan(t.Context())
 	if err != nil || len(notices) != 0 || len(candidates) != 1 {
 		t.Fatalf("scan = %v, %v, %v", candidates, notices, err)
 	}
@@ -128,7 +133,7 @@ func TestPruneCancellationBeforeNextStaging(t *testing.T) {
 		}
 		return time.Time{}, nil
 	}}
-	candidates, notices, err := pruner.Scan()
+	candidates, notices, err := pruner.Scan(t.Context())
 	if err != nil || len(notices) != 0 || len(candidates) != 2 {
 		t.Fatalf("scan: %v, %v, %v", candidates, notices, err)
 	}
@@ -280,7 +285,7 @@ func TestResidentPrunerEligibility(t *testing.T) {
 			if kind == "replaced parent" {
 				p.RecheckParentActivity = func(string) (time.Time, error) { return time.Time{}, ErrPruneParentUnresolved }
 			}
-			candidates, _, err := p.Scan()
+			candidates, _, err := p.Scan(t.Context())
 			if err != nil || (len(candidates) == 1) != tc.preview {
 				t.Fatalf("preview = %v, error = %v", candidates, err)
 			}

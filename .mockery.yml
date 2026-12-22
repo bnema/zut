@@ -103,6 +103,14 @@ packages:
           dir: packages/agent/session
           pkgname: session
           filename: interSeam_mock_test.go
+  github.com/bnema/zut/packages/agent:
+    interfaces:
+      openSessionGate:
+        config:
+          dir: packages/agent
+          pkgname: agent
+          filename: openSessionGate_mock_test.go
+          structname: mockOpenSessionGate
   github.com/bnema/zut/packages/agent/tools:
     interfaces:
       SessionDirectory:
@@ -127,6 +135,12 @@ packages:
           structname: mockFinderSource
   github.com/bnema/zut/packages/agent/daemon:
     interfaces:
+      Reconciler:
+        config:
+          dir: packages/agent/daemon
+          pkgname: daemon
+          filename: reconciler_mock_test.go
+          structname: mockReconciler
       BotFactory:
         config:
           dir: packages/agent/daemon

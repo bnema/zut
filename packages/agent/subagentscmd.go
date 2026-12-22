@@ -8,14 +8,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/bnema/zut/packages/agent/config"
 	"github.com/bnema/zut/packages/agent/daemon"
 	"github.com/bnema/zut/packages/agent/subagents"
-	"github.com/bnema/zut/packages/core"
-	"github.com/google/uuid"
 )
 
 const subagentsOfflineWarning = "Stop ALL zut processes using this ZUT_HOME (including standalone and older ones) and keep them stopped until prune finishes."
@@ -32,7 +29,11 @@ Usage: zut subagents prune [--older-than AGE] [--dry-run | -y | --yes]
 
 Destructive prune requires an offline ZUT_HOME.
 ` + subagentsOfflineWarning + `
-Recently modified or unresolved parent sessions and protected children are preserved.
+Forks and hidden /session tree branches count as activity of their parent session.
+Recently active or unresolved parent sessions and protected children are preserved.
+A recently modified unreadable session file preserves the children of all session
+parents. While any session file is unreadable, so does recent activity in a session
+whose parent has no session file.
 Preview candidates may be skipped after rechecking under the ownership lease.
 Confirmation reads a full line from stdin; EOF declines. Scripts should use --yes.`
 
@@ -128,57 +129,18 @@ func runSubagentsPrune(ctx context.Context, home string, opts subagentsPruneOpti
 	if err != nil {
 		return err
 	}
-	type parentFile struct {
-		path string
-		info os.FileInfo
-	}
-	paths := make(map[string]parentFile)
-	unresolved := 0
+	// Offline, so no live host still owns a sessionless parent.
+	parents := subagents.NewParentResolver(home, cutoff)
+	parents.SessionlessAbsent = true
 	defer func() {
-		if unresolved != 0 {
-			_, err := fmt.Fprintf(errOut, "warning: preserved %d child check(s) with unresolved parent sessions\n", unresolved)
+		if parents.Unresolved != 0 {
+			_, err := fmt.Fprintf(errOut, "warning: preserved %d child check(s) with unresolved parent sessions\n", parents.Unresolved)
 			runErr = errors.Join(runErr, err)
 		}
 	}()
-	parentActivity := func(id string, fresh bool) (time.Time, error) {
-		if suffix, ok := strings.CutPrefix(id, residentRuntimeScopePrefix); ok {
-			if parsed, err := uuid.Parse(suffix); err == nil && parsed.String() == suffix {
-				return time.Time{}, nil
-			}
-		}
-		unverified := func() (time.Time, error) {
-			unresolved++
-			return time.Time{}, subagents.ErrPruneParentUnresolved
-		}
-		previous, known := paths[id]
-		path := previous.path
-		if !known || fresh {
-			var err error
-			path, err = core.FindManagedSessionByID(ctx, home, id)
-			if err != nil || path == "" || (known && path != previous.path) {
-				return unverified()
-			}
-		}
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() || (known && !os.SameFile(previous.info, info)) {
-			return unverified()
-		}
-		// Verify the opened file's header too: an in-place rewrite can keep
-		// the same inode, and lookup and stat are separate operations.
-		if !known || fresh {
-			if err := core.VerifySessionHeaderID(path, info, id); err != nil {
-				return unverified()
-			}
-			paths[id] = parentFile{path, info}
-		}
-		return info.ModTime(), nil
-	}
-	pruner := subagents.ResidentPruner{
-		Root: filepath.Join(home, "subagents"), Cutoff: cutoff,
-		ParentActivity:        func(id string) (time.Time, error) { return parentActivity(id, false) },
-		RecheckParentActivity: func(id string) (time.Time, error) { return parentActivity(id, true) },
-	}
-	candidates, notices, err := pruner.Scan()
+	pruner := subagents.ResidentPruner{Root: filepath.Join(home, "subagents"), Cutoff: cutoff}
+	parents.Bind(ctx, &pruner)
+	candidates, notices, err := pruner.Scan(ctx)
 	for _, notice := range notices {
 		if _, writeErr := fmt.Fprintf(errOut, "warning: %v\n", notice); writeErr != nil {
 			return writeErr

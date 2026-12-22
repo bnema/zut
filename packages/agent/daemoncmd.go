@@ -160,6 +160,8 @@ type daemonServerOptions struct {
 	Started time.Time
 	// Ready is closed once the daemon listens and startup cleanup finishes.
 	Ready chan<- struct{}
+	// purgeGate defaults to the daemon.
+	purgeGate openSessionGate
 }
 
 // daemonServer is the persistent scheduler, session factory and daemon of
@@ -170,6 +172,11 @@ type daemonServer struct {
 	opts    daemon.Options
 	ready   chan<- struct{}
 	started time.Time
+
+	home      string
+	purgeGate openSessionGate
+	// purgeDone closes when the startup purge goroutine has ended.
+	purgeDone chan struct{}
 }
 
 func newDaemonServer(o daemonServerOptions) (*daemonServer, error) {
@@ -185,7 +192,12 @@ func newDaemonServer(o daemonServerOptions) (*daemonServer, error) {
 	d := daemon.New(f)
 	f.dir = d
 	opts := daemon.Options{SocketPath: o.SocketPath, Home: o.Home, IdleGC: o.IdleGC, Version: o.Version, Logger: o.Logger}
-	return &daemonServer{factory: f, daemon: d, opts: opts, ready: o.Ready, started: o.Started}, nil
+	gate := o.purgeGate
+	if gate == nil {
+		gate = d
+	}
+	return &daemonServer{factory: f, daemon: d, opts: opts, ready: o.Ready, started: o.Started,
+		home: o.Home, purgeGate: gate, purgeDone: make(chan struct{})}, nil
 }
 
 // run serves until ctx ends or a client stops the daemon, then returns once
@@ -214,6 +226,15 @@ func (s *daemonServer) run(ctx context.Context) error {
 			s.factory.log.Error("scheduler stopped", "err", err)
 		}
 	}()
+	// One purge of stale sub-agent journals per daemon start, once a session
+	// is open; nothing stays behind once the pass ends.
+	purgeCtx, stopPurge := context.WithCancel(context.Background())
+	go func() {
+		defer close(s.purgeDone)
+		s.purgeOnce(purgeCtx)
+	}()
+	stopPurgeWatch := context.AfterFunc(ctx, stopPurge)
+	defer stopPurgeWatch()
 	// A signal (ctx) is the daemon stop path owned here; a client
 	// daemon_stop is covered by sessionFactory.registered, since shutdown
 	// keeps sessions registered while closing them.
@@ -222,11 +243,37 @@ func (s *daemonServer) run(ctx context.Context) error {
 	runErr := s.daemon.Run(ctx, opts)
 	s.factory.beginStop()
 	stopSched()
+	stopPurge()
 	<-schedDone
+	<-s.purgeDone
 	s.factory.wait()
 	// Sessions released their shared MCP servers during cleanup; stop them.
 	s.factory.closePool()
 	return runErr
+}
+
+// purgeOnce waits for the first session, then runs the automatic purge.
+func (s *daemonServer) purgeOnce(ctx context.Context) {
+	afterFirstSession(ctx, s.daemon.SessionOpened(), s.daemon.Reconciled, s.purge)
+}
+
+// purge runs the automatic purge and logs its counts.
+func (s *daemonServer) purge(ctx context.Context) {
+	summary := purgeStaleResidents(ctx, s.home, s.purgeGate)
+	// Children of deleted sessions are kept on every start: not news alone.
+	report := summary
+	report.missing = 0
+	if report == (purgeSummary{}) {
+		return
+	}
+	level := slog.LevelInfo
+	if summary.failed > 0 {
+		level = slog.LevelWarn
+	}
+	s.factory.log.Log(ctx, level, "purge stale sub-agent journals",
+		"deleted", summary.deleted, "failed", summary.failed,
+		"kept_unverified", summary.unverified,
+		"kept_parent_missing", summary.missing, "leftover_staging", summary.leftover)
 }
 
 // stop begins a graceful daemon stop (as a signal would).

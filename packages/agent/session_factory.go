@@ -148,6 +148,9 @@ func (f *sessionFactory) build(ctx context.Context, spec session.CreateSpec, opt
 	}
 	ctrl := session.NewControllerWithOptions(ctx, deps, opts)
 	h := &factoryHandle{Controller: ctrl, f: f, id: opts.ID, cleanup: cleanup, done: make(chan struct{}), preOutput: preOutput}
+	if store, ok := deps.SessionStore.(sessionFileStore); ok {
+		h.reconciled, h.requested = store.a.reloadDone, store.a.requested
+	}
 	confirmer, asker := ctrl.HookBindings()
 	err = BindSessionHooks(deps, ctrl.ExtensionHooks(), confirmer, asker)
 	if err == nil {
@@ -241,7 +244,17 @@ type factoryHandle struct {
 	// preOutput is zutfile entry.pre shell output, returned once in the
 	// create response (see daemon.PreOutputSource).
 	preOutput string
+	// reconciled and requested back daemon.Reconciler and
+	// daemon.TranscriptRequester.
+	reconciled <-chan struct{}
+	requested  string
 }
+
+// Reconciled implements daemon.Reconciler.
+func (h *factoryHandle) Reconciled() <-chan struct{} { return h.reconciled }
+
+// RequestedTranscript implements daemon.TranscriptRequester.
+func (h *factoryHandle) RequestedTranscript() string { return h.requested }
 
 // PreOutput implements daemon.PreOutputSource. It returns the output once
 // and clears it; the daemon calls it under opMu right after Create.

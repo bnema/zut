@@ -20,7 +20,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const residentRuntimeScopePrefix = "runtime:"
+const residentRuntimeScopePrefix = subagents.RuntimeScopePrefix
 
 // subagentRuntime owns the manager-facing runtime assembled around a host
 // session. Every injected manager tool shares the same resident manager,

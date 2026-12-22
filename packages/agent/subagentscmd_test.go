@@ -340,7 +340,7 @@ func TestSubagentsPruneReportsCountOnSecondChildCancellation(t *testing.T) {
 		}
 		return time.Time{}, nil
 	}}
-	candidates, notices, err := pruner.Scan()
+	candidates, notices, err := pruner.Scan(t.Context())
 	if err != nil || len(notices) != 0 || len(candidates) != 2 {
 		t.Fatalf("scan: %v / %v / %v", candidates, notices, err)
 	}
@@ -359,6 +359,64 @@ func TestSubagentsPruneReportsCountOnSecondChildCancellation(t *testing.T) {
 	entries, err := os.ReadDir(root)
 	if err != nil || len(entries) != 1 || entries[0].Name() != candidates[1].ID {
 		t.Fatalf("remaining: %v / %v", entries, err)
+	}
+}
+
+func TestSubagentsPruneCountsForkActivity(t *testing.T) {
+	old := time.Now().Add(-8 * 24 * time.Hour)
+	home := t.TempDir()
+	cwd := t.TempDir()
+	parent, err := core.NewSession(home, cwd, "test", "test-model", "test-version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := parent.AppendMessage(provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "hello"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := parent.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.ForkSessionToCWD(t.Context(), parent.Path, home, cwd, "test-version"); err != nil {
+		t.Fatal(err)
+	}
+	ageSession(t, parent.Path, old)
+	writeCLIPruneChild(t, filepath.Join(home, "subagents"), parent.ID)
+	opts, _ := parseSubagentsPruneOptions([]string{"--dry-run"})
+	var out, warnings bytes.Buffer
+	if err := runSubagentsPrune(t.Context(), home, opts, strings.NewReader(""), &out, &warnings); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "0 candidate(s)") {
+		t.Fatalf("recent fork did not keep the child: %q / %q", out.String(), warnings.String())
+	}
+}
+
+// ageSession dates a session file, header included, to at.
+func ageSession(t *testing.T, path string, at time.Time) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, rows, _ := bytes.Cut(data, []byte("\n"))
+	var row map[string]any
+	if err := json.Unmarshal(header, &row); err != nil {
+		t.Fatal(err)
+	}
+	meta, ok := row["meta"].(map[string]any)
+	if !ok {
+		t.Fatalf("no session header in %s", path)
+	}
+	meta["started"] = at.UTC()
+	header, err = json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(append(header, '\n'), rows...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -428,9 +486,7 @@ func TestSubagentsPruneRechecksParentThroughManagedStore(t *testing.T) {
 				t.Fatal(err)
 			}
 			parent := session.Path
-			if err := os.Chtimes(parent, old, old); err != nil {
-				t.Fatal(err)
-			}
+			ageSession(t, parent, old)
 			meta, err := core.ManagedSessionMeta(t.Context(), home, parent)
 			if err != nil || meta.ID != session.ID {
 				t.Fatalf("parent meta = %+v, %v", meta, err)
