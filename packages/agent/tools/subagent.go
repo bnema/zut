@@ -46,6 +46,10 @@ const subagentSchema = `{
       "enum": ["spawn", "status", "stop", "resume", "interrupt"],
       "description": "One action per call. spawn delegates a new resident sub-agent. status reads bounded state for one child, including its current live activity and pending follow-ups, or lists the current set. resume sends an existing child a follow-up, keeping its session context; by default it steers a running child mid-turn, and it can wait for the answering turn. interrupt cancels only the child's running turn and keeps the child and its context, so a later resume can ask it to wrap up. stop terminates a stuck child."
     },
+    "title": {
+      "type": "string",
+      "description": "What the sub-agent will do, in a few words in the user's language. Shown to the user; the child does not receive it. Only valid when action is spawn."
+    },
     "task": {
       "type": "string",
       "description": "The full task description for the sub-agent. Assign a concrete, bounded scope and explicit ownership that does not overlap other active work. Be specific: the child normally has the main agent's built-in tools, including lsp when enabled, but a selected profile can restrict its tools; it starts with NO context from this conversation. Shared isolation uses this working directory; worktree isolation captures a patch without merging it. Required when action is spawn."
@@ -117,7 +121,7 @@ const subagentSchema = `{
 // the selected action, or by no action, is forwarded; a field owned by another
 // action is rejected before dispatch.
 var subagentActionFields = map[string][]string{
-	SubagentActionSpawn:     {"task", "agent", "model", "provider", "reasoning", "fast_mode", "required", "wait", "isolation"},
+	SubagentActionSpawn:     {"title", "task", "agent", "model", "provider", "reasoning", "fast_mode", "required", "wait", "isolation"},
 	SubagentActionStatus:    {"agent_id", "include_result", "watch"},
 	SubagentActionStop:      {"agent_id"},
 	SubagentActionResume:    {"agent_id", "prompt", "mode", "wait"},

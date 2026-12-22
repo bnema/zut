@@ -83,6 +83,46 @@ func TestExtractPartialStringField(t *testing.T) {
 			wantOK:    false,
 			wantDone:  false,
 		},
+		{
+			name:      "whitespace around colon",
+			raw:       "{\n \"content\" \t:\n \"hello",
+			field:     "content",
+			wantValue: "hello",
+			wantOK:    true,
+			wantDone:  false,
+		},
+		{
+			name:      "string value is not a key",
+			raw:       `{"action":"spawn","task":"title","title" : "Actual`,
+			field:     "title",
+			wantValue: "Actual",
+			wantOK:    true,
+			wantDone:  false,
+		},
+		{
+			name:      "field name only in value",
+			raw:       `{"task":"title"}`,
+			field:     "title",
+			wantValue: "",
+			wantOK:    false,
+			wantDone:  false,
+		},
+		{
+			name:      "escaped quote in value is not a key",
+			raw:       `{"task":"escaped \" , \"title\": \"fake","title":"real`,
+			field:     "title",
+			wantValue: "real",
+			wantOK:    true,
+			wantDone:  false,
+		},
+		{
+			name:      "nested key remains supported",
+			raw:       `{"outer":{"title" : "nested`,
+			field:     "title",
+			wantValue: "nested",
+			wantOK:    true,
+			wantDone:  false,
+		},
 	}
 
 	for _, c := range cases {
@@ -143,6 +183,7 @@ func TestExtractLastStringField(t *testing.T) {
 		{"key without value yet", "newText", `{"edits":[{"oldText":"a","newText":`, "", false, false, 1},
 		{"complete", "newText", `{"edits":[{"oldText":"a","newText":"b"}]`, "b", true, true, 1},
 		{"last of several, escaped", "a", `{"a":"1","a":"two\tx`, "two\tx", true, false, 2},
+		{"whitespace and value are not occurrences", "title", `{"task":"title","title" : "first","other":"title","title":"second`, "second", true, false, 2},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

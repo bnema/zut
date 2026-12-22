@@ -62,7 +62,7 @@ func TestSubagentFacadeNameAndSchema(t *testing.T) {
 		t.Fatalf("required = %v, want [action]", schema.Required)
 	}
 	for _, field := range []string{
-		"action", "task", "agent", "model", "provider", "reasoning", "fast_mode",
+		"action", "title", "task", "agent", "model", "provider", "reasoning", "fast_mode",
 		"required", "wait", "isolation", "agent_id", "include_result", "watch", "prompt", "mode",
 	} {
 		if _, ok := schema.Properties[field]; !ok {
@@ -112,6 +112,7 @@ func TestSubagentFacadeSchemaCoversActionFields(t *testing.T) {
 // appear here, and vice versa, so the merged schema cannot advertise an
 // action-owned field as unconditionally valid.
 var subagentActionAnnotation = map[string]string{
+	"title":          "Only valid when action is spawn.",
 	"task":           "Required when action is spawn.",
 	"agent":          "Only valid when action is spawn.",
 	"model":          "Only valid when action is spawn.",
@@ -291,28 +292,39 @@ func TestSubagentFacadeDispatchesToOwningAction(t *testing.T) {
 // action owns still reaches the sub-tool and is rejected by its strict decoder.
 func TestSubagentFacadeRejectsForeignFieldsAndKeepsUnknownOnes(t *testing.T) {
 	facade := allActionsFacade(t)
-	result, err := facade.Execute(context.Background(), json.RawMessage(`{"action":"stop","agent_id":"nope","wait":5}`), nil)
-	if err != nil {
-		t.Fatalf("unexpected host error: %v", err)
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "wait on stop", raw: `{"action":"stop","agent_id":"nope","wait":5}`,
+			want: "subagent: wait is not valid for action stop; it belongs to the resume, spawn actions",
+		},
+		{
+			name: "wait on status", raw: `{"action":"status","wait":5}`,
+			want: "subagent: wait is not valid for action status; it belongs to the resume, spawn actions",
+		},
+		{
+			name: "agent id on spawn", raw: `{"action":"spawn","task":"t","agent_id":"child"}`,
+			want: "subagent: agent_id is not valid for action spawn; it belongs to the interrupt, resume, status, stop actions",
+		},
+		{
+			name: "display title on status", raw: `{"action":"status","title":"Review the change"}`,
+			want: "subagent: title is not valid for action status; it belongs to action spawn",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := facade.Execute(context.Background(), json.RawMessage(tc.raw), nil)
+			if err != nil {
+				t.Fatalf("unexpected host error: %v", err)
+			}
+			if !result.IsError || facadeResultText(t, result) != tc.want {
+				t.Fatalf("foreign field result = %#v, want %q", result, tc.want)
+			}
+		})
 	}
-	if !result.IsError || facadeResultText(t, result) != "subagent: wait is not valid for action stop; it belongs to the resume, spawn actions" {
-		t.Fatalf("foreign field result = %#v", result)
-	}
-	result, err = facade.Execute(context.Background(), json.RawMessage(`{"action":"status","wait":5}`), nil)
-	if err != nil {
-		t.Fatalf("unexpected host error: %v", err)
-	}
-	if !result.IsError || facadeResultText(t, result) != "subagent: wait is not valid for action status; it belongs to the resume, spawn actions" {
-		t.Fatalf("status foreign field result = %#v", result)
-	}
-	result, err = facade.Execute(context.Background(), json.RawMessage(`{"action":"spawn","task":"t","agent_id":"child"}`), nil)
-	if err != nil {
-		t.Fatalf("unexpected host error: %v", err)
-	}
-	if !result.IsError || facadeResultText(t, result) != "subagent: agent_id is not valid for action spawn; it belongs to the interrupt, resume, status, stop actions" {
-		t.Fatalf("multi-owner foreign field result = %#v", result)
-	}
-	_, err = facade.Execute(context.Background(), json.RawMessage(`{"action":"stop","agent_id":"nope","bogus":1}`), nil)
+	_, err := facade.Execute(context.Background(), json.RawMessage(`{"action":"stop","agent_id":"nope","bogus":1}`), nil)
 	if err == nil || !strings.Contains(err.Error(), "unknown field") {
 		t.Fatalf("unknown field error = %v", err)
 	}

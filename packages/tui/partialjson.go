@@ -18,13 +18,17 @@ import "strings"
 // A production-grade JSON parser would be overkill for this use
 // case; we only care about extracting one field incrementally.
 func ExtractPartialStringField(raw, field string) (value string, ok, done bool) {
-	needle := "\"" + field + "\":"
-	idx := strings.Index(raw, needle)
-	if idx < 0 {
+	if !strings.Contains(raw, "\""+field+"\"") {
 		return "", false, false
 	}
-	// Skip over the key and any whitespace up to the opening quote.
-	rest := raw[idx+len(needle):]
+	valueAt, found := findPartialStringKey(raw, field)
+	if !found {
+		return "", false, false
+	}
+	return extractPartialStringValue(raw[valueAt:])
+}
+
+func extractPartialStringValue(rest string) (value string, ok, done bool) {
 	j := 0
 	for j < len(rest) && (rest[j] == ' ' || rest[j] == '\t' || rest[j] == '\n' || rest[j] == '\r') {
 		j++
@@ -109,25 +113,87 @@ func ExtractPartialStringField(raw, field string) (value string, ok, done bool) 
 // does, plus the 1-indexed occurrence number of that key (0 when the key
 // has not appeared yet).
 func ExtractLastStringField(raw, field string) (value string, ok, done bool, idx int) {
-	needle := "\"" + field + "\":"
-	last := strings.LastIndex(raw, needle)
-	if last < 0 {
+	if !strings.Contains(raw, "\""+field+"\"") {
 		return "", false, false, 0
 	}
-	idx = strings.Count(raw[:last], needle) + 1
-	suffix := raw[last+len(needle):]
-	j := 0
-	for j < len(suffix) && (suffix[j] == ' ' || suffix[j] == '\t' || suffix[j] == '\n' || suffix[j] == '\r') {
-		j++
+	valueAt, count := findLastPartialStringKey(raw, field)
+	if count == 0 {
+		return "", false, false, 0
 	}
-	if j >= len(suffix) || suffix[j] != '"' {
-		return "", false, false, idx
+	value, ok, done = extractPartialStringValue(raw[valueAt:])
+	return value, ok, done, count
+}
+
+// findPartialStringKey returns the value offset after the first real key's
+// colon. A quoted string value equal to field is not a key and is never matched.
+func findPartialStringKey(raw, field string) (int, bool) {
+	valueAt, _ := scanPartialStringKeys(raw, field, true)
+	return valueAt, valueAt != 0
+}
+
+// findLastPartialStringKey returns the value offset after the last real key
+// and the number of real keys found, without retaining every occurrence.
+func findLastPartialStringKey(raw, field string) (valueAt, count int) {
+	return scanPartialStringKeys(raw, field, false)
+}
+
+// scanPartialStringKeys scans real keys named field. In first-only mode it
+// stops at the first match; otherwise it retains just the last offset and count.
+func scanPartialStringKeys(raw, field string, firstOnly bool) (valueAt, count int) {
+	needle := "\"" + field + "\""
+	inString, escaped := false, false
+	keyPosition := false
+	for idx := 0; idx < len(raw); idx++ {
+		c := raw[idx]
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '{', ',':
+			keyPosition = true
+			continue
+		case ' ', '\t', '\r', '\n':
+			continue
+		case '"':
+			if keyPosition && strings.HasPrefix(raw[idx:], needle) {
+				pos := idx + len(needle)
+				for pos < len(raw) && isPartialJSONSpace(raw[pos]) {
+					pos++
+				}
+				if pos < len(raw) && raw[pos] == ':' {
+					valueAt = pos + 1
+					count++
+					if firstOnly {
+						return valueAt, count
+					}
+					idx = pos
+					keyPosition = false
+					continue
+				}
+			}
+			inString = true
+			keyPosition = false
+			continue
+		default:
+			keyPosition = false
+		}
 	}
-	// Reuse the single-field extractor by feeding it a synthetic
-	// {"<field>":...} wrapper so all its escape handling stays in
-	// one place.
-	value, ok, done = ExtractPartialStringField("{"+needle+suffix[j:], field)
-	return value, ok, done, idx
+	return valueAt, count
+}
+
+func isPartialJSONSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n'
 }
 
 // LiveEdit is the edit currently streaming in an `edit` call's args.

@@ -3,9 +3,12 @@ package modes
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mattn/go-runewidth"
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
@@ -214,6 +217,259 @@ func TestBtwDialogRendersForkToolTurn(t *testing.T) {
 	}
 	if cursorRow, _ := d.CursorPos(paneWidth); cursorRow != len(rows)-3 {
 		t.Fatalf("cursor row = %d, want editor row %d after tool spacing change", cursorRow, len(rows)-3)
+	}
+}
+
+func TestBtwDialogBlockSpacingAndCursor(t *testing.T) {
+	tool := tui.ToolCallView{ID: "tool", Name: "bash", Args: "printf hello", RawJSONBuf: `{"command":"printf hello"}`, Result: "hello\n", Done: true}
+	spin := newSpinner(tui.Dark)
+	spin.Start()
+	tests := []struct {
+		name        string
+		turns       []btwTurn
+		note        string
+		loading     bool
+		spin        *spinner
+		editorValue string
+		cursorRow   int
+		cursorCol   int
+	}{
+		{name: "empty dialog"},
+		{name: "tool only", turns: []btwTurn{{User: "question", Tools: []tui.ToolCallView{tool}}}},
+		{name: "tool then spinner", turns: []btwTurn{{User: "question", Tools: []tui.ToolCallView{tool}}}, loading: true, spin: spin},
+		{name: "tool then next turn", turns: []btwTurn{{User: "question", Tools: []tui.ToolCallView{tool}}, {User: "next"}}},
+		{name: "tool then error", turns: []btwTurn{{User: "question", Tools: []tui.ToolCallView{tool}, Err: "failed"}}},
+		{name: "tool then assistant then error", turns: []btwTurn{{User: "question", Tools: []tui.ToolCallView{tool}, Assistant: "partial", Err: "failed"}}},
+		{name: "note above existing turns", turns: []btwTurn{{User: "question", Tools: []tui.ToolCallView{tool}}}, note: "private note"},
+		{
+			name: "wrapping multiline note and wrapped editor cursor", turns: []btwTurn{{User: "question", Tools: []tui.ToolCallView{tool}}},
+			note:        "first line of a private note that wraps across several rows\nsecond line of the note",
+			editorValue: "first editor line that wraps at this narrow width\nsecond editor line with the cursor at its end",
+			cursorRow:   1, cursorCol: len("second editor line with the cursor at its end"),
+		},
+		{name: "loading without spinner", turns: []btwTurn{{User: "question", Tools: []tui.ToolCallView{tool}}}, loading: true},
+		{name: "parallel tools", turns: []btwTurn{{User: "question", Tools: []tui.ToolCallView{tool, {ID: "tool-2", Name: "bash", Args: "printf again", RawJSONBuf: `{"command":"printf again"}`, Result: "again\n", Done: true}}}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := &btwDialog{
+				active: true, theme: tui.Dark, toolView: &tui.View{Theme: tui.Dark},
+				editor: tui.NewEditor(""), turns: tt.turns, note: tt.note,
+				loading: tt.loading, spin: tt.spin,
+			}
+			width := 80
+			if tt.editorValue != "" {
+				width = 40
+			}
+			d.editor.SetValue(tt.editorValue)
+			d.editor.CursorR = tt.cursorRow
+			d.editor.CursorC = tt.cursorCol
+			rows := padDialogFrame(d.Render(tui.Dark, width))
+			for idx := 1; idx < len(rows); idx++ {
+				if btwBlankRow(rows[idx]) && btwBlankRow(rows[idx-1]) {
+					t.Fatalf("consecutive blank rows at %d:\n%q", idx, rows)
+				}
+				// Bubbles and tool headers start right after a separator.
+				plain := stripANSIBytes(rows[idx])
+				bubbleTop := strings.TrimSpace(plain) == "▌" && idx+1 < len(rows) && strings.Contains(stripANSIBytes(rows[idx+1]), "▌ question")
+				if (bubbleTop || strings.Contains(plain, "▌ bash printf")) && !btwBlankRow(rows[idx-1]) {
+					t.Fatalf("block at %d has no blank row above it:\n%q", idx, rows)
+				}
+			}
+			cursorRow, cursorCol := d.CursorPos(width)
+			d.configureEditorLocked(tui.Dark)
+			editorRows, editorVisualRow, editorVisualCol := d.editor.Render(width - 2)
+			editorRow := -1
+			for idx := 0; idx+len(editorRows) <= len(rows); idx++ {
+				matched := true
+				for editorIdx, editorLine := range editorRows {
+					if rows[idx+editorIdx] != "  "+editorLine {
+						matched = false
+						break
+					}
+				}
+				if matched {
+					editorRow = idx
+					break
+				}
+			}
+			if editorRow < 0 {
+				t.Fatalf("editor rows not found in real padded render:\n%q", rows)
+			}
+			wantRow, wantCol := editorRow+editorVisualRow, editorVisualCol+2
+			if cursorRow != wantRow || cursorCol != wantCol {
+				t.Fatalf("cursor = (%d, %d), want editor position (%d, %d):\n%q", cursorRow, cursorCol, wantRow, wantCol, rows)
+			}
+			if tt.editorValue != "" {
+				if sourceRows := strings.Count(tt.editorValue, "\n") + 1; len(editorRows) <= sourceRows || editorVisualRow <= tt.cursorRow {
+					t.Fatalf("editor fixture did not wrap: %d rows, cursor row %d", len(editorRows), editorVisualRow)
+				}
+				if noteRows := wrapDialogTextRows("  "+tt.note, width); len(noteRows) <= strings.Count(tt.note, "\n")+1 {
+					t.Fatalf("note fixture did not wrap: %q", noteRows)
+				}
+			}
+		})
+	}
+}
+
+func btwPlainRows(rows []string) []string {
+	plain := make([]string, len(rows))
+	for idx, row := range rows {
+		plain[idx] = stripANSIBytes(row)
+	}
+	return plain
+}
+
+func TestBtwDialogSanitizesRemoteTextAndClipsRows(t *testing.T) {
+	const width = 40
+	d := &btwDialog{
+		active: true, theme: tui.Dark, toolView: &tui.View{Theme: tui.Dark},
+		editor: tui.NewEditor(""), loading: true, spin: newSpinner(tui.Dark),
+		note:  "note\x1b[2J\x1b[999;999H\x1b]0;title\x07\x00\nkept",
+		turns: []btwTurn{{User: "question", Err: "error\nred\x1b[?25l\x01\nnext"}},
+	}
+	rows := d.Render(tui.Dark, width)
+	for idx, row := range rows {
+		for _, forbidden := range []string{"\x1b[2J", "\x1b[999;999H", "\x1b[?25l"} {
+			if strings.Contains(row, forbidden) {
+				t.Fatalf("raw row %d retained forbidden CSI %q: %q", idx, forbidden, row)
+			}
+		}
+		if strings.ContainsAny(row, "\x00\x01\x07") {
+			t.Fatalf("row %d retained a control character: %q", idx, row)
+		}
+		// Raw input escapes are gone; only this renderer's ANSI CSI styling
+		// may remain. OSC sequences from note/error must never reach output.
+		if strings.Contains(row, "\x1b]") {
+			t.Fatalf("row %d retained an OSC escape: %q", idx, row)
+		}
+		plain := stripANSIBytes(row)
+		if strings.Contains(plain, "Preparing request") || strings.Contains(plain, "ask anything") {
+			if got := runewidth.StringWidth(plain); got > width {
+				t.Fatalf("spinner/hint row %d width = %d, want <= %d: %q", idx, got, width, row)
+			}
+		}
+	}
+	plain := btwPlainRows(rows)
+	joined := strings.Join(plain, "\n")
+	for _, want := range []string{"note", "kept", "error", "red", "next"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("sanitized output lost %q:\n%s", want, joined)
+		}
+	}
+	var noteRows, errorRows bool
+	for idx := 0; idx+1 < len(plain); idx++ {
+		if strings.Contains(plain[idx], "note") && strings.Contains(plain[idx+1], "kept") {
+			noteRows = true
+		}
+		if strings.Contains(plain[idx], "error") && strings.Contains(plain[idx+1], "red") {
+			errorRows = true
+		}
+	}
+	if !noteRows || !errorRows {
+		t.Fatalf("sanitization did not preserve multiline text:\n%s", joined)
+	}
+	if strings.Contains(joined, "[2J") || strings.Contains(joined, "[999;999H") || strings.Contains(joined, "[?25l") || strings.Contains(joined, "title") {
+		t.Fatalf("escape payload leaked into output:\n%s", joined)
+	}
+}
+
+func TestBtwDialogClipsEmptyHint(t *testing.T) {
+	const width = 24
+	d := &btwDialog{active: true, theme: tui.Dark, toolView: &tui.View{Theme: tui.Dark}, editor: tui.NewEditor("")}
+	rows := d.Render(tui.Dark, width)
+	if len(rows) < 2 || !strings.Contains(stripANSIBytes(rows[1]), "ask anything") {
+		t.Fatalf("empty-dialog hint not found: %q", rows)
+	}
+	if got := runewidth.StringWidth(stripANSIBytes(rows[1])); got > width {
+		t.Fatalf("hint width = %d, want <= %d: %q", got, width, rows[1])
+	}
+}
+
+func TestBtwDialogStoresPlanUpdatesCopyOnWrite(t *testing.T) {
+	view := &tui.View{Theme: tui.Dark}
+	explanation := "old"
+	view.PlanUpdates = map[string]core.PlanUpdate{"existing": {Explanation: &explanation}}
+	d := &btwDialog{active: true, generation: 1, toolView: view, turns: []btwTurn{{User: "plan", Tools: []tui.ToolCallView{{ID: "plan-call", Name: "plan", Args: "raw plan", RawJSONBuf: `{"plan":[{"step":"raw plan"}]}`, Done: true}}}}}
+	previous := view.PlanUpdates
+	update := core.PlanUpdate{Plan: []core.PlanStep{{Step: "inspect", Status: core.PlanInProgress}}}
+	d.handleAgentEvent(0, 1, core.EvPlanUpdate{CallID: "plan-call", Update: update})
+	if view.PlanRevision != 1 {
+		t.Fatalf("PlanRevision = %d, want 1", view.PlanRevision)
+	}
+	if !reflect.DeepEqual(view.PlanUpdates["plan-call"], update) {
+		t.Fatalf("plan snapshot = %#v, want %#v", view.PlanUpdates["plan-call"], update)
+	}
+	if _, ok := previous["plan-call"]; ok {
+		t.Fatal("previous published plan map was mutated")
+	}
+	if got := view.PlanUpdates["existing"].Explanation; got == nil || *got != "old" {
+		t.Fatal("existing plan snapshot was lost")
+	}
+	rows := d.Render(tui.Dark, 80)
+	if joined := stripANSIBytes(strings.Join(rows, "\n")); !strings.Contains(joined, "inspect") || strings.Contains(joined, "raw plan") {
+		t.Fatalf("plan tool did not render its snapshot:\n%s", joined)
+	}
+}
+
+func TestRefreshLivePathTracksPartialAndCompletedFields(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		toolName string
+		deltas   []string
+		want     []string
+	}{
+		{
+			name: "write path remains live while content streams", toolName: "write",
+			deltas: []string{`{"path":"/tmp/ex`, `ample.go","content":"first`, ` second`},
+			want:   []string{"/tmp/ex", "/tmp/example.go", "/tmp/example.go"},
+		},
+		{
+			name: "read path remains live", toolName: "read",
+			deltas: []string{`{"path":"/tmp/re`, `ad.go","offset":1`},
+			want:   []string{"/tmp/re", "/tmp/read.go"},
+		},
+		{
+			name: "edit path remains live", toolName: "edit",
+			deltas: []string{`{"path":"/tmp/ed`, `it.go","edits":[`},
+			want:   []string{"/tmp/ed", "/tmp/edit.go"},
+		},
+		{
+			name: "file path fallback", toolName: "extension",
+			deltas: []string{`{"file_path":"/tmp/ex`, `ample.go","content":"first`},
+			want:   []string{"/tmp/ex", "/tmp/example.go"},
+		},
+		{
+			name: "bash skips path extraction", toolName: "bash",
+			deltas: []string{`{"command":"printf ", "path":"not-a-real-key"`},
+			want:   []string{""},
+		},
+		{
+			name: "unknown tool retains generic extraction", toolName: "extension",
+			deltas: []string{`{"path":"/tmp/extension`, `.go"`},
+			want:   []string{"/tmp/extension", "/tmp/extension.go"},
+		},
+		{
+			name: "complete path replaces partial file path", toolName: "extension",
+			deltas: []string{`{"file_path":"/tmp/fallback`, `.go","path":"/tmp/preferred.go"`},
+			want:   []string{"/tmp/fallback", "/tmp/preferred.go"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tool := &tui.ToolCallView{ID: "call", Name: tc.toolName}
+			for idx, delta := range tc.deltas {
+				tool.RawJSONBuf += delta
+				refreshLivePath(tool)
+				if tool.LivePath != tc.want[idx] {
+					t.Fatalf("delta %d LivePath = %q, want %q", idx, tool.LivePath, tc.want[idx])
+				}
+			}
+			tool.RawJSONBuf = `{"path":"later","file_path":"later"`
+			refreshLivePath(tool)
+			if tool.LivePath != tc.want[len(tc.want)-1] {
+				t.Fatalf("LivePath changed after extraction: %q", tool.LivePath)
+			}
+		})
 	}
 }
 

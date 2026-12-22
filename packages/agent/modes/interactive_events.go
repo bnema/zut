@@ -18,6 +18,26 @@ import (
 // portCloseReasonDaemonStop mirrors session's unexported closeReasonDaemonStop.
 const portCloseReasonDaemonStop = "daemon_stop"
 
+// refreshLivePath updates the call's path while its arguments stream. It runs
+// on every delta, so it stops once the path is complete and skips built-in
+// tools that have none.
+func refreshLivePath(tool *tui.ToolCallView) {
+	switch tool.Name {
+	case "bash", "python", "codemode":
+		return
+	}
+	if tool.LivePathDone {
+		return
+	}
+	path, ok, done := tui.ExtractPartialStringField(tool.RawJSONBuf, "path")
+	if !ok {
+		path, ok, done = tui.ExtractPartialStringField(tool.RawJSONBuf, "file_path")
+	}
+	if ok {
+		tool.LivePath, tool.LivePathDone = path, done
+	}
+}
+
 func eventAffectsPresentation(ev core.AgentEvent) bool {
 	switch ev.(type) {
 	case core.EvToolProgress:
@@ -115,11 +135,7 @@ func (i *Interactive) handleEvent(ev core.AgentEvent) {
 			// Refresh the live path as soon as it parses; used in
 			// the header (write /Users/example/Desktop/demo.ts)
 			// while the content is still streaming.
-			if p, pok, _ := tui.ExtractPartialStringField(tc.RawJSONBuf, "path"); pok {
-				tc.LivePath = p
-			} else if p, pok, _ := tui.ExtractPartialStringField(tc.RawJSONBuf, "file_path"); pok {
-				tc.LivePath = p
-			}
+			refreshLivePath(tc)
 		}
 	case core.EvToolUseEnd:
 		if tc, ok := i.toolCalls[e.ID]; ok {
@@ -408,6 +424,8 @@ func (i *Interactive) hydrateLocked(snap session.Snapshot) {
 			tc.Error = lt.Result.IsError
 			tc.Activity, tc.Timing = lt.Result.Activity, lt.Result.Timing
 			tc.Result = toolResultText(*lt.Result)
+			tc.Content = append([]provider.Content(nil), lt.Result.Content...)
+			tc.MutatedFiles = append([]string(nil), lt.Result.Context.Mutates...)
 		}
 		i.bumpToolRevisionLocked(tc)
 		i.toolCalls[lt.ID] = tc

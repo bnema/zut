@@ -74,6 +74,8 @@ type ResidentSpawnRequest struct {
 }
 
 type subagentSpawnArgs struct {
+	// Title is display-only: the transcript reads it from the call arguments.
+	Title     string `json:"title,omitempty"`
 	Task      string `json:"task"`
 	Agent     string `json:"agent,omitempty"`
 	Model     string `json:"model,omitempty"`

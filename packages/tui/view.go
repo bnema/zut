@@ -209,6 +209,7 @@ type liveToolCacheKey struct {
 	expandAll  bool
 	imageProto ImageProtocol
 	theme      uint64
+	planRev    uint64 // set only for plan calls
 }
 
 // InvalidateRenderCache drops all cached message renders. The tui
@@ -368,6 +369,10 @@ type ToolCallView struct {
 	Args     string // rendered argument summary
 	Preview  string // side-effect-free result shown before confirmation
 	Result   string // rendered result preview (truncated)
+	// Content holds the complete result blocks, including images. Owners
+	// replace it and never mutate it. Nil or empty falls back to Result text.
+	Content      []provider.Content
+	MutatedFiles []string
 	// Activity lists finished nested calls and Running the ones in progress.
 	Activity *provider.ToolActivity
 	Running  []provider.ToolStep
@@ -398,6 +403,9 @@ type ToolCallView struct {
 	// out of RawJSONBuf. Shown next to the tool name in the header
 	// so the user can see which file is being written to.
 	LivePath string
+	// LivePathDone reports that LivePath is complete, so its owner stops
+	// looking for it in the growing RawJSONBuf.
+	LivePathDone bool
 }
 
 // MessageAnchor records where a rendered message starts in the chat
@@ -447,9 +455,52 @@ func (v *View) BuildLive(width int) []string {
 			out = append(out, "")
 		}
 		insertedToolGap = true
-		out = append(out, v.renderToolCallCached(tc, width, themeKey)...)
+		out = appendToolBlock(out, v.renderToolCallCached(tc, width, themeKey))
 	}
 	return out
+}
+
+// appendToolBlock adds one tool call followed by exactly one blank row.
+func appendToolBlock(out, block []string) []string {
+	if len(block) == 0 {
+		return out
+	}
+	return append(append(out, block...), "")
+}
+
+// trimFinishedToolRows removes the blank rows a tool's output leaves at the
+// edges of its block, so callers control the spacing between blocks.
+func trimFinishedToolRows(block []string) []string {
+	for len(block) > 0 && blankFinishedToolRow(block[0]) {
+		block = block[1:]
+	}
+	for len(block) > 0 && blankFinishedToolRow(block[len(block)-1]) {
+		block = block[:len(block)-1]
+	}
+	return block
+}
+
+func blankFinishedToolRow(row string) bool {
+	if strings.Contains(row, imageFootprintSentinel) || hasNonSGRControlString(row) {
+		return false
+	}
+	return strings.TrimSpace(stripANSI(row)) == ""
+}
+
+func hasNonSGRControlString(row string) bool {
+	for _, token := range tokenizeANSI(row) {
+		if !token.isFn || isSGR(token.esc) {
+			continue
+		}
+		// CSI cursor/style controls do not paint graphics. OSC, DCS,
+		// APC, PM and SOS strings can carry images or other terminal data.
+		if strings.HasPrefix(token.esc, "\x1b]") || strings.HasPrefix(token.esc, "\x1bP") ||
+			strings.HasPrefix(token.esc, "\x1b_") || strings.HasPrefix(token.esc, "\x1b^") ||
+			strings.HasPrefix(token.esc, "\x1bX") {
+			return true
+		}
+	}
+	return false
 }
 
 func (v *View) renderStartupResources(width int) []string {
@@ -623,8 +674,7 @@ func (v *View) BuildWithAnchors(width int) ([]string, []MessageAnchor) {
 		if finalised[tc.ID] {
 			continue
 		}
-		out = append(out, v.renderToolCallCached(tc, width, themeKey)...)
-		out = append(out, "")
+		out = appendToolBlock(out, v.renderToolCallCached(tc, width, themeKey))
 	}
 	return out, anchors
 }
@@ -641,7 +691,8 @@ func (v *View) prepareLiveToolState() {
 	activeCalls := make(map[string]bool, len(v.ToolCalls))
 	activeVersions := make(map[liveToolCacheKey]struct{}, len(v.ToolCalls))
 	for _, tc := range v.ToolCalls {
-		if tc.Result == "" {
+		// Finished calls keep their cached rows but no streaming state.
+		if !tc.Done && tc.Result == "" {
 			activeCalls[tc.ID] = true
 		}
 		activeVersions[liveToolCacheKey{
@@ -686,6 +737,11 @@ func (v *View) refreshToolPaths() {
 	for _, m := range v.Messages {
 		for _, c := range m.Content {
 			if tc, ok := c.(provider.ToolCallBlock); ok {
+				v.toolCallNames[tc.ID] = tc.Name
+				v.toolCallArgs[tc.ID] = tc.Arguments
+				if isSubagentToolName(tc.Name) {
+					continue
+				}
 				if p := pathFromToolArgs(tc.Arguments); p != "" {
 					v.toolPaths[tc.ID] = p
 				}
@@ -693,8 +749,6 @@ func (v *View) refreshToolPaths() {
 					v.toolStartLines[tc.ID] = off
 				}
 				v.toolCallLabels[tc.ID] = tc.Name + " " + ShortArgs(tc.Name, tc.Arguments)
-				v.toolCallNames[tc.ID] = tc.Name
-				v.toolCallArgs[tc.ID] = tc.Arguments
 			}
 		}
 	}
@@ -768,7 +822,7 @@ func (v *View) renderMessageCached(idx int, m provider.Message, width int, turnO
 		v.messageCache[cacheIdx] = messageRenderCacheEntry{visual: visual, lines: lines, valid: true}
 		return lines
 	}
-	key := msgCacheKey{hash: hashMessage(m), visual: visual}
+	key := msgCacheKey{hash: v.hashMessageWithCalls(m), visual: visual}
 	if v.renderCache != nil {
 		if lines, ok := v.renderCache[key]; ok {
 			return lines
@@ -820,6 +874,25 @@ func hashMessagePrefix(messages []provider.Message, end int) uint64 {
 	return h
 }
 
+// hashMessageWithCalls adds the matching calls' names and arguments to a
+// result message's hash: they affect its header and rendering even when the
+// result blocks are unchanged. refreshToolPaths must have run.
+func (v *View) hashMessageWithCalls(m provider.Message) uint64 {
+	h := hashMessage(m)
+	if m.Role != provider.RoleTool {
+		return h
+	}
+	for _, block := range m.Content {
+		if tr, ok := block.(provider.ToolResultBlock); ok {
+			h = fnv64aWrite(h, []byte(v.toolCallNames[tr.CallID]))
+			h = fnv64aWriteByte(h, 0)
+			h = fnv64aWrite(h, v.toolCallArgs[tr.CallID])
+			h = fnv64aWriteByte(h, 0)
+		}
+	}
+	return h
+}
+
 // hashMessage returns a 64-bit FNV-1a over the role + content blocks
 // of m. Serialising each block to its salient bytes is enough: two
 // messages with the same role and same content render identically.
@@ -862,12 +935,22 @@ func hashMessage(m provider.Message) uint64 {
 			for _, inner := range b.Content {
 				switch ib := inner.(type) {
 				case provider.TextBlock:
+					h = fnv64aWriteByte(h, 't')
 					h = fnv64aWrite(h, []byte(ib.Text))
 				case provider.ImageBlock:
+					h = fnv64aWriteByte(h, 'i')
 					h = fnv64aWrite(h, []byte(ib.MimeType))
+					h = fnv64aWriteByte(h, 0)
 					h = fnv64aWrite(h, ib.Data)
 				}
+				h = fnv64aWriteByte(h, 0)
 			}
+			h = fnv64aWriteByte(h, 'm')
+			for _, path := range b.Context.Mutates {
+				h = fnv64aWrite(h, []byte(path))
+				h = fnv64aWriteByte(h, 0)
+			}
+			h = fnv64aWriteByte(h, 0)
 		}
 		h = fnv64aWriteByte(h, 0)
 	}
@@ -918,138 +1001,6 @@ func fnv64aWrite(h uint64, p []byte) uint64 {
 		h *= fnv64aPrime
 	}
 	return h
-}
-
-// renderPlanUpdate draws one plan call. A set, remove, or clear shows the whole
-// checklist. An add or update lists only the steps it touched, numbered, with a
-// completed/total counter in the header, so a long session does not repeat the
-// full checklist after every step change.
-func (v *View) renderPlanUpdate(update core.PlanUpdate, width int) []string {
-	changed := planChangedIndices(update)
-	header := v.Theme.FGColor(v.Theme.Muted, "• ") + Bold("Updated Plan")
-	if changed != nil {
-		completed := 0
-		for _, step := range update.Plan {
-			if step.Status == core.PlanCompleted {
-				completed++
-			}
-		}
-		counter := fmt.Sprintf(" · %d/%d done", completed, len(update.Plan))
-		// "• Updated Plan" is 14 cells; drop the counter rather than clip it.
-		if 14+runewidth.StringWidth(counter) <= width {
-			header += Dim(counter)
-		}
-	}
-	lines := []string{header}
-	bodyWidth := width - 4
-	if bodyWidth < 1 {
-		bodyWidth = 1
-	}
-	var body []string
-	if update.Explanation != nil {
-		if explanation := strings.TrimSpace(*update.Explanation); explanation != "" {
-			for _, line := range wrapLine(sanitizeLine(explanation, codeTabStop), bodyWidth, "") {
-				body = append(body, Dim(Italic(line)))
-			}
-		}
-	}
-	if len(update.Plan) == 0 {
-		body = append(body, Dim(Italic("(no steps provided)")))
-	} else {
-		// Number a partial listing so the reader can place its steps in the
-		// full checklist, unless the widest number would leave too little room
-		// for step text. Decide once so every row is numbered or none is.
-		numbered := false
-		if changed != nil {
-			widest := 0
-			for _, idx := range changed {
-				widest = max(widest, len(strconv.Itoa(idx+1)))
-			}
-			numbered = bodyWidth-2-(widest+2) >= planMinStepWidth
-		}
-		indices := changed
-		if indices == nil {
-			indices = make([]int, len(update.Plan))
-			for idx := range indices {
-				indices[idx] = idx
-			}
-		}
-		for _, idx := range indices {
-			step := update.Plan[idx]
-			marker := "□ "
-			style := func(text string) string { return Dim(text) }
-			switch step.Status {
-			case core.PlanCompleted:
-				marker = "✓ "
-			case core.PlanInProgress:
-				style = func(text string) string { return v.Theme.FGColor(v.Theme.Accent, Bold(text)) }
-			}
-			if numbered {
-				marker += strconv.Itoa(idx+1) + ". "
-			}
-			indent := strings.Repeat(" ", runewidth.StringWidth(marker))
-			stepWidth := bodyWidth - len(indent)
-			if stepWidth < 1 {
-				stepWidth = 1
-			}
-			wrapped := wrapLine(sanitizeLine(step.Step, codeTabStop), stepWidth, "")
-			if len(wrapped) == 0 {
-				wrapped = []string{""}
-			}
-			body = append(body, style(marker+wrapped[0]))
-			for _, continuation := range wrapped[1:] {
-				body = append(body, style(indent+continuation))
-			}
-		}
-	}
-	for idx, line := range body {
-		prefix := "    "
-		if idx == 0 {
-			prefix = v.Theme.FGColor(v.Theme.Muted, "  └ ")
-		}
-		lines = append(lines, prefix+line)
-	}
-	return lines
-}
-
-// planMinStepWidth is the narrowest step-text column that still gets a step
-// number in a partial plan listing.
-const planMinStepWidth = 8
-
-// planChangedIndices returns the valid, in-range step indices an add or update
-// touched, or nil when the whole checklist should be shown: a full-list action,
-// a call that touched every step, or a snapshot whose indices do not fit its
-// plan.
-func planChangedIndices(update core.PlanUpdate) []int {
-	// Touching every step (for example the first add) is the full list.
-	if len(update.Changed) == 0 || len(update.Changed) >= len(update.Plan) {
-		return nil
-	}
-	for _, idx := range update.Changed {
-		if idx < 0 || idx >= len(update.Plan) {
-			return nil
-		}
-	}
-	return update.Changed
-}
-
-// isPlanToolName reports whether a tool name is a plan checklist tool. It
-// accepts the legacy update_plan name too, so a pre-rename transcript's
-// replayed snapshots keep rendering as checklists.
-func isPlanToolName(name string) bool {
-	return name == "plan" || name == "update_plan"
-}
-
-// renderPlanCompact is the live-overlay fallback for a plan call whose
-// checklist snapshot does not exist yet: the arguments are still streaming, so
-// there is nothing to render but the action being invoked.
-func (v *View) renderPlanCompact(tc ToolCallView, width int) []string {
-	action, _, _ := ExtractPartialStringField(tc.RawJSONBuf, "action")
-	label := "plan"
-	if action != "" {
-		label = "plan: " + action
-	}
-	return []string{v.Theme.FGColor(v.Theme.Muted, "• "+truncateToWidth(label, width-2))}
 }
 
 func (v *View) renderMessage(m provider.Message, width int, turnOpen bool) []string {
@@ -1151,62 +1102,105 @@ func (v *View) renderMessage(m provider.Message, width int, turnOpen bool) []str
 			}
 		}
 	case provider.RoleTool:
+		separated := false
 		for _, c := range m.Content {
-			if tr, ok := c.(provider.ToolResultBlock); ok {
-				if !tr.IsError && isPlanToolName(v.toolCallNames[tr.CallID]) {
-					if update, ok := v.PlanUpdates[tr.CallID]; ok {
-						lines = append(lines, v.renderPlanUpdate(update, width)...)
-						continue
-					}
-				}
-				color := v.Theme.ToolOut
-				if tr.IsError {
-					color = v.Theme.Error
-				}
-				path := ""
-				if v.toolPaths != nil {
-					path = v.toolPaths[tr.CallID]
-				}
-				startLine := 1
-				if v.toolStartLines != nil {
-					if s := v.toolStartLines[tr.CallID]; s > 0 {
-						startLine = s
-					}
-				}
-				label := ""
-				if v.toolCallLabels != nil {
-					label = v.toolCallLabels[tr.CallID]
-				}
-				if !tr.Activity.Empty() && isCodemodeTool(v.toolCallNames[tr.CallID]) {
-					label = codemodeLabel(label, tr.Activity)
-					lines = append(lines, toolHeaderLine(v.Theme, label, codemodeHeaderStats(v.Theme, tr.IsError, tr.Timing), width))
-					body := v.renderCodemodeResult(tr.Activity, v.toolCallArgs[tr.CallID], toolBlocksText(tr.Content), tr.IsError, flatToolBodyRenderWidth(width))
-					lines = append(lines, v.liveRows(body, width)...)
-					continue
-				}
-				label += mutatedFilesSuffix(tr.Context.Mutates)
-				// Each tool result renders as a flat header line with the
-				// call's label followed by indented body rows. The label is
-				// looked up from the matching ToolCallBlock so multiple calls
-				// in one assistant message render as N adjacent blocks.
-				mode := toolModeFor(v.toolCallNames[tr.CallID], v.toolCallArgs[tr.CallID], tr.IsError)
-				stats := ""
-				for _, c := range tr.Content {
-					if tb, ok := c.(provider.TextBlock); ok {
-						stats = codeChangeStats(v.Theme, mode, tb.Text)
-						break
-					}
-				}
-				lines = append(lines, toolHeaderLine(v.Theme, label, stats, width))
-				if tr.IsError {
-					lines = append(lines, toolBodyLine(v.Theme.FGColor(color, "  error")))
-				}
-				call := toolIdentity{name: v.toolCallNames[tr.CallID], args: v.toolCallArgs[tr.CallID]}
-				for _, line := range v.renderToolResultContent(call, tr.Content, width, color, path, startLine, mode) {
-					lines = append(lines, toolBodyRow(line, width))
-				}
+			tr, ok := c.(provider.ToolResultBlock)
+			if !ok {
+				continue
 			}
+			block := trimFinishedToolRows(v.renderToolResultBlock(tr, width))
+			if len(block) == 0 {
+				continue
+			}
+			// Parallel results share one RoleTool message. Finished blocks
+			// have trimmed edges, so one explicit blank joins each pair.
+			if separated {
+				lines = append(lines, "")
+			}
+			lines = append(lines, block...)
+			separated = true
 		}
+	}
+	return lines
+}
+
+// finishedToolInput is the complete display state of a completed call. Live
+// and transcript rendering both construct this explicitly; neither may infer
+// finished output from a streaming preview.
+type finishedToolInput struct {
+	id           string
+	name         string
+	args         json.RawMessage
+	label        string
+	path         string
+	startLine    int
+	content      []provider.Content
+	activity     *provider.ToolActivity
+	timing       *provider.ToolTiming
+	isError      bool
+	mutatedFiles []string
+}
+
+// renderToolResultBlock adapts a transcript result to the shared finished
+// renderer. Its output remains the reference for live finished calls.
+func (v *View) renderToolResultBlock(tr provider.ToolResultBlock, width int) []string {
+	path := ""
+	if v.toolPaths != nil {
+		path = v.toolPaths[tr.CallID]
+	}
+	startLine := 1
+	if v.toolStartLines != nil {
+		if s := v.toolStartLines[tr.CallID]; s > 0 {
+			startLine = s
+		}
+	}
+	label := ""
+	if v.toolCallLabels != nil {
+		label = v.toolCallLabels[tr.CallID]
+	}
+	return v.renderFinishedTool(finishedToolInput{
+		id: tr.CallID, name: v.toolCallNames[tr.CallID], args: v.toolCallArgs[tr.CallID],
+		label: label, path: path, startLine: startLine, content: tr.Content,
+		activity: tr.Activity, timing: tr.Timing, isError: tr.IsError,
+		mutatedFiles: tr.Context.Mutates,
+	}, width)
+}
+
+func (v *View) renderFinishedTool(in finishedToolInput, width int) []string {
+	if !in.isError && isPlanToolName(in.name) {
+		if update, ok := v.PlanUpdates[in.id]; ok {
+			return v.renderPlanUpdate(update, width)
+		}
+	}
+	color := v.Theme.ToolOut
+	if in.isError {
+		color = v.Theme.Error
+	}
+	if !in.activity.Empty() && isCodemodeTool(in.name) {
+		label := codemodeLabel(in.label, in.activity)
+		lines := []string{toolHeaderLine(v.Theme, label, codemodeHeaderStats(v.Theme, in.isError, in.timing), width)}
+		body := v.renderCodemodeResult(in.activity, in.args, toolBlocksText(in.content), in.isError, flatToolBodyRenderWidth(width))
+		return append(lines, v.liveRows(body, width)...)
+	}
+	if isSubagentToolName(in.name) {
+		return v.renderSubagent(in.args, toolBlocksText(in.content), "", in.content, in.isError, true, width)
+	}
+	label := in.label + mutatedFilesSuffix(in.mutatedFiles)
+	mode := toolModeFor(in.name, in.args, in.isError)
+	stats := ""
+	for _, c := range in.content {
+		if tb, ok := c.(provider.TextBlock); ok {
+			stats = codeChangeStats(v.Theme, mode, tb.Text)
+			break
+		}
+	}
+	lines := []string{toolHeaderLine(v.Theme, label, stats, width)}
+	if in.isError {
+		lines = append(lines, toolBodyRow(v.Theme.FGColor(color, "    error"), width))
+	}
+	call := toolIdentity{name: in.name, args: in.args}
+	for _, line := range v.renderToolResultContent(call, in.content, width, color, in.path, in.startLine, mode) {
+		lines = append(lines, toolBodyRow(line, width))
 	}
 	return lines
 }
@@ -1241,10 +1235,18 @@ func (v *View) renderToolCallCached(tc ToolCallView, width int, themeKey uint64)
 		imageProto: v.ImageProto,
 		theme:      themeKey,
 	}
+	if isPlanToolName(tc.Name) {
+		key.planRev = v.PlanRevision
+	}
 	if lines, ok := v.liveRenderCache[key]; ok {
 		return lines
 	}
 	lines := v.renderToolCall(tc, width)
+	// Only finished calls have their output-created edge blanks trimmed.
+	// Unfinished previews keep their intentional high-water padding.
+	if tc.Done || tc.Result != "" {
+		lines = trimFinishedToolRows(lines)
+	}
 	if len(v.liveRenderCache) > 512 {
 		for k := range v.liveRenderCache {
 			delete(v.liveRenderCache, k)
@@ -1275,6 +1277,24 @@ func hashLiveTool(tc ToolCallView) uint64 {
 	h := fnv64aInit
 	for _, s := range []string{tc.ID, tc.Name, tc.Args, tc.Preview, tc.Result, tc.RawJSONBuf, tc.LivePath} {
 		h = fnv64aWrite(h, []byte(s))
+		h = fnv64aWriteByte(h, 0)
+	}
+	// Nil and empty Content both mean "use Result text", which is already
+	// hashed above. Only actual blocks add content-specific bytes.
+	for _, block := range tc.Content {
+		switch b := block.(type) {
+		case provider.TextBlock:
+			h = fnv64aWriteByte(h, 't')
+			h = fnv64aWrite(h, []byte(b.Text))
+		case provider.ImageBlock:
+			h = fnv64aWriteByte(h, 'i')
+			h = fnv64aWrite(h, []byte(b.MimeType))
+			h = fnv64aWrite(h, b.Data)
+		}
+		h = fnv64aWriteByte(h, 0)
+	}
+	for _, path := range tc.MutatedFiles {
+		h = fnv64aWrite(h, []byte(path))
 		h = fnv64aWriteByte(h, 0)
 	}
 	h = hashDisplay(h, tc.Activity, tc.Timing)
@@ -1373,19 +1393,52 @@ func hashThemeColor(h uint64, c TerminalColor) uint64 {
 }
 
 func (v *View) renderToolCall(tc ToolCallView, width int) []string {
-	if isPlanToolName(tc.Name) {
-		// The checklist is materialized only once core accepts the call, so the
-		// live overlay renders from the snapshot map. Before execution there is
-		// no snapshot yet: name the action instead of inventing a list.
+	if isPlanToolName(tc.Name) && !tc.Error {
 		if update, ok := v.PlanUpdates[tc.ID]; ok {
+			// EvPlanUpdate arrives before EvToolResult. Show the accepted
+			// checklist immediately; only a missing snapshot uses compact mode.
 			return v.renderPlanUpdate(update, width)
 		}
-		if !tc.Done && !tc.Error {
+		if !tc.Done && tc.Result == "" {
 			return v.renderPlanCompact(tc, width)
 		}
 	}
 
 	var lines []string
+
+	if tc.Done || tc.Result != "" {
+		raw := json.RawMessage(tc.RawJSONBuf)
+		content := tc.Content
+		if len(content) == 0 {
+			content = []provider.Content{provider.TextBlock{Text: tc.Result}}
+		}
+		path := pathFromToolArgs(raw)
+		if path == "" && !json.Valid(raw) {
+			// Complete arguments decide alone, as in the transcript.
+			path = tc.LivePath
+		}
+		startLine := offsetFromToolArgs(raw)
+		if startLine < 1 {
+			startLine = 1
+		}
+		label := tc.Name
+		arg := tc.Args
+		if arg == "" && json.Valid(raw) {
+			arg = ShortArgs(tc.Name, raw)
+		}
+		if arg != "" {
+			label += " " + arg
+		}
+		return v.renderFinishedTool(finishedToolInput{
+			id: tc.ID, name: tc.Name, args: raw, label: label,
+			path: path, startLine: startLine, content: content,
+			activity: tc.Activity, timing: tc.Timing, isError: tc.Error,
+			mutatedFiles: tc.MutatedFiles,
+		}, width)
+	}
+	if isSubagentToolName(tc.Name) {
+		return v.renderSubagent(json.RawMessage(tc.RawJSONBuf), "", tc.Preview, nil, tc.Error, false, width)
+	}
 
 	// Header label. While the call is still streaming, prefer the
 	// live path extracted from the partial args so the user sees
@@ -1400,15 +1453,7 @@ func (v *View) renderToolCall(tc ToolCallView, width int) []string {
 	}
 	label := tc.Name + " " + arg
 	if isCodemodeTool(tc.Name) && tc.Preview == "" {
-		if !tc.Done {
-			return v.renderCodemodeLive(tc, label, width)
-		}
-		if !tc.Activity.Empty() {
-			label = codemodeLabel(label, tc.Activity)
-			lines = append(lines, toolHeaderLine(v.Theme, label, codemodeHeaderStats(v.Theme, tc.Error, tc.Timing), width))
-			body := v.renderCodemodeResult(tc.Activity, json.RawMessage(tc.RawJSONBuf), tc.Result, tc.Error, flatToolBodyRenderWidth(width))
-			return append(lines, v.liveRows(body, width)...)
-		}
+		return v.renderCodemodeLive(tc, label, width)
 	}
 
 	// No leading blank: Build()'s inter-message separator already
@@ -1450,39 +1495,25 @@ func (v *View) renderToolCall(tc ToolCallView, width int) []string {
 		}
 	}
 
-	bodyText := tc.Result
-	if bodyText == "" {
-		bodyText = tc.Preview
-	}
-
-	// Finished tool call with no body: just the tool header. Avoids a
-	// blank body row for no-output tools.
+	// A confirmation preview is still unfinished. Render it through the
+	// generic body path without treating it as a completed result.
+	bodyText := tc.Preview
 	if bodyText == "" {
 		lines = append(lines, toolHeaderLine(v.Theme, label, "", width))
 		return lines
 	}
-
-	// Finished tool call with a result body: header line, then each
-	// body row indented by toolBodyLine.
-	color := v.Theme.ToolOut
-	if tc.Error {
-		color = v.Theme.Error
-	}
 	mode := toolModeFor(tc.Name, json.RawMessage(tc.RawJSONBuf), tc.Error)
 	stats := codeChangeStats(v.Theme, mode, bodyText)
 	lines = append(lines, toolHeaderLine(v.Theme, label, stats, width))
-	body := v.renderLiveToolResult(toolIdentity{name: tc.Name, args: json.RawMessage(tc.RawJSONBuf)}, bodyText, flatToolBodyRenderWidth(width), color, tc.LivePath, mode)
+	body := v.renderLiveToolResult(toolIdentity{name: tc.Name, args: json.RawMessage(tc.RawJSONBuf)}, bodyText, flatToolBodyRenderWidth(width), v.Theme.ToolOut, tc.LivePath, mode)
 	for _, l := range body {
 		lines = append(lines, toolBodyRow(l, width))
 	}
 	return lines
 }
 
-// renderLiveToolResult uses the transcript's text renderer so every rich
-// confirmation preview immediately gets the same colors, numbered gutters,
-// and syntax highlighting as its final tool result. Code changes (non-default
-// modes) render in full like their finalized form; live rows sit in the
-// scrollable chat buffer and are cached per call revision.
+// renderLiveToolResult renders an unfinished confirmation preview. Finished
+// calls use renderFinishedTool instead.
 func (v *View) renderLiveToolResult(call toolIdentity, text string, width int, color TerminalColor, sourcePath string, mode toolRenderMode) []string {
 	if mode != modeDefault {
 		return v.renderCodeChange(text, mode, width, color, sourcePath, 1)
@@ -1829,6 +1860,9 @@ func trimLeadingSpaces(s string, n int) string {
 // Code-change modes (edit/write/mutating ast) render every row and never
 // collapse; the default mode collapses long output behind ctrl+o.
 func (v *View) renderToolResultContent(call toolIdentity, blocks []provider.Content, width int, color TerminalColor, sourcePath string, startLine int, mode toolRenderMode) []string {
+	if mode == modeDefault && !v.ExpandAll {
+		blocks = trimTrailingBlankContent(blocks)
+	}
 	var body []string
 	hasImage := false
 	for _, b := range blocks {
@@ -1858,7 +1892,8 @@ func (v *View) renderToolResultContent(call toolIdentity, blocks []provider.Cont
 			if !isBash {
 				estimateWidth = effectiveToolTextWidth(text, bodyWidth)
 			}
-			estimated := estimateToolTextLines(text, max(estimateWidth, 1))
+			// A final newline ends the last line; it is not one more line.
+			estimated := estimateToolTextLines(strings.TrimSuffix(text, "\n"), max(estimateWidth, 1))
 			total += estimated
 			// A collapsed result only exposes its first ten rendered rows.
 			// Render a bounded source preview in that case; syntax
@@ -1874,7 +1909,41 @@ func (v *View) renderToolResultContent(call toolIdentity, blocks []provider.Cont
 	if mode != modeDefault {
 		return body
 	}
+	if !v.ExpandAll && !hasImage {
+		// Some renderers draw the final newline as an empty row.
+		for len(body) > 0 && blankFinishedToolRow(body[len(body)-1]) {
+			body = body[:len(body)-1]
+		}
+	}
 	return v.collapseToolBodyWithTotal(body, hasImage, total)
+}
+
+// trimTrailingBlankContent drops the blank text that ends a result, across
+// blocks, so it does not count as collapsed output. Text before an image or
+// before other visible text stays untouched. One final newline is kept
+// because it takes part in choosing the text renderer.
+func trimTrailingBlankContent(blocks []provider.Content) []provider.Content {
+	for idx := len(blocks) - 1; idx >= 0; idx-- {
+		text, ok := blocks[idx].(provider.TextBlock)
+		if !ok {
+			return blocks[:idx+1]
+		}
+		trimmed := strings.TrimRight(text.Text, " \t\r\n")
+		if trimmed == "" {
+			continue
+		}
+		if strings.Contains(text.Text[len(trimmed):], "\n") {
+			trimmed += "\n"
+		}
+		if trimmed == text.Text {
+			return blocks[:idx+1]
+		}
+		text.Text = trimmed
+		out := append([]provider.Content(nil), blocks[:idx+1]...)
+		out[idx] = text
+		return out
+	}
+	return nil
 }
 
 // toolRenderMode selects how a tool result body is presented.
@@ -2042,11 +2111,16 @@ func (v *View) collapseToolBodyWithTotal(lines []string, hasImage bool, total in
 		kept = kept[:ToolCollapsePreview]
 	}
 	hidden := total - ToolCollapsePreview
-	footer := fmt.Sprintf("    ... (%d more lines, %d total, ctrl+o to expand)", hidden, total)
-	footer = v.Theme.FGColor(v.Theme.Muted, footer)
 	out := append([]string(nil), kept...)
 	out = append(out, "")
-	return append(out, footer)
+	return append(out, toolCollapseFooter(v.Theme, hidden, total))
+}
+
+// toolCollapseFooter formats the standard collapsed-body footer. Callers own
+// their window policies and decide what hidden and total mean.
+func toolCollapseFooter(th Theme, hidden, total int) string {
+	footer := fmt.Sprintf("    ... (%d more lines, %d total, ctrl+o to expand)", hidden, total)
+	return th.FGColor(th.Muted, footer)
 }
 
 func effectiveToolTextWidth(text string, width int) int {
@@ -2379,7 +2453,7 @@ func (v *View) renderImageBlock(b provider.ImageBlock, width int) []string {
 	// (renderRawFile, renderBashResult, diff rows, "... N more
 	// lines" footers). Keeps the image's metadata line vertically
 	// aligned with the file content above / below it.
-	info := fmt.Sprintf("    image - %s - %dx%d - %d KB", b.MimeType, w, h, kb)
+	info := fmt.Sprintf("    image - %s - %dx%d - %d KB", oneLineToolLabel(b.MimeType), w, h, kb)
 
 	if v.ImageProto != ImageProtocolNone {
 		// Clamp rendered width so the image never overflows the chat
@@ -2870,6 +2944,9 @@ func toolArgWidth() int {
 // the finalised transcript will later render.
 func ShortArgs(tool string, raw json.RawMessage) string {
 	width := toolArgWidth()
+	if isSubagentToolName(tool) {
+		return subagentShortArgs(raw)
+	}
 	if strings.EqualFold(tool, "codemode") || strings.EqualFold(tool, "python") {
 		var obj map[string]any
 		var title, code string

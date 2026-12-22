@@ -291,12 +291,22 @@ func TestResidentSpawnProfileAndExplicitOverridesReachFactory(t *testing.T) {
 			return subagents.ResidentChildSpec{ID: "profiled", SessionID: "child", Provider: request.Provider, Model: request.Model, Profile: request.Profile.Name}, nil
 		},
 	}
-	result, err := spawn.Execute(context.Background(), json.RawMessage(`{"task":"review","agent":"reviewer","reasoning":"high","fast_mode":true}`), nil)
+	result, err := spawn.Execute(context.Background(), json.RawMessage(`{"title":"Review the change","task":"review","agent":"reviewer","reasoning":"high","fast_mode":true}`), nil)
 	if err != nil || result.IsError {
 		t.Fatalf("Execute = (%#v, %v)", result, err)
 	}
+	if got.Task != "review" {
+		t.Fatalf("factory request task = %q, want exactly %q", got.Task, "review")
+	}
 	if got.Model != "gpt-5.6-sol" || got.Provider != "openai" || got.Reasoning != "high" || got.FastMode == nil || !*got.FastMode {
 		t.Fatalf("factory request = %#v", got)
+	}
+	text := facadeResultText(t, result)
+	if !strings.Contains(text, "task: review\n") {
+		t.Fatalf("result does not contain the exact resident task:\n%s", text)
+	}
+	if strings.Contains(text, "Review the change") {
+		t.Fatalf("display-only title leaked into result:\n%s", text)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/core"
+	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 )
 
@@ -53,6 +54,8 @@ func (n *nestedTools) apply(ev core.AgentEvent, find func(id string) *tui.ToolCa
 		}
 		tc.Done, tc.Error, tc.Preview = true, e.Result.IsError, ""
 		tc.Result = toolResultText(e.Result)
+		tc.Content = append([]provider.Content(nil), e.Result.Content...)
+		tc.MutatedFiles = append([]string(nil), e.Result.Context.Mutates...)
 		tc.Activity, tc.Running, tc.Timing = e.Result.Activity, nil, e.Result.Timing
 		delete(*n, e.ID)
 	}

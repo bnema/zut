@@ -593,11 +593,7 @@ func (d *btwDialog) handleAgentEvent(turnIdx int, generation uint64, ev core.Age
 	case core.EvToolUseArgs:
 		if tool := findBtwTool(turn, e.ID); tool != nil {
 			tool.RawJSONBuf += e.Delta
-			if path, ok, _ := tui.ExtractPartialStringField(tool.RawJSONBuf, "path"); ok {
-				tool.LivePath = path
-			} else if path, ok, _ := tui.ExtractPartialStringField(tool.RawJSONBuf, "file_path"); ok {
-				tool.LivePath = path
-			}
+			refreshLivePath(tool)
 		}
 	case core.EvToolUseEnd:
 		if tool := findBtwTool(turn, e.ID); tool != nil {
@@ -617,6 +613,19 @@ func (d *btwDialog) handleAgentEvent(turnIdx int, generation uint64, ev core.Age
 		tool.Streaming = false
 	case core.EvToolExecutionStarted, core.EvNestedToolStarted, core.EvNestedToolResult, core.EvToolResult:
 		d.nested.apply(ev, func(id string) *tui.ToolCallView { return findBtwTool(turn, id) }, time.Now)
+	case core.EvPlanUpdate:
+		if d.toolView == nil {
+			return
+		}
+		// Replace the map rather than mutating a map a render may still
+		// reference. PlanRevision is part of the live render cache key.
+		next := make(map[string]core.PlanUpdate, len(d.toolView.PlanUpdates)+1)
+		for id, update := range d.toolView.PlanUpdates {
+			next[id] = update
+		}
+		next[e.CallID] = e.Update
+		d.toolView.PlanUpdates = next
+		d.toolView.PlanRevision++
 	}
 }
 
@@ -654,47 +663,71 @@ func renderBtwConfirmation(th tui.Theme, width int, btw *btwDialog, confirm *con
 	return append(rows, padDialogFrame(confirm.Render(th, width))...)
 }
 
-// Render returns the side-chat panel lines. Called every frame
-// while active.
-func (d *btwDialog) Render(th tui.Theme, width int) []string {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if !d.active {
-		return nil
-	}
+// btwBlankRow reports an unstyled empty row. The tinted padding of a user
+// bubble belongs to the bubble and does not separate it from its neighbors.
+func btwBlankRow(row string) bool {
+	return strings.TrimSpace(row) == ""
+}
 
-	var out []string
-	out = append(out, frameHeaderColor(th, "btw - side chat (esc closes; nothing is added to the main thread)", width, th.Accent))
+// appendBtwBlock appends one visible block, separated from the preceding
+// block by exactly one blank row. Block renderers own their internal padding;
+// this function only owns the boundaries between blocks.
+func appendBtwBlock(out, block []string) []string {
+	if len(block) == 0 {
+		return out
+	}
+	if len(out) > 0 {
+		outBlank := btwBlankRow(out[len(out)-1])
+		blockBlank := btwBlankRow(block[0])
+		switch {
+		case outBlank && blockBlank:
+			// Either row can be the separator; drop the duplicate.
+			block = block[1:]
+		case !outBlank && !blockBlank:
+			out = append(out, "")
+		}
+	}
+	return append(out, block...)
+}
+
+// btwRowsAboveEditorLocked builds the header, every visible content row, and
+// the single separator above the editor. Render and CursorPos both use these
+// rows so cursor accounting cannot drift from the layout. Callers hold d.mu.
+func (d *btwDialog) btwRowsAboveEditorLocked(th tui.Theme, width int) []string {
+	out := []string{frameHeaderColor(th, "btw - side chat (esc closes; nothing is added to the main thread)", width, th.Accent)}
 
 	if len(d.turns) == 0 && !d.loading {
-		out = append(out, "  "+th.FGColor(th.Muted, "ask anything; replies stay private to this side chat."))
+		hint := "  " + th.FGColor(th.Muted, "ask anything; replies stay private to this side chat.")
+		out = append(out, clipStyledLine(hint, width))
 	}
 	if d.note != "" {
-		out = append(out, wrapDialogTextRows(th.FGColor(th.Muted, "  "+d.note), width)...)
+		note := tui.SanitizePlainText(d.note)
+		rows := wrapDialogTextRows(th.FGColor(th.Muted, "  "+note), width)
+		if len(out) == 1 {
+			// Keep the header/note adjacency from the original renderer.
+			// padDialogFrame owns the blank after the header in this case.
+			out = append(out, rows...)
+		} else {
+			out = appendBtwBlock(out, rows)
+		}
 	}
 
-	for _, t := range d.turns {
-		out = append(out, "")
-		out = append(out, btwUserBubbleRows(th, t.User, width-2)...)
-		if len(t.Tools) > 0 {
-			// Match the main transcript's inter-message separator between
-			// the user bubble and the first tool header.
-			out = append(out, "")
+	for _, turn := range d.turns {
+		out = appendBtwBlock(out, btwUserBubbleRows(th, turn.User, width-2))
+		for _, tool := range turn.Tools {
+			block := d.toolView.RenderToolCall(timedToolView(tool, time.Now()), width)
+			out = appendBtwBlock(out, block)
 		}
-		for _, tool := range t.Tools {
-			out = append(out, d.toolView.RenderToolCall(timedToolView(tool, time.Now()), width)...)
+		if turn.Assistant != "" {
+			out = appendBtwBlock(out, renderDialogMarkdownRows(turn.Assistant, th, width))
 		}
-		if t.Assistant != "" {
-			out = append(out, "")
-			out = append(out, renderDialogMarkdownRows(t.Assistant, th, width)...)
-		}
-		if t.Err != "" {
-			out = append(out, wrapDialogTextRows(th.FGColor(th.Error, "✖ "+t.Err), width)...)
+		if turn.Err != "" {
+			errText := tui.SanitizePlainText(turn.Err)
+			out = appendBtwBlock(out, wrapDialogTextRows(th.FGColor(th.Error, "✖ "+errText), width))
 		}
 	}
 
 	if d.loading && d.spin != nil {
-		out = append(out, "")
 		label := d.activity.label()
 		if label == "" {
 			label = "Preparing request"
@@ -704,25 +737,48 @@ func (d *btwDialog) Render(th tui.Theme, width int) []string {
 			th.FGColor(th.Assistant, label),
 			th.FGColor(th.Muted, d.spin.Elapsed().String()),
 		)
-		out = append(out, "  "+prefix+"  "+th.FGColor(th.Muted, "(esc cancels)"))
+		spinnerRow := "  " + prefix + "  " + th.FGColor(th.Muted, "(esc cancels)")
+		out = appendBtwBlock(out, []string{clipStyledLine(spinnerRow, width)})
+	}
+	if len(out) > 0 && !btwBlankRow(out[len(out)-1]) {
+		out = append(out, "")
+	}
+	return out
+}
+
+func (d *btwDialog) configureEditorLocked(th tui.Theme) {
+	d.editor.Prompt = th.AccentBar(th.Accent)
+	if d.lineInput {
+		d.editor.Prompt = ""
+	}
+}
+
+// Render returns the side-chat panel lines. Called every frame
+// while active. The parent applies padDialogFrame to the returned rows.
+func (d *btwDialog) Render(th tui.Theme, width int) []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.active {
+		return nil
 	}
 
-	out = append(out, "")
+	out := d.btwRowsAboveEditorLocked(th, width)
 	if d.editor != nil {
 		// Render at width-2 to match the two-cell left indent applied
 		// below. CursorPos uses the same width so the reported cursor
 		// column matches the wrapped layout shown on screen.
-		d.editor.Prompt = th.AccentBar(th.Accent)
-		if d.lineInput {
-			d.editor.Prompt = ""
-		}
+		d.configureEditorLocked(th)
 		edLines, _, _ := d.editor.Render(width - 2)
-		for _, l := range edLines {
+		editorRows := make([]string, 0, len(edLines))
+		for _, line := range edLines {
 			// Indent the editor body so it lines up with the side-chat
 			// content column. Editor's prompt already includes a left
 			// marker, so just two cells of pad.
-			out = append(out, "  "+l)
+			editorRows = append(editorRows, "  "+line)
 		}
+		// Never coalesce the editor's first row: an empty single-line editor
+		// is itself blank and remains the cursor target.
+		out = append(out, editorRows...)
 		out = append(out, "") // breathing room between editor and frame rule
 	}
 	out = append(out, frameRuleColor(th, width, th.Accent))
@@ -739,47 +795,11 @@ func (d *btwDialog) CursorPos(width int) (row, col int) {
 	if !d.active || d.editor == nil {
 		return -1, -1
 	}
-	// Reproduce render's structure to find where the editor sits.
-	// Note: the parent (interactive.go) wraps every dialog with
-	// padDialogFrame. It only injects a blank row after the frame
-	// header when Render did not already put one there. With existing
-	// turns or a loading spinner, Render's first body row is already
-	// blank, so counting an extra pad row would place the cursor one
-	// row too low.
-	editorOffset := 1 // header
-	if len(d.turns) == 0 && !d.loading {
-		editorOffset++ // padDialogFrame's post-header blank
-		editorOffset++ // muted "ask anything..." line
-	}
-	if d.note != "" {
-		editorOffset += len(wrapDialogTextRows(d.theme.FGColor(d.theme.Muted, "  "+d.note), width))
-	}
-	for _, t := range d.turns {
-		editorOffset++ // blank
-		editorOffset += len(btwUserBubbleRows(d.theme, t.User, width-2))
-		if len(t.Tools) > 0 {
-			editorOffset++ // main transcript's user-to-tool separator
-		}
-		for _, tool := range t.Tools {
-			editorOffset += len(d.toolView.RenderToolCall(timedToolView(tool, time.Now()), width))
-		}
-		if t.Assistant != "" {
-			editorOffset++ // blank
-			editorOffset += len(renderDialogMarkdownRows(t.Assistant, d.theme, width))
-		}
-		if t.Err != "" {
-			editorOffset += len(wrapDialogTextRows(d.theme.FGColor(d.theme.Error, "✖ "+t.Err), width))
-		}
-	}
-	if d.loading {
-		editorOffset++ // blank
-		editorOffset++ // spinner line
-	}
-	editorOffset++ // pre-editor blank
-	d.editor.Prompt = d.theme.AccentBar(d.theme.Accent)
-	if d.lineInput {
-		d.editor.Prompt = ""
-	}
+	above := d.btwRowsAboveEditorLocked(d.theme, width)
+	// The shared rows include the pre-editor separator, so padding them makes
+	// the same header decision as padding Render's complete output.
+	editorOffset := len(padDialogFrame(above))
+	d.configureEditorLocked(d.theme)
 	_, eRow, eCol := d.editor.Render(width - 2)
 	return editorOffset + eRow, eCol + 2 /* matches render indent */
 }

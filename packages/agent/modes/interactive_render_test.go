@@ -114,6 +114,58 @@ func TestToolEventBurstUsesThrottledInvalidationPath(t *testing.T) {
 	}
 }
 
+func TestInteractiveChatSeparatesTranscriptAndLiveTools(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{
+		Info: session.Info{ID: "render", Run: session.RunStateIdle}, Seq: 1,
+		Messages: []provider.Message{
+			{Role: provider.RoleAssistant, Content: []provider.Content{provider.ToolCallBlock{
+				ID: "finished", Name: "bash", Arguments: json.RawMessage(`{"command":"printf finished"}`),
+			}}},
+			{Role: provider.RoleTool, Content: []provider.Content{provider.ToolResultBlock{
+				CallID: "finished", Content: []provider.Content{provider.TextBlock{Text: "finished\n"}},
+			}}},
+		},
+	}, nil).Once()
+	port.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
+	i := NewInteractive(InteractiveConfig{Port: port, Theme: tui.Dark})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	require.NoError(t, i.attachPort(ctx))
+
+	i.mu.Lock()
+	i.busy = true
+	i.toolOrder = []string{"live"}
+	i.toolCalls["live"] = &tui.ToolCallView{
+		ID: "live", Name: "bash", Args: "printf live", RawJSONBuf: `{"command":"printf live"}`,
+		Result: "live\n", Done: true,
+	}
+	rows := i.buildChatLocked(80)
+	// The finished call must come from the attached transcript, while only
+	// the distinct live call is supplied by the overlay.
+	if len(i.view.Messages) != 2 || len(i.view.ToolCalls) != 1 || i.view.ToolCalls[0].ID != "live" {
+		i.mu.Unlock()
+		t.Fatalf("boundary fixture is not transcript + live: messages=%d tools=%#v", len(i.view.Messages), i.view.ToolCalls)
+	}
+	i.mu.Unlock()
+
+	var headers []int
+	for idx, row := range rows {
+		plain := stripANSIBytes(row)
+		if strings.Contains(plain, "▌ bash printf") {
+			headers = append(headers, idx)
+		}
+	}
+	if len(headers) != 2 || rows[headers[1]-1] != "" || rows[headers[1]-2] == "" {
+		t.Fatalf("transcript/live tools do not have exactly one blank between them:\n%s", strings.Join(rows, "\n"))
+	}
+	// buildChatLocked intentionally trims its final blank because the
+	// bottom-region assembly owns the blank above the status bar.
+	if rows[len(rows)-1] == "" {
+		t.Fatalf("main-screen assembly retained a duplicate final blank:\n%s", strings.Join(rows, "\n"))
+	}
+}
+
 func TestStableChatCacheTracksViewInvalidation(t *testing.T) {
 	i := &Interactive{
 		view: &tui.View{
