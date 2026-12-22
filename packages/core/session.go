@@ -12,6 +12,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -273,9 +275,15 @@ func newSessionAt(p, cwd, providerName, model, version string) (*Session, error)
 	id := uuid.NewString()
 	// O_APPEND keeps rows that RenameSession adds through its own handle: at a
 	// fixed offset, the next write of this session would overwrite them.
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0o644)
+	// Read access lets filesystems that emulate flock take the shared lock.
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_RDWR|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
+	}
+	lockTranscriptShared(f)
+	if !isSameFile(f, p) {
+		_ = f.Close()
+		return nil, fmt.Errorf("session file %q was removed while being created", p)
 	}
 	now := time.Now()
 	timezone, timezoneOffset := localTimeMetadata(now)
@@ -789,9 +797,15 @@ func OpenSession(path string) (*Session, []provider.Message, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	out, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
+	out, err := os.OpenFile(path, os.O_APPEND|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, nil, err
+	}
+	lockTranscriptShared(out)
+	if !isSameFile(out, path) {
+		// A pruner removed it while we were waiting for the lock.
+		_ = out.Close()
+		return nil, nil, &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
 	}
 	s := &Session{
 		ID:             snapshot.Meta.ID,
@@ -834,13 +848,70 @@ func repairToolUseResultPairs(msgs []provider.Message) []provider.Message {
 	return repairSessionMessages(msgs).messages
 }
 
-// LatestSession returns the most recent session file for cwd, or "".
+// LatestSession returns the most recent session file for cwd that holds
+// something and starts readably, or "".
 func LatestSession(root, cwd string) string {
-	paths := ListSessions(root, cwd)
-	if len(paths) == 0 {
-		return ""
+	for _, path := range ListSessions(root, cwd) {
+		if sessionContinuable(path) {
+			return path
+		}
 	}
-	return paths[0]
+	return ""
+}
+
+// sessionContinuable reports whether path has a readable header and user state
+// whose first row is readable too. A crash while writing the first message
+// leaves a transcript that cannot be opened and must not hide older ones.
+// Damage further into a conversation is left for OpenSession to report.
+func sessionContinuable(path string) bool {
+	f, err := openTranscriptFile(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	header, content := true, false
+	_ = forEachJSONLLine(f, func(line []byte) error {
+		blank := isBlankSessionRow(line)
+		if !header && blank {
+			return nil
+		}
+		row, err := decodeSessionLogRow(line)
+		if header {
+			header = false
+			if err != nil || row.typeName != "meta" {
+				return errSessionContent
+			}
+			content = !blank // state such as a goal may live in the header only
+			return nil
+		}
+		content = err == nil
+		return errSessionContent
+	})
+	return content
+}
+
+// ListResumableSessions is ListSessions without the empty transcripts, which
+// may belong to sessions that are still open, and without non-regular files.
+func ListResumableSessions(root, cwd string) []string {
+	return slices.DeleteFunc(ListSessions(root, cwd), func(path string) bool {
+		info, err := os.Stat(path)
+		return (err == nil && !info.Mode().IsRegular()) || sessionHoldsNothing(path)
+	})
+}
+
+var errNotRegularTranscript = errors.New("transcript is not a regular file")
+
+// openTranscriptFile opens the regular file at path for reading. Opening a FIFO
+// would block until something writes to it.
+func openTranscriptFile(path string) (*os.File, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errNotRegularTranscript
+	}
+	return os.Open(path)
 }
 
 // SessionSummary describes one on-disk session at a glance for UI pickers.
@@ -1076,50 +1147,181 @@ func firstTextFromMessage(msg provider.Message) string {
 	return ""
 }
 
+// emptySessionGrace keeps just-created transcripts from being pruned: older
+// zut versions do not lock them, or lock them only after creating them.
+const emptySessionGrace = time.Minute
+
 // PruneEmptySessions deletes session files in cwd's session directory
-// that contain only a meta line (no messages were ever appended).
+// that hold nothing (see sessionHoldsNothing).
 // Cleans up the backlog of empty stubs created by old zut versions
 // that wrote a meta line at NewSession time and never followed up.
+// Open and recently written sessions are kept.
 // Errors are swallowed; the caller treats this as best-effort.
 func PruneEmptySessions(root, cwd string) {
-	dir := SessionsDir(root, cwd)
+	pruneSessions(SessionsDir(root, cwd), branchParents)
+}
+
+// pruneSessions prunes dir, reading the branch parents at most once, and only
+// if there is something to remove.
+func pruneSessions(dir string, scan func(dir string) (map[string]bool, error)) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
+	parents := sync.OnceValues(func() (map[string]bool, error) { return scan(dir) })
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
 			continue
 		}
-		p := filepath.Join(dir, e.Name())
-		if sessionHasNoMessages(p) {
-			_ = os.Remove(p)
-		}
+		removeAbandonedSession(filepath.Join(dir, e.Name()), parents)
 	}
 }
 
-// sessionHasNoMessages returns true when the file at path contains
-// no lines of type "message". Meta-only / usage-only files count as
-// empty. Used by PruneEmptySessions and the Describe path.
-func sessionHasNoMessages(path string) bool {
-	f, err := os.Open(path)
+// removeAbandonedSession removes path if it is an empty transcript that nobody
+// has open. The locks are held from the check to the removal, and any doubt
+// keeps the file.
+func removeAbandonedSession(path string, parents func() (map[string]bool, error)) {
+	info, err := os.Stat(path)
+	// Check before locking so that transcripts with content are never locked:
+	// an opener waits for this lock.
+	if err != nil || !info.Mode().IsRegular() || time.Since(info.ModTime()) < emptySessionGrace || !sessionHoldsNothing(path) {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	// Check again: it may have been written before the lock was taken.
+	if !tryLockExclusive(f) || !isSameFile(f, path) || !sessionHoldsNothing(path) || hasBranches(path, parents) {
+		return
+	}
+	// Daemons of older zut versions lock only this sibling file. It is never
+	// created or removed here: unlinking a lock file would let two processes
+	// lock different inodes under one name.
+	switch lock, err := os.OpenFile(path+".lock", os.O_RDWR, 0); {
+	case err == nil:
+		defer lock.Close()
+		if !tryLockExclusive(lock) {
+			return
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return
+	}
+	if !removeWhileOpen {
+		_ = f.Close()
+	}
+	_ = os.Remove(path)
+}
+
+// hasBranches reports whether the transcript at path may be another one's
+// parent, in which case removing it would cut that one off from the rest of its
+// session. parents returns the result of branchParents for path's directory and
+// is only called when path has an ID that can be pointed at.
+func hasBranches(path string, parents func() (map[string]bool, error)) bool {
+	meta, err := readSessionMetaHeader(path)
+	if err != nil {
+		return false
+	}
+	ids, err := parents()
+	return err != nil || ids[meta.ID]
+}
+
+// branchParents returns the IDs that transcripts in dir name as their parent.
+// It fails if any of them may exist but cannot be read, as it could name any ID.
+// A damaged header or a non-regular file names none. A child stored in another
+// bucket or store does not protect its parent.
+func branchParents(dir string) (map[string]bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	parents := map[string]bool{}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		f, err := openTranscriptFile(filepath.Join(dir, e.Name()))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, errNotRegularTranscript) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		meta, err := decodeSessionMetaHeader(f)
+		_ = f.Close()
+		if err == nil && meta.Parent != "" {
+			parents[meta.Parent] = true
+		}
+	}
+	return parents, nil
+}
+
+// isSameFile reports whether path still names the file opened as f.
+func isSameFile(f *os.File, path string) bool {
+	opened, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	named, err := os.Stat(path)
+	return err == nil && os.SameFile(opened, named)
+}
+
+// sessionHoldsNothing reports whether the transcript at path is known to carry
+// no user state: every row is either a meta row with only header fields, or a
+// usage row with nothing spent. Anything else counts as content, including a
+// row or field that cannot be read. Pruning, Session.Close and the resume
+// lists all use this definition.
+func sessionHoldsNothing(path string) bool {
+	f, err := openTranscriptFile(path)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
-	hasMessage := false
-	_ = forEachJSONLLine(f, func(line []byte) error {
-		var head sessionLineHead
-		if err := json.Unmarshal(line, &head); err != nil {
-			return nil
-		}
-		if head.Type == "message" {
-			hasMessage = true
-			return io.EOF
+	err = forEachJSONLLine(f, func(line []byte) error {
+		if !isBlankSessionRow(line) {
+			return errSessionContent
 		}
 		return nil
 	})
-	return !hasMessage
+	// A read error proves nothing: the unread part may hold data.
+	return err == nil
+}
+
+var errSessionContent = errors.New("session holds content")
+
+func isBlankSessionRow(line []byte) bool {
+	var row struct {
+		Type       string          `json:"type"`
+		Meta       *SessionMeta    `json:"meta"`
+		Usage      *provider.Usage `json:"usage"`
+		Cumulative *provider.Usage `json:"cumulative"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.DisallowUnknownFields()
+	if !json.Valid(line) || dec.Decode(&row) != nil {
+		return false
+	}
+	spent := func(u *provider.Usage) bool { return u != nil && *u != (provider.Usage{}) }
+	switch row.Type {
+	case "meta":
+		return row.Meta != nil && !row.Meta.holdsUserState() && row.Usage == nil && row.Cumulative == nil
+	case "usage":
+		return row.Meta == nil && !spent(row.Usage) && !spent(row.Cumulative)
+	}
+	return false
+}
+
+// holdsUserState reports whether m has anything beyond the header that every
+// new session gets. Fields added later count as user state unless listed here.
+// The lineage of a branch is not user state: /session tree creates one before
+// anything is sent.
+func (m SessionMeta) holdsUserState() bool {
+	m.ID, m.CWD, m.Model, m.Provider, m.Version = "", "", "", "", ""
+	m.Timezone, m.TimezoneOffset = "", ""
+	m.Started, m.DaemonIDs = time.Time{}, nil
+	m.Parent, m.ForkPoint, m.HideFromSessions = "", 0, false
+	return !reflect.ValueOf(m).IsZero()
 }
 
 // ListSessions returns session file paths for cwd, most-recently-
@@ -1791,11 +1993,19 @@ func (s *Session) Close() error {
 	s.writerMu.Lock()
 	defer s.writerMu.Unlock()
 	flushErr := s.buf.Flush()
+	// Another opener of the same transcript keeps it alive, and may have
+	// written to it: only the file on disk tells whether it is still empty.
+	remove := flushErr == nil && s.freshFile && s.messagesAppended == 0 &&
+		tryLockExclusive(s.writer) && isSameFile(s.writer, s.Path) && sessionHoldsNothing(s.Path) &&
+		!hasBranches(s.Path, func() (map[string]bool, error) { return branchParents(filepath.Dir(s.Path)) })
+	// Best-effort cleanup. We deliberately don't propagate the
+	// remove error: if it fails (file already gone, perms changed)
+	// the worst case is one stale empty file in the listing.
+	if remove && removeWhileOpen {
+		_ = os.Remove(s.Path)
+	}
 	closeErr := s.writer.Close()
-	if s.freshFile && s.messagesAppended == 0 && len(s.ExtensionState) == 0 && len(s.Meta.CompactHandoff) == 0 && s.Meta.Mission == nil && s.Meta.Goal == nil && len(s.Meta.GoalHistory) == 0 && s.Meta.Plan == nil {
-		// Best-effort cleanup. We deliberately don't propagate the
-		// remove error: if it fails (file already gone, perms changed)
-		// the worst case is one stale empty file in the listing.
+	if remove && !removeWhileOpen {
 		_ = os.Remove(s.Path)
 	}
 	if flushErr != nil {

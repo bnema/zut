@@ -1054,7 +1054,7 @@ func agentSessionsRoot(root string, args Args) string {
 }
 
 func pickSession(root, cwd string) (string, error) {
-	files := core.ListSessions(root, cwd)
+	files := core.ListResumableSessions(root, cwd)
 	if len(files) == 0 {
 		fmt.Fprintln(os.Stderr, "no sessions for", cwd)
 		return "", nil
