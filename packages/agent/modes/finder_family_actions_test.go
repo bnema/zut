@@ -75,19 +75,8 @@ func TestFinderDeleteWholeFamily(t *testing.T) {
 	require.FileExists(t, fork, "voluntary fork is a separate session")
 	require.Empty(t, loadTestPins(t, root))
 	require.Contains(t, i.statusOK, "2 versions")
-	driveFinderLoop(t, i, func() bool { return !i.finderUpdating && !i.finder.loading })
-	require.Eventually(t, func() bool {
-		res, queryErr := i.finderIndex.Query(context.Background(), sessionindex.Query{Text: "shared"})
-		if queryErr != nil {
-			return false
-		}
-		for _, match := range res.Sessions {
-			if match.Doc.Path == parent || match.Doc.Path == branch {
-				return false
-			}
-		}
-		return true
-	}, 5*time.Second, 10*time.Millisecond)
+	// The index update queued by the deletion clears the overlay once it has run.
+	driveFinderLoop(t, i, func() bool { return i.finder.deleted == nil && !i.finderUpdating && !i.finder.loading })
 	res, err := i.finderIndex.Query(context.Background(), sessionindex.Query{Text: "shared"})
 	require.NoError(t, err)
 	for _, match := range res.Sessions {

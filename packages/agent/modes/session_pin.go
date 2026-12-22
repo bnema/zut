@@ -25,26 +25,6 @@ func (i *Interactive) sessionPins() *sessionpins.Store {
 	return store
 }
 
-// removeSessionPins removes pins for item.Key and every managed version.
-// Missing or otherwise unmanaged version files are skipped so a deleted old
-// version cannot prevent unpinning the current session. The first real store
-// error is returned.
-func (i *Interactive) removeSessionPins(ctx context.Context, store *sessionpins.Store, item finderItem) error {
-	paths := item.Versions
-	if item.Key != "" {
-		paths = append([]string{item.Key}, paths...)
-	}
-	for _, path := range paths {
-		if _, err := core.ManagedSessionMeta(ctx, i.sessionsRoot(), path); err != nil {
-			continue
-		}
-		if err := store.Remove(ctx, path); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // runPinCommand handles /pin [reason] for the current session:
 //   - not pinned: pin it, with the optional reason;
 //   - pinned, no reason: unpin it;
@@ -69,38 +49,35 @@ func (i *Interactive) runPinCommand(ctx context.Context, args string) {
 		i.setFinderStatusErr("pin: " + err.Error())
 		return
 	}
-	item := finderItem{Key: path}
-	// Without the other versions, /pin still works on this one.
-	if versions, err := core.ManagedSessionVersions(ctx, i.sessionsRoot(), path); err == nil {
-		for _, version := range versions {
-			if finderLiveKey(version) != finderLiveKey(path) {
-				item.Versions = append(item.Versions, version)
+	// Without pins the other versions cannot matter. Without the versions,
+	// /pin still works on this one.
+	var versions []string
+	if len(pins) > 0 {
+		if family, err := core.ManagedSessionVersions(ctx, i.sessionsRoot(), path); err == nil {
+			for _, version := range family {
+				if finderLiveKey(version) != finderLiveKey(path) {
+					versions = append(versions, version)
+				}
 			}
 		}
 	}
 	reason := sessionpins.NormalizeReason(args)
-	_, _, pinned := finderItemPin(item, pins)
+	_, pinned := finderPin(path, versions, pins)
 	switch {
 	case pinned && reason == "":
-		if err := i.removeSessionPins(ctx, store, item); err != nil {
+		if err := store.Remove(ctx, append([]string{path}, versions...)...); err != nil {
 			i.setFinderStatusErr("unpin: " + err.Error())
 			return
 		}
 		i.setFinderStatusOK("session unpinned")
 	case pinned:
-		// A reason belongs to the current path. Remove stale version pins so
-		// an older reason cannot win the next family-pin lookup.
-		if err := i.removeSessionPins(ctx, store, finderItem{Versions: item.Versions}); err != nil {
-			i.setFinderStatusErr("pin: " + err.Error())
-			return
-		}
-		if _, err := store.Set(ctx, path, reason); err != nil {
+		if _, err := store.Set(ctx, path, reason, versions...); err != nil {
 			i.setFinderStatusErr("pin: " + err.Error())
 			return
 		}
 		i.setFinderStatusOK("pin reason updated: " + reason)
 	default:
-		if _, err := store.Set(ctx, path, reason); err != nil {
+		if _, err := store.Set(ctx, path, reason, versions...); err != nil {
 			i.setFinderStatusErr("pin: " + err.Error())
 			return
 		}
@@ -132,9 +109,9 @@ func (i *Interactive) finderSetPin(ctx context.Context, item finderItem, pin boo
 	reason = sessionpins.NormalizeReason(reason)
 	var err error
 	if pin {
-		_, err = store.Set(ctx, item.Key, reason)
+		_, err = store.Set(ctx, item.Key, reason, item.Versions...)
 	} else {
-		err = i.removeSessionPins(ctx, store, item)
+		err = store.Remove(ctx, append([]string{item.Key}, item.Versions...)...)
 	}
 	if err != nil {
 		i.setFinderStatusErr(verb + ": " + err.Error())

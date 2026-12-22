@@ -125,7 +125,7 @@ func (m *finderModel) decorateLive(raw []finderItem) []finderItem {
 		if seen[key] || versions[key] {
 			continue
 		}
-		if pin, _, ok := finderItemPin(item, m.pins); ok {
+		if pin, ok := finderPin(item.Key, item.Versions, m.pins); ok {
 			item.Pinned, item.PinReason = true, pin.Reason
 			pinnedTop = append(pinnedTop, item)
 		} else {

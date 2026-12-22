@@ -76,17 +76,16 @@ func (s *finderSessionSource) recent(ctx context.Context, cwd string, pins map[s
 	}
 	var pinned, rest []finderItem
 	for _, doc := range docs {
-		item := finderMatchItem(sessionindex.SessionMatch{Doc: doc})
-		if _, _, ok := finderItemPin(item, pins); ok {
-			pinned = append(pinned, item)
+		if _, ok := finderPin(doc.Path, doc.Versions, pins); ok {
+			pinned = append(pinned, finderMatchItem(sessionindex.SessionMatch{Doc: doc}))
 		} else if len(rest) < finderSessionLimit {
-			rest = append(rest, item)
+			rest = append(rest, finderMatchItem(sessionindex.SessionMatch{Doc: doc}))
 		}
 	}
 	finderApplyPins(pinned, pins)
 	sort.SliceStable(pinned, func(a, b int) bool {
-		pa, _, _ := finderItemPin(pinned[a], pins)
-		pb, _, _ := finderItemPin(pinned[b], pins)
+		pa, _ := finderPin(pinned[a].Key, pinned[a].Versions, pins)
+		pb, _ := finderPin(pinned[b].Key, pinned[b].Versions, pins)
 		return pa.PinnedAt.Before(pb.PinnedAt)
 	})
 	return finderResults{Items: append(pinned, rest...)}, nil
@@ -119,8 +118,7 @@ func (s *finderSessionSource) titleCandidates(ctx context.Context, cwd string, p
 	}
 	out := all[:finderRecentLimit:finderRecentLimit]
 	for _, doc := range all[finderRecentLimit:] {
-		item := finderMatchItem(sessionindex.SessionMatch{Doc: doc})
-		if _, _, ok := finderItemPin(item, pins); ok {
+		if _, ok := finderPin(doc.Path, doc.Versions, pins); ok {
 			out = append(out, doc)
 		}
 	}
@@ -143,31 +141,26 @@ func finderReasonMatches(reason, query string) bool {
 	return true
 }
 
-// finderItemPin selects the pin that represents an item. Main rows use
-// their own path first, then the earliest-pinned version. Older rows and
-// live-only rows have no Versions and therefore use only their own path.
-// The returned path identifies the selected pin for ordering and updates.
-func finderItemPin(item finderItem, pins map[string]sessionpins.Pin) (sessionpins.Pin, string, bool) {
-	if item.Older {
-		pin, ok := pins[sessionpins.Key(item.Key)]
-		return pin, item.Key, ok
+// finderPin selects the pin that represents a session: the one of key, else
+// the earliest among versions (the smallest path on a tie).
+func finderPin(key string, versions []string, pins map[string]sessionpins.Pin) (sessionpins.Pin, bool) {
+	if pin, ok := pins[sessionpins.Key(key)]; ok {
+		return pin, true
 	}
-	if pin, ok := pins[sessionpins.Key(item.Key)]; ok {
-		return pin, item.Key, true
-	}
-	bestPath := ""
 	var best sessionpins.Pin
-	for _, path := range item.Versions {
-		pin, ok := pins[sessionpins.Key(path)]
+	bestKey := ""
+	for _, path := range versions {
+		k := sessionpins.Key(path)
+		pin, ok := pins[k]
 		if !ok {
 			continue
 		}
-		if bestPath == "" || pin.PinnedAt.Before(best.PinnedAt) ||
-			(pin.PinnedAt.Equal(best.PinnedAt) && sessionpins.Key(path) < sessionpins.Key(bestPath)) {
-			best, bestPath = pin, path
+		if bestKey == "" || pin.PinnedAt.Before(best.PinnedAt) ||
+			(pin.PinnedAt.Equal(best.PinnedAt) && k < bestKey) {
+			best, bestKey = pin, k
 		}
 	}
-	return best, bestPath, bestPath != ""
+	return best, bestKey != ""
 }
 
 // finderApplyPins marks pinned items and sets their reason.
@@ -176,7 +169,7 @@ func finderApplyPins(items []finderItem, pins map[string]sessionpins.Pin) {
 		return
 	}
 	for idx := range items {
-		if pin, _, ok := finderItemPin(items[idx], pins); ok {
+		if pin, ok := finderPin(items[idx].Key, items[idx].Versions, pins); ok {
 			items[idx].Pinned, items[idx].PinReason = true, pin.Reason
 		}
 	}
@@ -207,8 +200,7 @@ func finderTitleMatches(docs []sessionindex.SessionDoc, have []sessionindex.Sess
 		out = append(out, sessionindex.SessionMatch{Doc: doc})
 	}
 	for _, doc := range docs {
-		item := finderMatchItem(sessionindex.SessionMatch{Doc: doc})
-		if pin, _, ok := finderItemPin(item, pins); ok && !seen[doc.Path] && finderReasonMatches(pin.Reason, query) {
+		if pin, ok := finderPin(doc.Path, doc.Versions, pins); ok && !seen[doc.Path] && finderReasonMatches(pin.Reason, query) {
 			seen[doc.Path] = true
 			out = append(out, sessionindex.SessionMatch{Doc: doc})
 		}

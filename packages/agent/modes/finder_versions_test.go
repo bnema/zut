@@ -149,26 +149,21 @@ func TestFinderPinHelperPrefersKeyThenEarliestVersion(t *testing.T) {
 		"/s/parent": {Reason: "parent", PinnedAt: now.Add(-time.Hour)},
 		"/s/older":  {Reason: "older", PinnedAt: now.Add(-2 * time.Hour)},
 	}
-	item := finderItem{Key: "/s/branch", Versions: []string{"/s/parent", "/s/older"}}
-	pin, path, ok := finderItemPin(item, pins)
+	versions := []string{"/s/parent", "/s/older"}
+	pin, ok := finderPin("/s/branch", versions, pins)
 	require.True(t, ok)
-	require.Equal(t, "/s/older", path)
 	require.Equal(t, "older", pin.Reason)
 
 	pins["/s/branch"] = sessionpins.Pin{Reason: "current", PinnedAt: now}
-	pin, path, ok = finderItemPin(item, pins)
+	pin, ok = finderPin("/s/branch", versions, pins)
 	require.True(t, ok)
-	require.Equal(t, "/s/branch", path)
 	require.Equal(t, "current", pin.Reason)
 
-	item.Older = true
-	item.Key = "/s/unpinned"
-	_, _, ok = finderItemPin(item, pins)
-	require.False(t, ok, "older rows never fall back to Versions")
-	item.Key = "/s/parent"
-	pin, path, ok = finderItemPin(item, pins)
+	// Older rows have no versions.
+	_, ok = finderPin("/s/unpinned", nil, pins)
+	require.False(t, ok)
+	pin, ok = finderPin("/s/parent", nil, pins)
 	require.True(t, ok)
-	require.Equal(t, "/s/parent", path)
 	require.Equal(t, "parent", pin.Reason, "older rows use their own pin")
 }
 
@@ -243,4 +238,36 @@ func TestFinderSetPinUpdatesEveryVersion(t *testing.T) {
 	require.NotContains(t, m.pins, "/s/parent")
 	require.NotContains(t, m.pins, "/s/old")
 	require.Equal(t, "new reason", m.pins["/s/branch"].Reason)
+}
+
+func TestFinderUnpinDropsUnreadableVersionPin(t *testing.T) {
+	root, cwd := t.TempDir(), t.TempDir()
+	base := time.Unix(1_700_002_300, 0)
+	parent := finderVersionParent(t, root, cwd, base)
+	branch := finderVersionBranch(t, parent, root, cwd, base)
+	i := newFinderActionInteractive(t, root, "")
+	ctx := context.Background()
+	_, err := testPinStore(t, root).Set(ctx, parent, "parent")
+	require.NoError(t, err)
+	f, err := os.OpenFile(parent, os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = f.WriteString("{broken\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+	_, err = core.ManagedSessionMeta(ctx, root, parent)
+	require.Error(t, err)
+
+	i.finderSetPin(ctx, finderItem{Key: branch, Versions: []string{parent}}, false, "")
+	require.Empty(t, i.statusErr)
+	require.Contains(t, i.statusOK, "unpinned session")
+	require.Empty(t, loadTestPins(t, root))
+
+	// /pin on the other version drops it too.
+	_, err = testPinStore(t, root).Set(ctx, parent, "parent")
+	require.NoError(t, err)
+	i.portInfo.SessionPath = branch
+	i.runPinCommand(ctx, "")
+	require.Empty(t, i.statusErr)
+	require.Equal(t, "session unpinned", i.statusOK)
+	require.Empty(t, loadTestPins(t, root))
 }

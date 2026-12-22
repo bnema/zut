@@ -266,17 +266,19 @@ func (i *Interactive) finderSessionGuard(ctx context.Context, item finderItem, d
 // deletion are reported by finderDeleteNow with partial progress.
 func (i *Interactive) finderSessionActiveGuard(item finderItem, deleting bool) (current bool, err string) {
 	if cur := i.currentSessionPath(); cur != "" {
-		for _, candidate := range append([]string{item.Key}, item.Versions...) {
-			if filepath.Clean(cur) != filepath.Clean(candidate) || !deleting && candidate != item.Key {
-				continue
-			}
-			if deleting && candidate != item.Key {
-				return false, "cannot delete the active session; another version of this session is active: " + friendlyPath(candidate)
-			}
+		cur = filepath.Clean(cur)
+		if cur == filepath.Clean(item.Key) {
 			if deleting {
 				return true, "cannot delete the active session; resume another session first"
 			}
 			return true, ""
+		}
+		if deleting {
+			for _, path := range item.Versions {
+				if cur == filepath.Clean(path) {
+					return false, "cannot delete the active session; another version of this session is active: " + friendlyPath(path)
+				}
+			}
 		}
 	}
 	i.mu.Lock()
@@ -340,12 +342,6 @@ func (i *Interactive) finderDelete(ctx context.Context, item finderItem) {
 		i.setFinderStatusErr(guard)
 		return
 	}
-	if len(item.Versions) > 0 {
-		if guard := i.finderDeleteVersionsGuard(ctx, item); guard != "" {
-			i.setFinderStatusErr(guard)
-			return
-		}
-	}
 	client := i.SessionClient()
 	if client == nil {
 		i.setFinderStatusErr("finder: running sessions are not known; delete refused")
@@ -359,36 +355,24 @@ func (i *Interactive) finderDelete(ctx context.Context, item finderItem) {
 		callCtx, cancel := context.WithTimeout(ctx, timeout)
 		infos, err := client.List(callCtx)
 		cancel()
-		var versions []string
-		var versionsErr error
+		var guard string
+		var newer bool
 		if err == nil {
-			versions, versionsErr = core.ManagedSessionVersions(ctx, i.sessionsRoot(), item.Key)
+			if guard = i.finderDeleteVersionsGuard(ctx, item); guard == "" {
+				guard, newer = i.finderNewVersionGuard(ctx, item)
+			}
 		}
 		apply := func() {
 			if err != nil {
 				i.setFinderStatusErr("finder: list running sessions: " + err.Error() + "; delete refused")
 				return
 			}
-			if versionsErr != nil {
-				i.setFinderStatusErr("finder: read session versions: " + versionsErr.Error() + "; delete refused")
-				return
-			}
-			known := map[string]bool{finderLiveKey(item.Key): true}
-			for _, path := range item.Versions {
-				known[finderLiveKey(path)] = true
-			}
-			for _, path := range versions {
-				if !known[finderLiveKey(path)] {
-					// The index leaves out unreadable files, so a retry
-					// would never find this version in the row.
-					if _, err := core.ManagedSessionMeta(ctx, i.sessionsRoot(), path); err != nil {
-						i.setFinderStatusErr("delete refused: cannot read another version of this session, " + friendlyPath(path) + ": " + err.Error())
-						return
-					}
-					i.setFinderStatusErr("delete refused: this session has a newer version; try again")
+			if guard != "" {
+				i.setFinderStatusErr(guard)
+				if newer {
 					i.startFinderIndexUpdate(ctx)
-					return
 				}
+				return
 			}
 			live := finderLiveItems(infos)
 			i.mu.Lock()
@@ -423,26 +407,46 @@ func (i *Interactive) finderDelete(ctx context.Context, item finderItem) {
 	}()
 }
 
-// finderDeleteVersionsGuard validates every existing family path before any
-// deletion. Missing version files are skipped; all other failures refuse the
-// whole operation.
+// finderDeleteVersionsGuard validates the other versions of item's row before
+// any deletion. Missing version files are skipped; all other failures refuse
+// the whole operation.
 func (i *Interactive) finderDeleteVersionsGuard(ctx context.Context, item finderItem) string {
-	for _, path := range append([]string{item.Key}, item.Versions...) {
-		if _, err := core.ManagedSessionMeta(ctx, i.sessionsRoot(), path); err != nil {
-			if errors.Is(err, os.ErrNotExist) && path != item.Key {
-				continue
-			}
-			if path != item.Key {
-				return "cannot delete another version of this session: " + friendlyPath(path) + ": " + err.Error()
-			}
-			return "finder: refusing to modify " + friendlyPath(path) + ": " + err.Error()
+	for _, path := range item.Versions {
+		if _, err := core.ManagedSessionMeta(ctx, i.sessionsRoot(), path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "cannot delete another version of this session: " + friendlyPath(path) + ": " + err.Error()
 		}
 	}
 	return ""
 }
 
+// finderNewVersionGuard reads the session's versions from disk and refuses the
+// deletion when item's row misses one. newer reports a readable one, which an
+// index update adds to the row.
+func (i *Interactive) finderNewVersionGuard(ctx context.Context, item finderItem) (guard string, newer bool) {
+	versions, err := core.ManagedSessionVersions(ctx, i.sessionsRoot(), item.Key)
+	if err != nil {
+		return "finder: read session versions: " + err.Error() + "; delete refused", false
+	}
+	known := map[string]bool{finderLiveKey(item.Key): true}
+	for _, path := range item.Versions {
+		known[finderLiveKey(path)] = true
+	}
+	for _, path := range versions {
+		if known[finderLiveKey(path)] {
+			continue
+		}
+		// The index leaves out unreadable files, so a retry would never
+		// find this version in the row.
+		if _, err := core.ManagedSessionMeta(ctx, i.sessionsRoot(), path); err != nil {
+			return "delete refused: cannot read another version of this session, " + friendlyPath(path) + ": " + err.Error(), false
+		}
+		return "delete refused: this session has a newer version; try again", true
+	}
+	return "", false
+}
+
 // finderDeleteNow deletes every version of a guarded session, its own file
-// last, removes the row, and drops every path from pins and the index before
+// last, removes the row, and drops the session's pins and index entries before
 // refreshing the index. It stops at the first failure and reports how many
 // files are already gone.
 func (i *Interactive) finderDeleteNow(ctx context.Context, item finderItem) {
@@ -471,9 +475,7 @@ func (i *Interactive) finderDeleteNow(ctx context.Context, item finderItem) {
 	}
 	index, retry := i.finderIndex, i.finderRetryDelay
 	i.mu.Unlock()
-	for _, path := range paths {
-		i.forgetSessionPin(ctx, path)
-	}
+	i.forgetSessionPin(ctx, item.Key)
 	status := "deleted session: " + friendlyPath(item.Key)
 	if deleted > 1 {
 		status += fmt.Sprintf(" (%d versions)", deleted)
@@ -483,19 +485,16 @@ func (i *Interactive) finderDeleteNow(ctx context.Context, item finderItem) {
 		return
 	}
 	go func() {
-		// ErrBusy: another writer holds the lock; retry once per path. The
-		// update queued afterwards also drops files that no longer exist.
-		for _, path := range paths {
-			err := index.Forget(path)
-			if errors.Is(err, sessionindex.ErrBusy) {
-				timer := time.NewTimer(retry)
-				select {
-				case <-timer.C:
-					_ = index.Forget(path)
-				case <-ctx.Done():
-					timer.Stop()
-					return
-				}
+		// ErrBusy: another writer holds the lock; retry once. The update
+		// queued afterwards also drops files that no longer exist.
+		if err := index.Forget(paths...); errors.Is(err, sessionindex.ErrBusy) {
+			timer := time.NewTimer(retry)
+			select {
+			case <-timer.C:
+				_ = index.Forget(paths...)
+			case <-ctx.Done():
+				timer.Stop()
+				return
 			}
 		}
 		select {
