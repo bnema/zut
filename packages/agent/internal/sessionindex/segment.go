@@ -33,8 +33,10 @@ import (
 //	            Started i64, Updated i64 (unix ns, minInt64 = zero time),
 //	            Size varint, Cursor.Offset varint, Cursor.MsgSeq uvarint,
 //	            str Cursor.MetaID, Cursor.HeadHash u64, TotalMsgs uvarint,
-//	            flags u8 (bit 0 = Excluded)
-//	            (str = uvarint length + bytes)
+//	            str Parent, LastUserAt i64, ForkPoint uvarint, ForkAt i64,
+//	            flags u8 (bit 0 = Excluded, bit 1 = Hidden, bit 2 = Renamed)
+//	            (str = uvarint length + bytes; times use unix ns, minInt64 = zero;
+//	            excluded docs have empty/zero values except Path, Size, Updated)
 //	  first     u32 x (nDocs+1)
 //	  rowFirst  u32 x (nDocs+1)
 //	  termOffs  u32 x (nTerms+1), offsets into terms
@@ -45,7 +47,7 @@ import (
 //	            Len u32, Role u8, Time i64, Fingerprint u64
 const (
 	segmentMagic     = "ZUTSIDX\x00"
-	formatVersion    = 4
+	formatVersion    = 5
 	tokenizerVersion = 1
 	headerSize       = 128
 	rowSize          = 33
@@ -124,6 +126,10 @@ func encodeSegment(m *memIndex) []byte {
 
 	mark(secDocs)
 	for _, d := range m.docs {
+		if d.Excluded {
+			// Markers carry no metadata or scan state beyond Path/Size/Updated.
+			d = docEntry{SessionDoc: SessionDoc{Path: d.Path, Updated: d.Updated}, Size: d.Size, Excluded: true}
+		}
 		str(d.Path)
 		str(d.ID)
 		str(d.CWD)
@@ -139,9 +145,19 @@ func encodeSegment(m *memIndex) []byte {
 		str(d.Cursor.MetaID)
 		buf = le.AppendUint64(buf, d.Cursor.HeadHash)
 		buf = binary.AppendUvarint(buf, uint64(d.TotalMsgs))
+		str(d.Parent)
+		buf = le.AppendUint64(buf, uint64(encodeTime(d.LastUserAt)))
+		buf = binary.AppendUvarint(buf, uint64(d.ForkPoint))
+		buf = le.AppendUint64(buf, uint64(encodeTime(d.ForkAt)))
 		var flags byte
 		if d.Excluded {
-			flags |= 1
+			flags |= 1 << 0
+		}
+		if d.Hidden {
+			flags |= 1 << 1
+		}
+		if d.Renamed {
+			flags |= 1 << 2
 		}
 		buf = append(buf, flags)
 	}
@@ -440,10 +456,21 @@ func decodeDocs(b []byte, n int) ([]docEntry, error) {
 		d.Cursor.MetaID = str()
 		d.Cursor.HeadHash = u64()
 		d.TotalMsgs = int(uv())
-		if len(b) == 0 || b[0] > 1 {
+		d.Parent = str()
+		d.LastUserAt = decodeTime(int64(u64()))
+		forkPoint := uv()
+		if forkPoint > uint64(^uint(0)>>1) {
+			bad = true
+		}
+		d.ForkPoint = int(forkPoint)
+		d.ForkAt = decodeTime(int64(u64()))
+		if len(b) == 0 || b[0]&^0x07 != 0 {
 			bad = true
 		} else {
-			d.Excluded = b[0] == 1
+			flags := b[0]
+			d.Excluded = flags&(1<<0) != 0
+			d.Hidden = flags&(1<<1) != 0
+			d.Renamed = flags&(1<<2) != 0
 			b = b[1:]
 		}
 		if bad {

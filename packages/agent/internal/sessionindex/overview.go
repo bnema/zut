@@ -6,7 +6,7 @@ import (
 	"github.com/bnema/zut/packages/provider"
 )
 
-// Overview summarizes one indexed session.
+// Overview summarizes the timeline of one indexed session version.
 type Overview struct {
 	Doc SessionDoc
 	// UserMsgs and AgentMsgs count indexed user and assistant messages.
@@ -17,9 +17,9 @@ type Overview struct {
 	First, Last *Snippet
 }
 
-// Overview returns the overview of the indexed session at path. ok is
-// false when path is not indexed or the index does not exist. It reads the
-// session's rows from the index and at most two rows from the session file.
+// Overview returns the timeline overview of the indexed version at path. ok
+// is false when path is not indexed or the index does not exist. It reads the
+// timeline rows from the index and at most two rows from session files.
 func (x *Index) Overview(ctx context.Context, path string) (ov Overview, ok bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return Overview{}, false, err
@@ -41,17 +41,19 @@ func (x *Index) Overview(ctx context.Context, path string) (ov Overview, ok bool
 		x.mu.Unlock()
 		return Overview{}, false, nil
 	}
-	doc, base := seg.docs[d], seg.first[d]
-	rows, err := seg.docRows(d)
+	fs := newFamilySet(seg.docs)
+	fi := fs.byDoc[d]
+	loader := &rowLoader{src: seg, cache: make(map[int][]rowEntry)}
+	rows, err := fs.timeline(ctx, seg, loader, fi, d)
 	x.mu.Unlock()
 	if err != nil {
 		return Overview{}, false, err
 	}
 
-	ov.Doc = doc.SessionDoc
+	ov.Doc = fs.sessionDoc(fi, d)
 	first, last := -1, -1
 	for idx, r := range rows {
-		switch r.Role {
+		switch r.row.Role {
 		case provider.RoleUser:
 			ov.UserMsgs++
 			if first < 0 {
@@ -67,11 +69,7 @@ func (x *Index) Overview(ctx context.Context, path string) (ov Overview, ok bool
 		if idx < 0 {
 			continue
 		}
-		r := rows[idx]
-		refs = append(refs, HitRef{
-			Path: path, MsgSeq: int(r.MsgID - base), TotalMsgs: doc.TotalMsgs,
-			Fingerprint: r.Fingerprint, Role: r.Role, Time: r.Time, Offset: r.Offset, Len: r.Len,
-		})
+		refs = append(refs, timelineHitRef(seg, rows[idx]))
 	}
 	if len(refs) == 0 {
 		return ov, true, nil

@@ -28,9 +28,13 @@ type docEntry struct {
 	// TotalMsgs is the number of message rows (Cursor.MsgSeq). Global
 	// message IDs of this doc are first[d] .. first[d]+TotalMsgs-1.
 	TotalMsgs int
-	// Excluded marks a file that is not listable (hidden or invalid). It is
-	// kept with only Path, Size, and Updated so unchanged files are not
-	// re-checked; it has no rows or postings.
+	// ForkPoint is the number of leading message rows copied from Parent.
+	ForkPoint int
+	// ForkAt is the latest ordinary copied text time, or the latest copied
+	// compaction summary time when no ordinary copied text exists.
+	ForkAt time.Time
+	// Excluded marks an invalid file. It is kept with only Path, Size, and
+	// Updated so unchanged files are not re-checked; it has no rows or postings.
 	Excluded bool
 }
 
@@ -64,7 +68,7 @@ type docBuild struct {
 	doc   docEntry
 	terms map[string][]uint32 // term -> ascending local MsgSeq
 	rows  []rowEntry          // MsgID holds the local MsgSeq
-	skip  bool                // hidden or unreadable: not indexed
+	skip  bool                // invalid or unreadable: not indexed
 	// reset reports that a resumed scan restarted at 0 (file rewritten).
 	reset bool
 	// scanned counts the session bytes read for this doc across every pass
@@ -139,10 +143,10 @@ func docTitle(s string) string {
 	return ""
 }
 
-// buildDoc extracts one session. Files that vanish, are not listable, or
-// fail to scan are marked skip (excluded when they exist but are not
-// listable). An append job scans only the tail and reuses the old summary
-// unless the tail may change it (meta, rename, compaction, or malformed rows),
+// buildDoc extracts one session. Files that vanish, are invalid, or fail to
+// scan are marked skip (excluded when they exist but are invalid). An append
+// job scans only the tail and reuses the old summary unless the tail may change
+// it (meta, rename, compaction, or malformed rows),
 // the session is a branch, or the old title is empty: in those cases the
 // listability check and summary run again.
 func buildDoc(ctx context.Context, job scanJob, opts Options) docBuild {
@@ -150,6 +154,13 @@ func buildDoc(ctx context.Context, job scanJob, opts Options) docBuild {
 	info, err := os.Stat(path)
 	if err != nil {
 		return docBuild{skip: true}
+	}
+	// A tail scan cannot recover copied rows missed by an earlier partial
+	// branch index, and an excluded marker has no valid scan cursor. Rescan
+	// those files in full instead of carrying incomplete metadata forward.
+	rescan := job.old != nil && (job.old.Excluded || job.old.Cursor.Offset == 0 || job.old.Cursor.MsgSeq < job.old.ForkPoint)
+	if rescan {
+		job.old = nil
 	}
 	size := info.Size()
 	excluded := func(scanned int64) docBuild {
@@ -169,10 +180,34 @@ func buildDoc(ctx context.Context, job scanJob, opts Options) docBuild {
 		checked = true
 	}
 	b := docBuild{terms: map[string][]uint32{}}
+	var lastUserAt time.Time
+	var hasLastUser bool
+	var forkTextAt, forkSummaryAt time.Time
+	var hasForkText, hasForkSummary bool
+	type scannedRow struct {
+		seq        int
+		time       time.Time
+		compaction bool
+	}
+	// Only copied-prefix rows are needed after the scan returns first-row meta.
+	var scannedRows []scannedRow
 	// ScanSessionText decides a restart before emitting any row, so on
 	// Reset every collected row belongs to the full rescan.
 	cur, meta, err := core.ScanSessionText(ctx, path, from, func(row core.SessionTextRow) error {
-		if opts.Skip != nil && opts.Skip(row.Message) {
+		skip := opts.Skip != nil && opts.Skip(row.Message)
+		compaction := row.Message.Meta["compaction"] == "true"
+		retained := core.IsRetainedContextMessage(row.Message)
+		if retained {
+			return nil
+		}
+		if row.Role == provider.RoleUser && !compaction && row.Message.Meta[core.WatcherNoteMetaKey] != "true" &&
+			!skip && (!hasLastUser || row.Time.After(lastUserAt)) {
+			lastUserAt, hasLastUser = row.Time, true
+		}
+		// Compaction summaries still determine ForkAt, but are generated
+		// text and must not become searchable rows or user activity.
+		scannedRows = append(scannedRows, scannedRow{seq: row.MsgSeq, time: row.Time, compaction: compaction})
+		if compaction || skip || len(row.Texts) == 0 {
 			return nil
 		}
 		seq := uint32(row.MsgSeq)
@@ -195,11 +230,46 @@ func buildDoc(ctx context.Context, job scanJob, opts Options) docBuild {
 	} else {
 		scanned += cur.Offset - from.Offset
 	}
+	forkPoint := meta.ForkPoint
+	if meta.Parent == "" || forkPoint < 0 {
+		forkPoint = 0
+	}
+	for _, row := range scannedRows {
+		if row.seq >= forkPoint {
+			continue
+		}
+		if row.compaction {
+			if !hasForkSummary || row.time.After(forkSummaryAt) {
+				forkSummaryAt, hasForkSummary = row.time, true
+			}
+		} else if !hasForkText || row.time.After(forkTextAt) {
+			forkTextAt, hasForkText = row.time, true
+		}
+	}
+	forkAt := forkTextAt
+	if !hasForkText && hasForkSummary {
+		forkAt = forkSummaryAt
+	}
+	if job.old != nil && !cur.Reset {
+		// Only a branch tail beyond its copied prefix can reuse ForkAt.
+		// Non-branches and zero-length forks have no copied timeline.
+		if meta.Parent != "" && forkPoint > 0 && from.MsgSeq >= forkPoint {
+			forkAt = job.old.ForkAt
+		}
+		if !job.old.LastUserAt.IsZero() && (!hasLastUser || job.old.LastUserAt.After(lastUserAt)) {
+			lastUserAt, hasLastUser = job.old.LastUserAt, true
+		}
+	}
 	doc := docEntry{
-		SessionDoc: SessionDoc{Path: path, ID: meta.ID, Updated: info.ModTime()},
-		Size:       size,
-		Cursor:     cur,
-		TotalMsgs:  cur.MsgSeq,
+		SessionDoc: SessionDoc{
+			Path: path, ID: meta.ID, Updated: info.ModTime(),
+			Parent: meta.Parent, Hidden: meta.HideFromSessions, LastUserAt: lastUserAt,
+		},
+		Size:      size,
+		Cursor:    cur,
+		TotalMsgs: cur.MsgSeq,
+		ForkPoint: forkPoint,
+		ForkAt:    forkAt,
 	}
 	doc.Cursor.Reset, doc.Cursor.SawMetaChange = false, false
 	doc.Cursor.Cost, doc.Cursor.SawCost = 0, false
@@ -207,6 +277,7 @@ func buildDoc(ctx context.Context, job scanJob, opts Options) docBuild {
 	if reuse {
 		doc.ID, doc.CWD, doc.Title, doc.Started = job.old.ID, job.old.CWD, job.old.Title, job.old.Started
 		doc.Model, doc.Provider, doc.Cost = job.old.Model, job.old.Provider, job.old.Cost
+		doc.Renamed = job.old.Renamed
 		if cur.SawCost {
 			doc.Cost = cur.Cost // usage rows append without a meta change
 		}
@@ -222,9 +293,7 @@ func buildDoc(ctx context.Context, job scanJob, opts Options) docBuild {
 		if ctx.Err() != nil {
 			return docBuild{skip: true}
 		}
-		if sum.HideFromSessions {
-			return excluded(scanned)
-		}
+		doc.Renamed = sum.Renamed
 		title := sum.Title
 		if title == "" {
 			title = sum.FirstUserText
@@ -232,7 +301,7 @@ func buildDoc(ctx context.Context, job scanJob, opts Options) docBuild {
 		doc.CWD, doc.Title, doc.Started = sum.CWD, docTitle(title), sum.Started
 		doc.Model, doc.Provider, doc.Cost = sum.Model, sum.Provider, sum.TotalCost
 	}
-	b.doc, b.reset, b.scanned = doc, cur.Reset, scanned
+	b.doc, b.reset, b.scanned = doc, cur.Reset || rescan, scanned
 	return b
 }
 
@@ -247,14 +316,22 @@ func runQuery(ctx context.Context, src *segment, q Query) (Result, error) {
 	tokens, _ := ParseQuery(q.Text)
 	docs, first := src.docs, src.first
 	var res Result
+	families := newFamilySet(docs)
 	if len(tokens) == 0 {
-		for _, d := range recentDocs(docs, q.CWD, q.Limit) {
+		recent, err := recentFamilies(ctx, src, families, q.CWD, q.Limit)
+		if err != nil {
+			return Result{}, err
+		}
+		for _, d := range recent {
 			res.Sessions = append(res.Sessions, SessionMatch{Doc: d})
 		}
 		return res, nil
 	}
 	if len(docs) == 0 {
 		return res, nil
+	}
+	if !families.singleVersion() {
+		return runFamilyQuery(ctx, src, q, tokens, families)
 	}
 	nMsgs := int(first[len(first)-1])
 	sets := make([]bitset, len(tokens))
@@ -359,6 +436,9 @@ type bitset []uint64
 func newBitset(n int) bitset   { return make(bitset, (n+63)/64) }
 func (b bitset) set(i uint32)  { b[i>>6] |= 1 << (i & 63) }
 func (b bitset) clone() bitset { return append(bitset(nil), b...) }
+func (b bitset) has(i uint32) bool {
+	return i < uint32(len(b))*64 && b[i>>6]&(1<<(i&63)) != 0
+}
 func (b bitset) and(o bitset) {
 	for i := range b {
 		b[i] &= o[i]
@@ -376,27 +456,6 @@ func (b bitset) each(fn func(uint32)) {
 			v &= v - 1
 		}
 	}
-}
-
-// recentDocs returns non-excluded docs, newest Updated first (then path),
-// filtered by cwd when non-empty and capped by limit when positive.
-func recentDocs(docs []docEntry, cwd string, limit int) []SessionDoc {
-	var out []SessionDoc
-	for _, d := range docs {
-		if !d.Excluded && sameCWD(cwd, d.CWD) {
-			out = append(out, d.SessionDoc)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].Updated.Equal(out[j].Updated) {
-			return out[i].Updated.After(out[j].Updated)
-		}
-		return out[i].Path < out[j].Path
-	})
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
-	}
-	return out
 }
 
 // sameCWD reports whether docCWD matches the filter want; an empty filter

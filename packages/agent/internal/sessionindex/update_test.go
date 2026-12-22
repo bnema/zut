@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"sync"
@@ -358,31 +359,256 @@ func TestRealCorpus(t *testing.T) {
 		(float64(m1.HeapInuse)-float64(m0.HeapInuse))/1e6)
 }
 
-func TestUpdateExcludedNotRescanned(t *testing.T) {
+func indexedDoc(t *testing.T, x *Index, path string) docEntry {
+	t.Helper()
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	seg, err := x.currentLocked()
+	if err != nil || seg == nil {
+		t.Fatalf("segment = %v, %v", seg, err)
+	}
+	for _, d := range seg.docs {
+		if d.Path == path {
+			return d
+		}
+	}
+	t.Fatalf("doc %q not indexed", path)
+	return docEntry{}
+}
+
+func sameStoredDoc(a, b docEntry) bool {
+	a.Updated, b.Updated = a.Updated.UTC(), b.Updated.UTC()
+	a.Started, b.Started = a.Started.UTC(), b.Started.UTC()
+	a.LastUserAt, b.LastUserAt = a.LastUserAt.UTC(), b.LastUserAt.UTC()
+	a.ForkAt, b.ForkAt = a.ForkAt.UTC(), b.ForkAt.UTC()
+	return reflect.DeepEqual(a, b)
+}
+
+func TestUpdateAppendMatchesFullRebuild(t *testing.T) {
 	root := t.TempDir()
+	cwd := t.TempDir()
 	x := openTestIndex(t, root)
-	newRootSession(t, root, "/proj/a", msg(provider.RoleUser, "alphaword"))
-	hidden := newRootSession(t, root, "/proj/a", msg(provider.RoleUser, "hiddenmarker"))
-	raw, err := os.ReadFile(hidden)
+	parentMessage := msg(provider.RoleUser, "parent question")
+	parentMessage.Time = time.Unix(20, 0)
+	parent := newRootSession(t, root, cwd, parentMessage)
+	branch, err := core.BranchSessionHidden(parent, root, cwd, "v", 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	patched := bytes.Replace(raw, []byte(`"meta":{`), []byte(`"meta":{"hide_from_sessions":true,`), 1)
-	if err := os.WriteFile(hidden, patched, 0o600); err != nil {
+	mustUpdate(t, x)
+	partial := indexedDoc(t, x, branch)
+	olderTail := msg(provider.RoleUser, "older branch question")
+	olderTail.Time = time.Unix(10, 0)
+	appendSession(t, branch, olderTail)
+	mustUpdate(t, x)
+	incremental := indexedDoc(t, x, branch)
+	if !incremental.LastUserAt.Equal(parentMessage.Time) {
+		t.Fatalf("append LastUserAt = %v, want maximum %v", incremental.LastUserAt, parentMessage.Time)
+	}
+
+	full := buildDoc(context.Background(), scanJob{path: branch, root: root}, Options{}).doc
+	if !sameStoredDoc(incremental, full) {
+		t.Fatalf("append doc = %+v\nfull doc = %+v", incremental, full)
+	}
+
+	// A cursor exactly at ForkPoint is a valid tail append and must retain
+	// the copied-prefix result without rescanning the prefix.
+	atFork := partial
+	atFork.Cursor.MsgSeq = atFork.ForkPoint
+	appended := buildDoc(context.Background(), scanJob{path: branch, root: root, old: &atFork}, Options{})
+	if appended.reset || !sameStoredDoc(appended.doc, full) {
+		t.Fatalf("fork-boundary append reset=%v doc = %+v\nfull doc = %+v", appended.reset, appended.doc, full)
+	}
+
+	// Simulate an index that stopped inside the copied prefix. The next
+	// append must rescan it rather than combine incomplete fork metadata.
+	partial.Cursor.MsgSeq = 0
+	resumed := buildDoc(context.Background(), scanJob{path: branch, root: root, old: &partial}, Options{})
+	if !resumed.reset || !sameStoredDoc(resumed.doc, full) {
+		t.Fatalf("prefix rescan reset=%v doc = %+v\nfull doc = %+v", resumed.reset, resumed.doc, full)
+	}
+}
+
+func TestBuildAppendDoesNotInventForkMetadata(t *testing.T) {
+	root := t.TempDir()
+	path := newRootSession(t, root, "/proj/a", msg(provider.RoleUser, "first"))
+	old := buildDoc(context.Background(), scanJob{path: path, root: root}, Options{}).doc
+	// A corrupt/old doc must not leak branch metadata into an ordinary doc.
+	old.ForkAt = time.Unix(99, 0)
+	old.ForkPoint = 1
+	old.Cursor.Offset = 1
+	old.Cursor.MsgSeq = 1
+	appendSession(t, path, msg(provider.RoleUser, "second"))
+	got := buildDoc(context.Background(), scanJob{path: path, root: root, old: &old}, Options{})
+	if got.doc.ForkPoint != 0 || !got.doc.ForkAt.IsZero() {
+		t.Fatalf("ordinary append fork metadata = point %d at %v", got.doc.ForkPoint, got.doc.ForkAt)
+	}
+}
+
+func TestUpdateHiddenBranchMetadata(t *testing.T) {
+	root := t.TempDir()
+	cwd := t.TempDir()
+	x := openTestIndex(t, root)
+	base := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	atMessage := func(role provider.Role, text string, offset int) provider.Message {
+		m := msg(role, text)
+		m.Time = base.Add(time.Duration(offset) * time.Second)
+		return m
+	}
+	parent := newRootSession(t, root, cwd,
+		atMessage(provider.RoleUser, "copied question", 1),
+		atMessage(provider.RoleAssistant, "copied answer", 2),
+	)
+	parentSession, _, err := core.OpenSession(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentID := parentSession.ID
+	if err := parentSession.Close(); err != nil {
+		t.Fatal(err)
+	}
+	branch, err := core.BranchSessionHidden(parent, root, cwd, "v", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendSession(t, branch, atMessage(provider.RoleUser, "branch question", 3))
+	mustUpdate(t, x)
+
+	docs, err := x.Recent(context.Background(), "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc SessionDoc
+	for _, d := range docs {
+		if d.Path == branch {
+			doc = d
+		}
+	}
+	if doc.Path != branch || !doc.Hidden || doc.Parent != parentID || !doc.LastUserAt.Equal(base.Add(3*time.Second)) {
+		t.Fatalf("branch doc = %+v, want parent %q and branch metadata", doc, parentID)
+	}
+	x.mu.Lock()
+	seg, err := x.currentLocked()
+	x.mu.Unlock()
+	if err != nil || seg == nil {
+		t.Fatalf("segment = %v, %v", seg, err)
+	}
+	for _, d := range seg.docs {
+		if d.Path == branch && (d.ForkPoint != 2 || !d.ForkAt.Equal(base.Add(2*time.Second))) {
+			t.Fatalf("branch fork metadata = %+v", d)
+		}
+	}
+}
+
+func TestBuildForkAtCompactionSummary(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		messages []provider.Message
+		want     time.Time
+	}{
+		{
+			name: "ordinary copied text wins",
+			messages: []provider.Message{
+				{Time: time.Unix(10, 0)},
+				{Time: time.Unix(30, 0), Meta: map[string]string{"compaction": "true"}},
+				{Time: time.Unix(20, 0)},
+			},
+			want: time.Unix(20, 0),
+		},
+		{
+			name: "only copied summaries",
+			messages: []provider.Message{
+				{Time: time.Unix(10, 0), Meta: map[string]string{"compaction": "true"}},
+				{Time: time.Unix(20, 0), Meta: map[string]string{"compaction": "true"}},
+			},
+			want: time.Unix(20, 0),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			cwd := t.TempDir()
+			messageAt := func(i int) provider.Message {
+				m := msg(provider.RoleAssistant, "copied")
+				m.Time, m.Meta = tc.messages[i].Time, tc.messages[i].Meta
+				return m
+			}
+			parent := newRootSession(t, root, cwd, messageAt(0))
+			for i := 1; i < len(tc.messages); i++ {
+				appendSession(t, parent, messageAt(i))
+			}
+			branch, err := core.BranchSessionHidden(parent, root, cwd, "v", len(tc.messages))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := buildDoc(context.Background(), scanJob{path: branch}, Options{Skip: func(provider.Message) bool { return true }}).doc
+			if got.ForkPoint != len(tc.messages) || !got.ForkAt.Equal(tc.want) {
+				t.Fatalf("fork = point %d at %v, want %d at %v", got.ForkPoint, got.ForkAt, len(tc.messages), tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildLastUserAtFiltersSkippedAndWatcherNotes(t *testing.T) {
+	root := t.TempDir()
+	atMessage := func(text string, seconds int64) provider.Message {
+		m := msg(provider.RoleUser, text)
+		m.Time = time.Unix(seconds, 0)
+		return m
+	}
+	watcher := atMessage("watcher", 4)
+	watcher.Meta = map[string]string{core.WatcherNoteMetaKey: "true"}
+	path := newRootSession(t, root, "/proj/a",
+		atMessage("first", 1),
+		atMessage("last", 2),
+		atMessage("skipped", 3),
+		watcher,
+	)
+	got := buildDoc(context.Background(), scanJob{path: path}, Options{Skip: func(m provider.Message) bool {
+		return len(m.Content) > 0 && m.Content[0].(provider.TextBlock).Text == "skipped"
+	}}).doc
+	if !got.LastUserAt.Equal(time.Unix(2, 0)) {
+		t.Fatalf("LastUserAt = %v, want last unskipped user message", got.LastUserAt)
+	}
+}
+
+func TestUpdateExcludedNotRescanned(t *testing.T) {
+	root := t.TempDir()
+	x := openTestIndex(t, root)
+	valid := newRootSession(t, root, "/proj/a", msg(provider.RoleUser, "alphaword"))
+	invalid := newRootSession(t, root, "/proj/a", msg(provider.RoleUser, "invalidmarker"))
+	wrongBucket := filepath.Join(root, "sessions", "0123456789abcdef")
+	if err := os.MkdirAll(wrongBucket, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	moved := filepath.Join(wrongBucket, "invalid.jsonl")
+	if err := os.Rename(invalid, moved); err != nil {
 		t.Fatal(err)
 	}
 	st := mustUpdate(t, x)
 	if st.Full != 1 || st.Excluded != 1 {
 		t.Fatalf("first = %+v", st)
 	}
-	if searchDirContains(t, x, "hiddenmarker") {
-		t.Fatal("hidden text indexed")
+	if searchDirContains(t, x, "invalidmarker") {
+		t.Fatal("invalid text indexed")
+	}
+	if got := hitPaths(t, x, "invalid"); len(got) != 0 {
+		t.Fatalf("invalid doc returned: %v", got)
 	}
 	if st = mustUpdate(t, x); st.Wrote || st.Unchanged != 2 || st.Excluded != 0 {
 		t.Fatalf("idle = %+v", st)
 	}
-	if r, _ := x.Query(context.Background(), Query{Text: "zz"}); len(r.Sessions) != 0 {
-		t.Fatal("excluded doc returned")
+	if r, _ := x.Query(context.Background(), Query{Text: "alpha"}); len(r.Sessions) != 1 || r.Sessions[0].Doc.Path != valid {
+		t.Fatalf("valid doc changed: %+v", r.Sessions)
+	}
+
+	// Growing a formerly invalid file must not reuse its marker cursor.
+	if err := os.Rename(moved, invalid); err != nil {
+		t.Fatal(err)
+	}
+	appendSession(t, invalid, msg(provider.RoleUser, "now valid"))
+	mustUpdate(t, x)
+	if r, _ := x.Query(context.Background(), Query{Text: "valid"}); len(r.Sessions) != 1 || r.Sessions[0].Doc.Path != invalid {
+		t.Fatalf("corrected file not indexed: %+v", r.Sessions)
 	}
 }
 
@@ -404,6 +630,10 @@ func TestRecentAndEmptyQuery(t *testing.T) {
 	if err := os.WriteFile(hidden, bytes.Replace(raw, []byte(`"meta":{`), []byte(`"meta":{"hide_from_sessions":true,`), 1), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	hiddenTime := now.Add(-time.Minute)
+	if err := os.Chtimes(hidden, hiddenTime, hiddenTime); err != nil {
+		t.Fatal(err)
+	}
 	mustUpdate(t, x)
 
 	docPaths := func(docs []SessionDoc) []string {
@@ -417,8 +647,8 @@ func TestRecentAndEmptyQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := docPaths(got); len(p) != 3 || p[0] != c || p[1] != b || p[2] != a {
-		t.Fatalf("recent order wrong (%d)", len(p))
+	if p := docPaths(got); len(p) != 4 || p[0] != c || p[1] != b || p[2] != a || p[3] != hidden {
+		t.Fatalf("recent order wrong (%d): %v", len(p), p)
 	}
 	if got, _ = x.Recent(context.Background(), "/proj/a/", 1); len(got) != 1 || got[0].Path != c {
 		t.Fatalf("recent cwd/limit = %v", docPaths(got))
@@ -428,8 +658,8 @@ func TestRecentAndEmptyQuery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(r.Sessions) != 2 || r.Sessions[0].Doc.Path != c || r.Sessions[1].Doc.Path != a || len(r.Sessions[0].Hits) != 0 || r.Sessions[0].Count != 0 {
-			t.Fatalf("empty query %q = %d sessions", text, len(r.Sessions))
+		if len(r.Sessions) != 3 || r.Sessions[0].Doc.Path != c || r.Sessions[1].Doc.Path != a || r.Sessions[2].Doc.Path != hidden || len(r.Sessions[0].Hits) != 0 || r.Sessions[0].Count != 0 {
+			t.Fatalf("empty query %q = %+v", text, r.Sessions)
 		}
 	}
 	if r, _ := x.Query(context.Background(), Query{Text: "", Limit: 2}); len(r.Sessions) != 2 {
@@ -473,6 +703,22 @@ func TestUpdateAppendRefreshesTitleOnRename(t *testing.T) {
 	docs, err := x.Recent(context.Background(), "", 0)
 	if err != nil || len(docs) != 1 || docs[0].Title != "Renamed Title" {
 		t.Fatalf("title after rename = %+v, %v", docs, err)
+	}
+	appendSession(t, a, msg(provider.RoleUser, "after generated rename"))
+	mustUpdate(t, x)
+	docs, err = x.Recent(context.Background(), "", 0)
+	if err != nil || len(docs) != 1 || docs[0].Renamed {
+		t.Fatalf("reused summary lost generated-title state = %+v, %v", docs, err)
+	}
+	if err := core.RenameSession(a, "User title"); err != nil {
+		t.Fatal(err)
+	}
+	mustUpdate(t, x)
+	appendSession(t, a, msg(provider.RoleAssistant, "after user rename"))
+	mustUpdate(t, x)
+	docs, err = x.Recent(context.Background(), "", 0)
+	if err != nil || len(docs) != 1 || !docs[0].Renamed {
+		t.Fatalf("reused summary lost explicit rename = %+v, %v", docs, err)
 	}
 }
 

@@ -48,6 +48,25 @@ type SessionDoc struct {
 	// its recorded total cost in USD.
 	Model, Provider string
 	Cost            float64
+
+	// Parent is the ID of the session this one was branched from.
+	Parent string
+	// Hidden marks a branch created by /session tree. It is a version of its
+	// parent's session, unlike a voluntary fork, which is its own session.
+	Hidden bool
+	// Renamed reports that the user chose Title; it was not generated.
+	Renamed bool
+	// LastUserAt is the time of the last message the user wrote, zero when
+	// unknown. Unlike Updated, opening a session does not change it.
+	LastUserAt time.Time
+
+	// Versions and Older are set on query results only, never stored.
+	//
+	// Versions lists the paths of the session's other versions, most
+	// recently written first. It is empty when Older is set.
+	Versions []string
+	// Older marks a version that is not the one last written in.
+	Older bool
 }
 
 // HitRef locates one matching message row in a session file.
@@ -178,9 +197,10 @@ func (x *Index) currentLocked() (*segment, error) {
 	return seg, nil
 }
 
-// Recent returns indexed sessions newest first (Updated, then path),
-// filtered by cwd when non-empty and capped by limit when positive. It reads
-// no postings or rows. Without an index it returns nil.
+// Recent returns one current version per session family, newest first
+// (Updated, then path), filtered by the current version's cwd when non-empty
+// and capped after grouping. It reads no postings or rows. Without an index
+// it returns nil.
 func (x *Index) Recent(ctx context.Context, cwd string, limit int) ([]SessionDoc, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -191,7 +211,7 @@ func (x *Index) Recent(ctx context.Context, cwd string, limit int) ([]SessionDoc
 	if err != nil || seg == nil {
 		return nil, err
 	}
-	return recentDocs(seg.docs, cwd, limit), nil
+	return recentFamilies(ctx, seg, newFamilySet(seg.docs), cwd, limit)
 }
 
 // maxSnippetRunes caps the text returned per snippet.

@@ -9,6 +9,9 @@ import (
 	"reflect"
 	"runtime"
 	"testing"
+	"time"
+
+	"github.com/bnema/zut/packages/core"
 )
 
 // normalize drops time locations so mem and disk results compare by instant.
@@ -17,6 +20,7 @@ func normalize(r Result) Result {
 		s := &r.Sessions[i]
 		s.Doc.Started = s.Doc.Started.UTC()
 		s.Doc.Updated = s.Doc.Updated.UTC()
+		s.Doc.LastUserAt = s.Doc.LastUserAt.UTC()
 		for j := range s.Hits {
 			s.Hits[j].Time = s.Hits[j].Time.UTC()
 		}
@@ -47,7 +51,9 @@ func TestSegmentRoundTrip(t *testing.T) {
 	for i, d := range seg.docs {
 		m := f.idx.docs[i]
 		if d.Path != m.Path || d.ID != m.ID || d.CWD != m.CWD || d.Title != m.Title || !d.Started.Equal(m.Started) ||
-			!d.Updated.Equal(m.Updated) || d.Size != m.Size || d.Cursor != m.Cursor || d.TotalMsgs != m.TotalMsgs {
+			!d.Updated.Equal(m.Updated) || d.Size != m.Size || d.Cursor != m.Cursor || d.TotalMsgs != m.TotalMsgs ||
+			d.Parent != m.Parent || d.Hidden != m.Hidden || d.Renamed != m.Renamed || !d.LastUserAt.Equal(m.LastUserAt) ||
+			d.ForkPoint != m.ForkPoint || !d.ForkAt.Equal(m.ForkAt) {
 			t.Fatalf("doc %d = %+v, want %+v", i, d, m)
 		}
 	}
@@ -78,6 +84,112 @@ func TestSegmentRoundTrip(t *testing.T) {
 		return n
 	}() || len(seg.postOffs) != len(f.idx.terms)+1 {
 		t.Fatal("unexpected resident sizes")
+	}
+}
+
+func TestSegmentRoundTripBranchMetadata(t *testing.T) {
+	when := time.Date(2026, time.February, 3, 4, 5, 6, 7, time.FixedZone("test", 3600))
+	m := mergeDocs(nil)
+	m.docs = []docEntry{{
+		SessionDoc: SessionDoc{
+			Path: "/sessions/a.jsonl", ID: "id", CWD: "/work", Title: "title",
+			Parent: "parent-id", Hidden: true, Renamed: true,
+			LastUserAt: when.Add(time.Second),
+			Versions:   []string{"query-only"}, Older: true,
+		},
+		Size: 42, Cursor: core.SessionScanCursor{MsgSeq: 3}, TotalMsgs: 3,
+		ForkPoint: 2, ForkAt: when,
+	}}
+	m.first = []uint32{0, 3}
+	m.rowFirst = []uint32{0, 0}
+	path := filepath.Join(t.TempDir(), "branch.idx")
+	if err := writeSegment(path, m); err != nil {
+		t.Fatal(err)
+	}
+	seg, err := openSegment(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seg.Close()
+	got := seg.docs[0]
+	want := m.docs[0]
+	if got.Parent != want.Parent || got.Hidden != want.Hidden || got.Renamed != want.Renamed ||
+		!got.LastUserAt.Equal(want.LastUserAt) || got.ForkPoint != want.ForkPoint || !got.ForkAt.Equal(want.ForkAt) {
+		t.Fatalf("decoded doc = %+v, want %+v", got, want)
+	}
+	if len(got.Versions) != 0 || got.Older {
+		t.Fatalf("query-only fields stored: %+v", got)
+	}
+}
+
+func TestSegmentExcludedDocStaysMarkerOnly(t *testing.T) {
+	updated := time.Date(2026, time.March, 4, 5, 6, 7, 0, time.UTC)
+	m := mergeDocs(nil)
+	m.docs = []docEntry{{
+		SessionDoc: SessionDoc{
+			Path: "/sessions/invalid.jsonl", ID: "must-not-persist", CWD: "/bad", Title: "bad",
+			Parent: "bad-parent", Hidden: true, Renamed: true, LastUserAt: updated,
+			Updated: updated,
+		},
+		Size: 12, Cursor: core.SessionScanCursor{Offset: 99, MsgSeq: 99}, TotalMsgs: 99,
+		ForkPoint: 99, ForkAt: updated, Excluded: true,
+	}}
+	m.first = []uint32{0, 0}
+	m.rowFirst = []uint32{0, 0}
+	path := filepath.Join(t.TempDir(), "excluded.idx")
+	if err := writeSegment(path, m); err != nil {
+		t.Fatal(err)
+	}
+	seg, err := openSegment(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seg.Close()
+	got := seg.docs[0]
+	want := docEntry{SessionDoc: SessionDoc{Path: "/sessions/invalid.jsonl", Updated: updated}, Size: 12, Excluded: true}
+	got.Updated, want.Updated = got.Updated.UTC(), want.Updated.UTC()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("excluded doc = %+v, want marker %+v", got, want)
+	}
+}
+
+func TestDecodeDocsRejectsInvalidBranchFields(t *testing.T) {
+	valid := func() []byte {
+		b := encodeSegment(&memIndex{docs: []docEntry{{
+			SessionDoc: SessionDoc{Path: "p"},
+			ForkPoint:  2,
+		}}, first: []uint32{0, 0}, rowFirst: []uint32{0, 0}})
+		docsEnd := int(binary.LittleEndian.Uint64(b[32+8*secFirst:]))
+		return b[headerSize:docsEnd]
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func([]byte) []byte
+	}{
+		{
+			name: "unknown flag bit",
+			mutate: func(b []byte) []byte {
+				b[len(b)-1] = 1 << 3
+				return b
+			},
+		},
+		{
+			name: "fork point overflows int",
+			mutate: func(b []byte) []byte {
+				// Replace the one-byte ForkPoint=2 with a uvarint exceeding
+				// max int, before ForkAt and flags.
+				overflow := binary.AppendUvarint(nil, uint64(^uint(0)>>1)+1)
+				out := append([]byte(nil), b[:len(b)-10]...)
+				out = append(out, overflow...)
+				return append(out, b[len(b)-9:]...)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := decodeDocs(tc.mutate(valid()), 1); !errors.Is(err, ErrCorrupt) {
+				t.Fatalf("err = %v, want ErrCorrupt", err)
+			}
+		})
 	}
 }
 
@@ -200,7 +312,7 @@ func TestSegmentCraftedValidCRC(t *testing.T) {
 		}
 		seg, err := openSegment(path)
 		if err == nil {
-			for _, q := range []string{"parser", "refacto", "problème", "tests", "a", "b"} {
+			for _, q := range []string{"parser", "refacto", "problème", "tests", "a", "b", "branch"} {
 				if _, qerr := runQuery(context.Background(), seg, Query{Text: q}); qerr != nil {
 					err = qerr
 					break

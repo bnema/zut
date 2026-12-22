@@ -122,33 +122,38 @@ func run(t *testing.T, idx *memIndex, q Query) Result {
 
 func TestBuildDocsAndHidden(t *testing.T) {
 	f := buildFixture(t)
-	if len(f.idx.docs) != 2 {
-		t.Fatalf("docs = %d, want 2 (hidden excluded)", len(f.idx.docs))
+	if len(f.idx.docs) != 3 {
+		t.Fatalf("docs = %d, want 3 (hidden included)", len(f.idx.docs))
 	}
 	d := f.idx.docs[0]
 	if d.Path != f.a || d.CWD != "/proj/a" || d.TotalMsgs != 4 || d.ID == "" || d.Title == "" || d.Updated.IsZero() || d.Size == 0 {
 		t.Fatalf("doc a = %+v", d)
 	}
-	if f.idx.first[1] != 4 || f.idx.nMsgs() != 6 {
+	if f.idx.first[1] != 4 || f.idx.nMsgs() != 7 {
 		t.Fatalf("first = %v", f.idx.first)
 	}
 	if !sort.StringsAreSorted(f.idx.terms) {
 		t.Fatal("terms not sorted")
 	}
-	if got := run(t, f.idx, Query{Text: "hidden"}); len(got.Sessions) != 0 {
-		t.Fatalf("hidden session indexed: %v", paths(got))
+	if got := run(t, f.idx, Query{Text: "hidden"}); len(got.Sessions) != 1 || got.Sessions[0].Doc.Path != f.hidden || !got.Sessions[0].Doc.Hidden {
+		t.Fatalf("hidden session not indexed as an ordinary row: %v", paths(got))
 	}
 }
 
 func TestQueryPrefixSkipAndRows(t *testing.T) {
 	f := buildFixture(t)
 	r := run(t, f.idx, Query{Text: "Refacto", Mode: ModeMessages})
-	if got := paths(r); len(got) != 1 || got[0] != "a.jsonl" {
+	if got := paths(r); len(got) != 2 || got[0] != "a.jsonl" || got[1] != "h.jsonl" {
 		t.Fatalf("refacto sessions = %v", got)
 	}
 	// msg 0 "refactor", msg 2 "refactoring"; tool row 1 and skipped row 3 are absent.
-	if got := seqs(r.Sessions[0]); len(got) != 2 || got[0] != 0 || got[1] != 2 {
-		t.Fatalf("refacto hits = %v", got)
+	for _, s := range r.Sessions {
+		if s.Doc.Path != f.a {
+			continue
+		}
+		if got := seqs(s); len(got) != 2 || got[0] != 0 || got[1] != 2 {
+			t.Fatalf("refacto hits = %v", got)
+		}
 	}
 	r = run(t, f.idx, Query{Text: "parser", Mode: ModeMessages})
 	for _, s := range r.Sessions {

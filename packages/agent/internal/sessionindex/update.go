@@ -180,7 +180,7 @@ func (s *segment) readPostings() ([]byte, error) {
 // updateStats describes one Update or Forget run.
 type updateStats struct {
 	Unchanged, Appended, Full, Deleted int
-	// Excluded counts scanned files found not listable (kept as markers).
+	// Excluded counts scanned files found invalid (kept as markers).
 	Excluded int
 	// ScannedBytes is the number of session bytes read by text scans.
 	ScannedBytes int64
