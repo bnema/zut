@@ -46,6 +46,10 @@ type finderItem struct {
 	// Pinned marks a pinned session; PinReason is its optional note.
 	Pinned    bool
 	PinReason string
+	// Versions lists the other paths of a grouped session's main row.
+	// Older marks a row for a version other than the current one.
+	Versions []string
+	Older    bool
 }
 
 // finderHit is one match inside an item; Ref is opaque to the model and
@@ -282,21 +286,44 @@ func (m *finderModel) ApplyResults(gen uint64, tabID string, res finderResults, 
 	m.items = m.decorateLive(m.raw)
 	m.results++
 	m.cursor, m.hit = 0, 0
-	if prevKey != "" {
-		for i, item := range m.items {
-			if item.Key == prevKey {
-				m.cursor = i
-				if prevHit < len(item.Hits) {
-					m.hit = prevHit
-				}
-				break
-			}
+	if prevKey != "" && len(m.items) > 0 {
+		m.cursor = finderCursorForKey(m.items, prevKey)
+		if item := m.items[m.cursor]; item.Key == prevKey && prevHit < len(item.Hits) {
+			m.hit = prevHit
 		}
 	}
 	if m.mode == finderModeConfirmDelete {
 		m.mode = finderModeList
 	}
 	return true
+}
+
+// finderCursorForKey is finderIndexForKey, or the first row without a match.
+func finderCursorForKey(items []finderItem, key string) int {
+	return max(finderIndexForKey(items, key), 0)
+}
+
+// finderIndexForKey selects an exact key first. If that key disappeared,
+// it follows the non-older main row whose Versions now contains it. It
+// returns -1 when no row matches.
+func finderIndexForKey(items []finderItem, key string) int {
+	for idx, item := range items {
+		if item.Key == key {
+			return idx
+		}
+	}
+	normalized := finderLiveKey(key)
+	for idx, item := range items {
+		if item.Older {
+			continue
+		}
+		for _, path := range item.Versions {
+			if finderLiveKey(path) == normalized {
+				return idx
+			}
+		}
+	}
+	return -1
 }
 
 // SetIndexing records index update progress for the header.

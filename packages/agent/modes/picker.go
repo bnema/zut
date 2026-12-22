@@ -257,6 +257,8 @@ type pickerRow struct {
 	// KeepNote keeps up to a third of the label space for Note by
 	// truncating the label, instead of dropping the note first.
 	KeepNote bool
+	// Tag is a short marker after the label that is never truncated.
+	Tag string
 }
 
 // pickerColumns are the widths of the right-aligned detail and count
@@ -300,10 +302,14 @@ func renderPickerRow(th tui.Theme, row pickerRow, selected bool, cols pickerColu
 		countCol = "  " + strings.Repeat(" ", max(cols.count-len(count), 0)) + count
 	}
 	tail := " " + mark + " "
-	avail := w - runewidth.StringWidth(marker+detailCol+countCol+tail)
+	tag := ""
+	if row.Tag != "" {
+		tag = " " + row.Tag
+	}
+	avail := w - runewidth.StringWidth(marker+tag+detailCol+countCol+tail)
 	if avail < 8 {
 		detailCol = ""
-		avail = w - runewidth.StringWidth(marker+countCol+tail)
+		avail = w - runewidth.StringWidth(marker+tag+countCol+tail)
 	}
 	label := sanitizeSessionTreeText(row.Label)
 	if avail < 1 {
@@ -328,13 +334,16 @@ func renderPickerRow(th tui.Theme, row pickerRow, selected bool, cols pickerColu
 		note = ""
 	}
 	if selected {
-		return th.Highlight(marker + label + note + detailCol + countCol + tail)
+		return th.Highlight(marker + label + note + tag + detailCol + countCol + tail)
 	}
 	var b strings.Builder
 	b.WriteString(marker)
 	b.WriteString(renderPickerLabel(th, label, labelW))
 	if note != "" {
 		b.WriteString(th.FGColor(th.DimColor(th.Muted, 40), note))
+	}
+	if tag != "" {
+		b.WriteString(th.FGColor(th.Warning, tag))
 	}
 	b.WriteString(th.FGColor(th.Muted, detailCol))
 	b.WriteString(countCol)

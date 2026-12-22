@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/bnema/zut/packages/agent/internal/sessionindex"
-	"github.com/bnema/zut/packages/agent/internal/sessionpins"
 	"github.com/bnema/zut/packages/agent/session"
 )
 
@@ -74,17 +73,17 @@ func (m *finderModel) SetLive(items []finderItem) {
 		hits[item.Key] = item.Hits
 	}
 	m.items = m.decorateLive(m.raw)
-	m.cursor = 0
-	found := false
 	for idx := range m.items {
 		if h, ok := hits[m.items[idx].Key]; ok {
 			m.items[idx].Hits = h
 		}
-		if !found && m.items[idx].Key == prevKey {
-			m.cursor, found = idx, true
-		}
 	}
-	if !found {
+	if len(m.items) == 0 {
+		m.cursor, m.hit = 0, 0
+		return
+	}
+	m.cursor = finderCursorForKey(m.items, prevKey)
+	if prevKey == "" || m.items[m.cursor].Key != prevKey {
 		m.hit = 0
 	}
 }
@@ -98,13 +97,17 @@ func (m *finderModel) decorateLive(raw []finderItem) []finderItem {
 	}
 	byKey := make(map[string]finderItem, len(m.live))
 	for _, item := range m.live {
-		byKey[item.Key] = item
+		byKey[finderLiveKey(item.Key)] = item
 	}
 	out := make([]finderItem, 0, len(raw)+len(m.live))
 	seen := make(map[string]bool, len(raw))
+	versions := make(map[string]bool)
 	for _, item := range raw {
 		key := finderLiveKey(item.Key)
 		seen[key] = true
+		for _, path := range item.Versions {
+			versions[finderLiveKey(path)] = true
+		}
 		if live, ok := byKey[key]; ok {
 			item.Live, item.LiveID, item.LiveCWD = true, live.LiveID, live.LiveCWD
 		}
@@ -118,10 +121,11 @@ func (m *finderModel) decorateLive(raw []finderItem) []finderItem {
 	}
 	var pinnedTop, top []finderItem
 	for _, item := range m.live {
-		if seen[item.Key] {
+		key := finderLiveKey(item.Key)
+		if seen[key] || versions[key] {
 			continue
 		}
-		if pin, ok := m.pins[sessionpins.Key(item.Key)]; ok {
+		if pin, _, ok := finderItemPin(item, m.pins); ok {
 			item.Pinned, item.PinReason = true, pin.Reason
 			pinnedTop = append(pinnedTop, item)
 		} else {

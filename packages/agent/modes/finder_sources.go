@@ -76,15 +76,18 @@ func (s *finderSessionSource) recent(ctx context.Context, cwd string, pins map[s
 	}
 	var pinned, rest []finderItem
 	for _, doc := range docs {
-		if _, ok := pins[sessionpins.Key(doc.Path)]; ok {
-			pinned = append(pinned, finderMatchItem(sessionindex.SessionMatch{Doc: doc}))
+		item := finderMatchItem(sessionindex.SessionMatch{Doc: doc})
+		if _, _, ok := finderItemPin(item, pins); ok {
+			pinned = append(pinned, item)
 		} else if len(rest) < finderSessionLimit {
-			rest = append(rest, finderMatchItem(sessionindex.SessionMatch{Doc: doc}))
+			rest = append(rest, item)
 		}
 	}
 	finderApplyPins(pinned, pins)
 	sort.SliceStable(pinned, func(a, b int) bool {
-		return pins[sessionpins.Key(pinned[a].Key)].PinnedAt.Before(pins[sessionpins.Key(pinned[b].Key)].PinnedAt)
+		pa, _, _ := finderItemPin(pinned[a], pins)
+		pb, _, _ := finderItemPin(pinned[b], pins)
+		return pa.PinnedAt.Before(pb.PinnedAt)
 	})
 	return finderResults{Items: append(pinned, rest...)}, nil
 }
@@ -116,7 +119,8 @@ func (s *finderSessionSource) titleCandidates(ctx context.Context, cwd string, p
 	}
 	out := all[:finderRecentLimit:finderRecentLimit]
 	for _, doc := range all[finderRecentLimit:] {
-		if _, ok := pins[sessionpins.Key(doc.Path)]; ok {
+		item := finderMatchItem(sessionindex.SessionMatch{Doc: doc})
+		if _, _, ok := finderItemPin(item, pins); ok {
 			out = append(out, doc)
 		}
 	}
@@ -139,13 +143,40 @@ func finderReasonMatches(reason, query string) bool {
 	return true
 }
 
+// finderItemPin selects the pin that represents an item. Main rows use
+// their own path first, then the earliest-pinned version. Older rows and
+// live-only rows have no Versions and therefore use only their own path.
+// The returned path identifies the selected pin for ordering and updates.
+func finderItemPin(item finderItem, pins map[string]sessionpins.Pin) (sessionpins.Pin, string, bool) {
+	if item.Older {
+		pin, ok := pins[sessionpins.Key(item.Key)]
+		return pin, item.Key, ok
+	}
+	if pin, ok := pins[sessionpins.Key(item.Key)]; ok {
+		return pin, item.Key, true
+	}
+	bestPath := ""
+	var best sessionpins.Pin
+	for _, path := range item.Versions {
+		pin, ok := pins[sessionpins.Key(path)]
+		if !ok {
+			continue
+		}
+		if bestPath == "" || pin.PinnedAt.Before(best.PinnedAt) ||
+			(pin.PinnedAt.Equal(best.PinnedAt) && sessionpins.Key(path) < sessionpins.Key(bestPath)) {
+			best, bestPath = pin, path
+		}
+	}
+	return best, bestPath, bestPath != ""
+}
+
 // finderApplyPins marks pinned items and sets their reason.
 func finderApplyPins(items []finderItem, pins map[string]sessionpins.Pin) {
 	if len(pins) == 0 {
 		return
 	}
 	for idx := range items {
-		if pin, ok := pins[sessionpins.Key(items[idx].Key)]; ok {
+		if pin, _, ok := finderItemPin(items[idx], pins); ok {
 			items[idx].Pinned, items[idx].PinReason = true, pin.Reason
 		}
 	}
@@ -176,7 +207,8 @@ func finderTitleMatches(docs []sessionindex.SessionDoc, have []sessionindex.Sess
 		out = append(out, sessionindex.SessionMatch{Doc: doc})
 	}
 	for _, doc := range docs {
-		if pin, ok := pins[sessionpins.Key(doc.Path)]; ok && !seen[doc.Path] && finderReasonMatches(pin.Reason, query) {
+		item := finderMatchItem(sessionindex.SessionMatch{Doc: doc})
+		if pin, _, ok := finderItemPin(item, pins); ok && !seen[doc.Path] && finderReasonMatches(pin.Reason, query) {
 			seen[doc.Path] = true
 			out = append(out, sessionindex.SessionMatch{Doc: doc})
 		}
@@ -234,12 +266,14 @@ func finderMatchItem(match sessionindex.SessionMatch) finderItem {
 		when = match.Doc.Started
 	}
 	item := finderItem{
-		Title:  match.Doc.Title,
-		Key:    match.Doc.Path,
-		Label:  finderDocLabel(match.Doc),
-		Detail: formatAge(when),
-		Count:  match.Count,
-		Hits:   make([]finderHit, 0, len(match.Hits)),
+		Title:    match.Doc.Title,
+		Key:      match.Doc.Path,
+		Label:    finderDocLabel(match.Doc),
+		Detail:   formatAge(when),
+		Count:    match.Count,
+		Versions: append([]string(nil), match.Doc.Versions...),
+		Older:    match.Doc.Older,
+		Hits:     make([]finderHit, 0, len(match.Hits)),
 	}
 	for _, ref := range match.Hits {
 		item.Hits = append(item.Hits, finderHit{Ref: ref, Role: ref.Role, Time: ref.Time})

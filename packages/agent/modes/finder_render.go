@@ -220,8 +220,12 @@ func (m *finderModel) renderList(th tui.Theme, w, rows int) []string {
 
 // row is the list row of item: a live session gets the ● mark, and a
 // pinned one starts with the pin glyph and shows its reason as a note.
+// A row for an older version of a session is tagged as such.
 func (item finderItem) row(glyphs tui.GlyphSet) pickerRow {
 	row := pickerRow{Label: item.Label, Detail: item.Detail, Count: item.Count}
+	if item.Older {
+		row.Tag = "older version"
+	}
 	if item.Pinned {
 		row.Label = glyphs.Pin + " " + item.Label
 		if item.PinReason != "" {
@@ -330,10 +334,49 @@ func (m *finderModel) renderOneLinePreview(th tui.Theme, terms []string, w int) 
 func (m *finderModel) renderFooter(th tui.Theme, w int) string {
 	if m.mode == finderModeConfirmDelete {
 		label := ""
+		versions := 0
 		if item, ok := m.selected(); ok {
 			label = sanitizeSessionTreeText(item.Label)
+			versions = len(item.Versions)
 		}
-		return th.FGColor(th.Warning, pickerFit(" delete "+label+"? y confirm · any key cancel", w))
+		return th.FGColor(th.Warning, finderDeletePrompt(label, versions, w))
 	}
 	return th.FGColor(th.Muted, pickerFit(" "+finderFooterHelp, w))
+}
+
+// finderDeletePrompt keeps the version count and confirmation instructions
+// intact on narrow terminals; only the session label is truncated.
+func finderDeletePrompt(label string, versions, width int) string {
+	const confirm = "y confirm · any key cancel"
+	version := ""
+	if versions == 1 {
+		version = " and its other version? "
+	} else if versions > 1 {
+		version = fmt.Sprintf(" and its %d other versions? ", versions)
+	} else {
+		version = "? "
+	}
+	prefix := " delete "
+	suffix := version + confirm
+	room := width - runewidth.StringWidth(prefix+suffix)
+	if room >= 0 {
+		return pickerFit(prefix+runewidth.Truncate(label, room, "…")+suffix, width)
+	}
+	// On narrow widths, the confirmation is mandatory. Keep it and as much
+	// of the version phrase as fits; only the label is sacrificed first.
+	if runewidth.StringWidth(confirm) >= width {
+		return runewidth.Truncate(confirm, width, "…")
+	}
+	room = width - runewidth.StringWidth(confirm)
+	if versions > 0 {
+		compact := fmt.Sprintf("+%d version", versions)
+		if versions != 1 {
+			compact += "s"
+		}
+		compact += " "
+		if runewidth.StringWidth(compact) <= room {
+			return strings.Repeat(" ", room-runewidth.StringWidth(compact)) + compact + confirm
+		}
+	}
+	return pickerFit(version, room) + confirm
 }

@@ -250,6 +250,8 @@ func TestFinderDeleteErrorKeepsRow(t *testing.T) {
 	i.finderDeleteNow(context.Background(), item)
 	require.Contains(t, i.statusErr, "delete session:")
 	require.Equal(t, []string{path}, finderKeys(i.finder.items))
+	// The failed delete refreshes the index; let it finish before cleanup.
+	driveFinderLoop(t, i, func() bool { return !i.finderUpdating && !i.finder.loading })
 }
 
 func TestFinderDeleteSurvivesStaleIndexRefresh(t *testing.T) {

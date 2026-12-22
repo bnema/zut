@@ -53,6 +53,9 @@ type searchReader struct {
 	loadCtx context.Context
 	cancel  context.CancelFunc // cancels the load; called on close
 	archive core.ArchivedHistory
+	// earlier is set by the first build when it read an earlier version's
+	// file; like archive, it is not read before the build publishes.
+	earlier bool
 	sepRows map[int]bool // rows of inner compaction separators
 
 	// Built rows, cached per width; rebuilt off the lock on resize.
@@ -154,17 +157,19 @@ func (i *Interactive) openSearchReader(item finderItem, target searchReaderTarge
 // resume; live daemon picks may live elsewhere but must be regular files.
 // An archive failure leaves the preview with live rows only.
 func (r *searchReader) load() {
-	if err := checkPreviewPath(r.loadCtx, r.root, r.item); err != nil {
+	path, earlier, err := r.previewPath()
+	if err != nil {
 		r.loadErr = err
 		return
 	}
-	snap, err := core.ReadSessionSnapshotContext(r.loadCtx, r.item.Key)
+	r.earlier = earlier
+	snap, err := core.ReadSessionSnapshotContext(r.loadCtx, path)
 	if err != nil {
 		r.loadErr = err
 		return
 	}
 	// A live pick opens by daemon id: the file must be that session's.
-	if r.item.Live && r.item.LiveID != "" && !slices.Contains(snap.Meta.DaemonIDs, r.item.LiveID) {
+	if !earlier && r.item.Live && r.item.LiveID != "" && !slices.Contains(snap.Meta.DaemonIDs, r.item.LiveID) {
 		r.loadErr = errors.New("file does not belong to the running session")
 		return
 	}
@@ -173,11 +178,29 @@ func (r *searchReader) load() {
 	if !hasCompactionSummary(r.view.Messages) {
 		return
 	}
-	hist, err := core.ReadArchivedSessionText(r.loadCtx, r.item.Key, core.ArchivedOptions{Skip: skipArchivedMessage})
+	hist, err := core.ReadArchivedSessionText(r.loadCtx, path, core.ArchivedOptions{Skip: skipArchivedMessage})
 	if err != nil {
 		return
 	}
 	r.archive = hist
+}
+
+// previewPath selects the file to read. A hit can be in the file of an earlier
+// version, which holds the messages from before a compaction. That file is read
+// only when the session files on disk link it to the item; any other hit path
+// is ignored and the item's own file is read.
+func (r *searchReader) previewPath() (path string, earlier bool, err error) {
+	if h := r.target.hit; h != nil && finderLiveKey(h.Path) != finderLiveKey(r.item.Key) {
+		versions, err := core.ManagedSessionVersions(r.loadCtx, r.root, r.item.Key)
+		if err == nil {
+			for _, version := range versions {
+				if finderLiveKey(version) == finderLiveKey(h.Path) {
+					return version, true, nil
+				}
+			}
+		}
+	}
+	return r.item.Key, false, checkPreviewPath(r.loadCtx, r.root, r.item)
 }
 
 // checkPreviewPath validates a Finder pick before the preview reads it.
@@ -257,6 +280,9 @@ func (i *Interactive) buildSearchReader(r *searchReader, width int, first bool) 
 	var matches []int
 	cur := 0
 	note := ""
+	if r.earlier {
+		note = "from an earlier version of this session"
+	}
 	focus := -1
 	if first && r.loadErr == nil {
 		arch := r.archive.Rows
