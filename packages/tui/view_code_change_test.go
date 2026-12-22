@@ -74,7 +74,7 @@ func TestToolHeaderLineFitsWidth(t *testing.T) {
 
 func TestRenderUnifiedDiffSkipsLegacyFileHeaders(t *testing.T) {
 	v := &View{Theme: Dark}
-	rows := v.renderUnifiedDiff("--- a/x\n+++ b/x\n@@ -1,1 +1,1 @@\n-a\n+b\n", 80, "")
+	rows := v.renderUnifiedDiff("--- x\n+++ x\n@@ -1,1 +1,1 @@\n-a\n+b\n", 80, "")
 	if len(rows) != 2 {
 		t.Fatalf("rows = %q", rows)
 	}

@@ -478,7 +478,7 @@ func trimFinishedToolRows(block []string) []string {
 }
 
 func blankFinishedToolRow(row string) bool {
-	if strings.Contains(row, imageFootprintSentinel) || hasNonSGRControlString(row) {
+	if hasNonSGRControlString(row) {
 		return false
 	}
 	return strings.TrimSpace(stripANSI(row)) == ""
@@ -1680,30 +1680,13 @@ func codeChangeStats(th Theme, mode toolRenderMode, text string) string {
 		if !looksLikeUnifiedDiff(body) {
 			return ""
 		}
-		// Count by first byte like renderUnifiedDiff. "--- "/"+++ " are
-		// file headers only before the first hunk or change row (legacy
-		// sessions); later they are a "-- …" deletion or "++…" addition.
-		inBody := false
+		var scanner core.DiffScanner
 		for _, l := range strings.Split(body, "\n") {
-			if l == "" || l == "..." || strings.HasPrefix(l, "... [") {
-				continue
-			}
-			if strings.HasPrefix(l, "@@") {
-				inBody = true
-				continue
-			}
-			if !inBody && (strings.HasPrefix(l, "--- ") || strings.HasPrefix(l, "+++ ")) {
-				continue
-			}
-			switch l[0] {
-			case '+':
+			switch scanner.Scan(l).Kind {
+			case core.DiffAdd:
 				adds++
-				inBody = true
-			case '-':
+			case core.DiffDelete:
 				dels++
-				inBody = true
-			case ' ':
-				inBody = true
 			}
 		}
 	case modeAddedFile:
@@ -1730,43 +1713,9 @@ func toolBodyLine(line string) string {
 }
 
 // toolBodyRow turns one rendered body line into a final tool body row:
-// it strips the image-footprint sentinel, indents the line, and clips it
-// to width.
+// it indents the line and clips it to width.
 func toolBodyRow(line string, width int) string {
-	_, stripped := parseImageFootprint(line)
-	return clipToolRow(toolBodyLine(stripped), width)
-}
-
-// imageFootprintSentinel marks rows that belong to an inline-image's
-// reserved footprint — the escape row plus the blank rows below it
-// plus the gap row before the metadata caption. Consumers detect the
-// sentinel, strip it, and emit the row — the image graphics rectangle
-// paints over whatever was drawn there. Uses a non-printing C0 control byte so
-// it can never appear in normal text or in an ANSI escape sequence
-// body.
-//
-// The escape row carries an extra width hint between two sentinels:
-// "\x1e<cells>\x1e<spaces+escape>". Wrappers parse the cells count
-// to know how wide the image is in terminal cells.
-const imageFootprintSentinel = "\x1e"
-
-// parseImageFootprint splits a footprint-tagged row into (cellsWide,
-// rest). cellsWide is 0 when the row carries no width hint (the
-// reservation blanks and gap row don't, only the escape row does).
-func parseImageFootprint(s string) (int, string) {
-	if !strings.HasPrefix(s, imageFootprintSentinel) {
-		return 0, s
-	}
-	rest := s[len(imageFootprintSentinel):]
-	end := strings.Index(rest, imageFootprintSentinel)
-	if end < 0 {
-		return 0, rest
-	}
-	w, err := strconv.Atoi(rest[:end])
-	if err != nil {
-		return 0, rest
-	}
-	return w, rest[end+len(imageFootprintSentinel):]
+	return clipToolRow(toolBodyLine(line), width)
 }
 
 // clipToolRow truncates an indented tool body row that would overflow
@@ -2224,41 +2173,54 @@ func (v *View) renderToolText(text string, width int, defaultColor TerminalColor
 	}
 
 	inDiff := false
+	var scanner core.DiffScanner
 	oldLine, newLine := 1, 1
 	var out []string
-	for _, l := range lines {
-		// Detect diff header: "--- name" followed somewhere by "+++ name".
-		if strings.HasPrefix(l, "--- ") || strings.HasPrefix(l, "+++ ") {
-			inDiff = true
-			out = append(out, "    "+v.Theme.FGColor(v.Theme.Muted, sanitizeLine(l, terminalTabStop)))
-			continue
+	muted := func(l string) {
+		out = append(out, "    "+v.Theme.FGColor(v.Theme.Muted, sanitizeLine(l, terminalTabStop)))
+	}
+	var highlighted []diffRow // aligned with lines[diffStart:]
+	diffStart := 0
+	for i, l := range lines {
+		// A file header starts the diff; earlier lines are ordinary text.
+		if !inDiff && (strings.HasPrefix(l, "--- ") || strings.HasPrefix(l, "+++ ")) {
+			inDiff, diffStart = true, i
+			highlighted = v.highlightDiff(lines[i:], sourcePath)
 		}
-		// Hunk header "@@ -a,b +c,d @@" resets the counters so patches
-		// that skip around in the file still get correct numbering.
-		if inDiff && strings.HasPrefix(l, "@@") {
-			if o, n, ok := parseHunkHeader(l); ok {
-				oldLine, newLine = o, n
-			}
-			out = append(out, "    "+v.Theme.FGColor(v.Theme.Muted, sanitizeLine(l, terminalTabStop)))
-			continue
-		}
-		if inDiff && strings.TrimSpace(l) == "..." {
-			out = append(out, "")
-			out = append(out, "    "+v.Theme.FGColor(v.Theme.Muted, "..."))
-			continue
-		}
-		if inDiff && len(l) > 0 {
-			switch l[0] {
-			case '+':
-				out = append(out, v.renderDiffRow(l, width, v.Theme.Tool, newLine, '+', sourcePath)...)
+		if inDiff {
+			switch line := scanner.Scan(l); line.Kind {
+			case core.DiffOldFile, core.DiffNewFile:
+				if line.Path == "" {
+					muted(l)
+				} else {
+					// The path row replaces the "--- a/" line above.
+					oldLine, newLine = 1, 1
+					out[len(out)-1] = v.diffPathRow(line.Path, width)
+				}
+				continue
+			case core.DiffHunk:
+				// Reset the counters so patches that skip around in the
+				// file still get correct numbering.
+				oldLine, newLine = line.OldStart, line.NewStart
+				muted(l)
+				continue
+			case core.DiffNote:
+				out = append(out, v.diffTextRows(l, width)...)
+				continue
+			case core.DiffSeparator:
+				out = append(out, "")
+				muted("...")
+				continue
+			case core.DiffAdd:
+				out = append(out, v.renderDiffRow(l, width, v.Theme.Tool, newLine, '+', highlighted[i-diffStart])...)
 				newLine++
 				continue
-			case '-':
-				out = append(out, v.renderDiffRow(l, width, v.Theme.Error, oldLine, '-', sourcePath)...)
+			case core.DiffDelete:
+				out = append(out, v.renderDiffRow(l, width, v.Theme.Error, oldLine, '-', highlighted[i-diffStart])...)
 				oldLine++
 				continue
-			case ' ':
-				out = append(out, v.renderDiffRow(l, width, v.Theme.Muted, newLine, ' ', sourcePath)...)
+			case core.DiffContext:
+				out = append(out, v.renderDiffRow(l, width, v.Theme.Muted, newLine, ' ', highlighted[i-diffStart])...)
 				oldLine++
 				newLine++
 				continue
@@ -2272,61 +2234,22 @@ func (v *View) renderToolText(text string, width int, defaultColor TerminalColor
 	return out
 }
 
-// parseHunkHeader extracts the starting old/new line from a unified
-// diff hunk header ("@@ -12,5 +12,7 @@ ..."). Returns ok=false if the
-// header is malformed or missing numbers.
-func parseHunkHeader(l string) (oldStart, newStart int, ok bool) {
-	// Skip "@@ "
-	rest := strings.TrimPrefix(l, "@@")
-	rest = strings.TrimSpace(rest)
-	if !strings.HasPrefix(rest, "-") {
-		return 0, 0, false
-	}
-	rest = rest[1:]
-	space := strings.IndexByte(rest, ' ')
-	if space < 0 {
-		return 0, 0, false
-	}
-	oldPart := rest[:space]
-	rest = strings.TrimSpace(rest[space+1:])
-	if !strings.HasPrefix(rest, "+") {
-		return 0, 0, false
-	}
-	rest = rest[1:]
-	if sp := strings.IndexAny(rest, " \t"); sp >= 0 {
-		rest = rest[:sp]
-	}
-	parseStart := func(s string) (int, bool) {
-		if c := strings.IndexByte(s, ','); c >= 0 {
-			s = s[:c]
-		}
-		n, err := strconv.Atoi(s)
-		// 0 is valid: git uses it for an empty side at the top of a file.
-		if err != nil || n < 0 {
-			return 0, false
-		}
-		return n, true
-	}
-	o, ok1 := parseStart(oldPart)
-	n, ok2 := parseStart(rest)
-	if !ok1 || !ok2 {
-		return 0, 0, false
-	}
-	return o, n, true
-}
-
 // renderDiffRow renders one unified-diff source line as one or more visual
 // rows: a 4-cell indent, a "%4d s " gutter (number, sign, space), then the
 // code. The number and sign share the add/remove color; context gutters are
 // muted. Wrapped continuation rows use a blank gutter so they cannot be
 // mistaken for another source line. For +/- rows the gutter and code are
 // tinted with DiffAddBG/DiffDelBG out to the full body width; the indent
-// stays untinted.
-func (v *View) renderDiffRow(line string, width int, color TerminalColor, lineNo int, mark byte, sourcePath string) []string {
+// stays untinted. prepared is the row's entry from highlightDiff; the zero
+// value renders a plain row.
+func (v *View) renderDiffRow(line string, width int, color TerminalColor, lineNo int, mark byte, prepared diffRow) []string {
 	if len(line) == 0 {
 		return []string{""}
 	}
-	code := sanitizeLine(line[1:], codeTabStop) // strip the leading marker
+	code := prepared.code
+	if code == "" {
+		code = sanitizeLine(line[1:], codeTabStop) // strip the leading marker
+	}
 
 	sign := mark
 	if sign != '+' && sign != '-' {
@@ -2351,7 +2274,14 @@ func (v *View) renderDiffRow(line string, width int, color TerminalColor, lineNo
 		maxCode = 1
 	}
 	chunks := wrapCodeLine(code, maxCode)
-	lang := LanguageFromPath(sourcePath)
+	var styled []string
+	if prepared.styled != "" {
+		styled = splitStyled(prepared.styled, chunks)
+	}
+	codeColor := color
+	if sign == ' ' {
+		codeColor = v.Theme.Muted
+	}
 	out := make([]string, 0, len(chunks))
 	for i, chunk := range chunks {
 		rowGutter := gutterText
@@ -2359,16 +2289,9 @@ func (v *View) renderDiffRow(line string, width int, color TerminalColor, lineNo
 			rowGutter = strings.Repeat(" ", visibleWidth(gutterText))
 		}
 		codeRendered := ""
-		if lang != "" {
-			if h := v.Theme.HighlightCode(chunk, lang); len(h) == 1 {
-				codeRendered = h[0]
-			}
-		}
-		if codeRendered == "" {
-			codeColor := color
-			if sign == ' ' {
-				codeColor = v.Theme.Muted
-			}
+		if styled != nil {
+			codeRendered = styled[i]
+		} else {
 			codeRendered = v.Theme.FGColor(codeColor, chunk)
 		}
 		out = append(out, indent+v.Theme.tintRow(v.Theme.FGColor(gutterColor, rowGutter)+codeRendered, tint, rowCells))
@@ -2463,13 +2386,7 @@ func (v *View) renderImageBlock(b provider.ImageBlock, width int) []string {
 		}
 		const maxRows = 20
 		if seq := RenderInlineImageScaled(v.ImageProto, b.Data, b.MimeType, cells, maxRows); seq != "" {
-			rows, actualCells := InlineImageFootprint(b.Data, cells, maxRows)
-			if rows < 1 {
-				rows = 1
-			}
-			if actualCells < 1 {
-				actualCells = cells
-			}
+			rows := max(1, RowsForInlineImage(b.Data, cells, maxRows))
 			// Reserve the image footprint first, then place the escape
 			// in the top-left of that blank rectangle. Keeping the
 			// metadata above the image made some terminals blend text
@@ -2478,20 +2395,16 @@ func (v *View) renderImageBlock(b provider.ImageBlock, width int) []string {
 			// read. One extra blank row before the metadata gives the
 			// caption breathing room from the image's last pixel row.
 			//
-			// Every footprint row (escape, reservations, gap) is tagged
-			// with imageFootprintSentinel so callers can recognise these
-			// rows and emit them bare — the image's graphics rectangle
-			// paints over them. 4 leading cells align the escape with
-			// the tool body indent. The escape row carries a width hint
-			// after the sentinel ("\x1e<cells>\x1e...") giving the
-			// cells the image occupies.
-			widthHint := fmt.Sprintf("%s%d%s", imageFootprintSentinel, actualCells, imageFootprintSentinel)
-			out := make([]string, 0, rows+3)
-			out = append(out, widthHint+"    "+seq)
-			for i := 1; i < rows; i++ {
-				out = append(out, imageFootprintSentinel)
+			// The reservations and the gap are ordinary empty rows; the
+			// image's graphics rectangle paints over them. Repaint and
+			// scroll clipping find the footprint as the blank run around
+			// the escape row. 4 leading cells align the escape with the
+			// tool body indent.
+			out := make([]string, 0, rows+2)
+			out = append(out, "    "+seq)
+			for range rows {
+				out = append(out, "")
 			}
-			out = append(out, imageFootprintSentinel)
 			out = append(out, v.Theme.FGColor(v.Theme.Muted, info))
 			return out
 		}
@@ -2724,37 +2637,33 @@ func astRewriteArgs(name string, raw json.RawMessage) bool {
 }
 
 // looksLikeUnifiedDiff reports whether text is a context diff as
-// emitted by edit and ast. Every non-empty row must start with a diff
-// marker or be a "@@" hunk header (or a legacy "..." separator). The presence
-// of at least one '+' or '-' row distinguishes a diff from ordinary text.
+// emitted by edit and ast. Every non-empty line must belong to the diff
+// format, start with a row marker, or be a truncation notice or a hunk
+// header or newline note cut short at the end. At least one added or removed
+// row distinguishes a diff from ordinary text.
 func looksLikeUnifiedDiff(text string) bool {
 	lines := strings.Split(text, "\n")
 	if len(lines) < 2 {
 		return false
 	}
-	sawChange := false
+	var scanner core.DiffScanner
+	sawChange, afterRow := false, false
 	for i, l := range lines {
-		if l == "" {
-			continue
-		}
-		// "..." is the legacy hunk separator; "... [" starts a bounded-output
-		// truncation notice such as ast's "... [truncated at N bytes]".
-		if l == "..." || strings.HasPrefix(l, "... [") {
-			continue
-		}
-		if strings.HasPrefix(l, "@@") {
-			if _, _, ok := parseHunkHeader(l); !ok && !truncatedTail(lines[i+1:]) {
+		cutNote := afterRow && strings.HasPrefix(core.DiffNoNewline, l)
+		kind := scanner.Scan(l).Kind
+		afterRow = kind == core.DiffContext || kind == core.DiffDelete || kind == core.DiffAdd
+		switch kind {
+		case core.DiffAdd, core.DiffDelete:
+			sawChange = true
+		case core.DiffText:
+			switch {
+			case l == "", strings.HasPrefix(l, "... ["):
+			case (l == "@" || strings.HasPrefix(l, "@@") || cutNote) && truncatedTail(lines[i+1:]):
+			case l[0] == '+', l[0] == '-', l[0] == ' ':
+				// A header cut short, after the last hunk.
+			default:
 				return false
 			}
-			continue
-		}
-		switch l[0] {
-		case '+', '-':
-			sawChange = true
-		case ' ':
-			// context, ok
-		default:
-			return false
 		}
 	}
 	return sawChange
@@ -2773,76 +2682,91 @@ func truncatedTail(rest []string) bool {
 	return true
 }
 
-// renderUnifiedDiff renders the edit tool's context diff. Each
-// kept row shows a line-number gutter plus a marker column: '+'
-// for additions (colored like add), '-' for deletions (colored
-// like remove), and unmarked context in muted type. A "@@" hunk
-// header sets the old/new line counters to the hunk's real start;
-// the header itself is not shown, and a muted "⋮" row separates
-// later hunks from the previous one. Legacy diffs use a literal
-// "..." between hunks instead; the counters are not reset there,
-// so their numbers stay approximate.
+// renderUnifiedDiff renders the context diff of edit and ast. Each kept row
+// shows a line-number gutter plus a marker column: '+' for additions (colored
+// like add), '-' for deletions (colored like remove), and unmarked context in
+// muted type. A "@@" hunk header sets the old/new line counters to the hunk's
+// real start; the header itself is not shown, and a muted "⋮" row separates
+// later hunks of a file from the previous one. A "--- a/x", "+++ b/x" header
+// shows as a muted path row and selects the highlighting of the rows below;
+// other file headers (old sessions) are skipped because the tool header
+// already names the file. Legacy diffs use a literal "..." between hunks
+// instead; the counters are not reset there, so their numbers stay
+// approximate.
 func (v *View) renderUnifiedDiff(text string, width int, sourcePath string) []string {
 	lines := strings.Split(text, "\n")
 	if n := len(lines); n > 0 && lines[n-1] == "" {
 		lines = lines[:n-1]
 	}
+	var scanner core.DiffScanner
 	oldLine, newLine := 1, 1
 	sawHunk := false
-	inBody := false
+	highlighted := v.highlightDiff(lines, sourcePath)
 	var out []string
-	for _, l := range lines {
-		if l == "" {
-			out = append(out, "")
-			continue
-		}
-		// Legacy sessions may start with "--- name"/"+++ name" file
-		// headers; the tool header already names the file, so skip them.
-		// codeChangeStats applies the same rule.
-		if !inBody && (strings.HasPrefix(l, "--- ") || strings.HasPrefix(l, "+++ ")) {
-			continue
-		}
-		inBody = true
-		if strings.HasPrefix(l, "@@") {
-			o, n, ok := parseHunkHeader(l)
-			if !ok {
-				// A header cut short by output bounds: show it muted.
-				for _, w := range wrapLine(sanitizeLine(l, terminalTabStop), width-4, "    ") {
-					out = append(out, "    "+v.Theme.FGColor(v.Theme.Muted, w))
-				}
-				continue
+	for i, l := range lines {
+		switch line := scanner.Scan(l); line.Kind {
+		case core.DiffOldFile:
+		case core.DiffNewFile:
+			if line.Path != "" {
+				oldLine, newLine = 1, 1
+				sawHunk = false
+				out = append(out, v.diffPathRow(line.Path, width))
 			}
+		case core.DiffHunk:
 			// A zero-count side starts at the preceding line (0 at the
 			// top of a file); it has no rows, so clamp to 1.
-			oldLine, newLine = max(o, 1), max(n, 1)
+			oldLine, newLine = max(line.OldStart, 1), max(line.NewStart, 1)
 			if sawHunk {
 				out = append(out, "    "+v.Theme.FGColor(v.Theme.Muted, "⋮"))
 			}
 			sawHunk = true
-			continue
-		}
-		if l == "..." {
-			out = append(out, "    "+v.Theme.FGColor(v.Theme.Muted, "..."))
-			continue
-		}
-		switch l[0] {
-		case '+':
-			out = append(out, v.renderDiffRow(l, width, v.Theme.Tool, newLine, '+', sourcePath)...)
+		case core.DiffAdd:
+			out = append(out, v.renderDiffRow(l, width, v.Theme.Tool, newLine, '+', highlighted[i])...)
 			newLine++
-		case '-':
-			out = append(out, v.renderDiffRow(l, width, v.Theme.Error, oldLine, '-', sourcePath)...)
+		case core.DiffDelete:
+			out = append(out, v.renderDiffRow(l, width, v.Theme.Error, oldLine, '-', highlighted[i])...)
 			oldLine++
-		case ' ':
-			out = append(out, v.renderDiffRow(l, width, v.Theme.Muted, newLine, ' ', sourcePath)...)
+		case core.DiffContext:
+			out = append(out, v.renderDiffRow(l, width, v.Theme.Muted, newLine, ' ', highlighted[i])...)
 			oldLine++
 			newLine++
 		default:
-			for _, w := range wrapLine(sanitizeLine(l, terminalTabStop), width-4, "    ") {
-				out = append(out, "    "+v.Theme.FGColor(v.Theme.Muted, w))
+			if l == "" {
+				out = append(out, "")
+				continue
 			}
+			out = append(out, v.diffTextRows(l, width)...)
 		}
 	}
 	return out
+}
+
+// diffTextRows renders a diff line that is not a row, such as a missing
+// newline note or a truncation notice, as muted wrapped text.
+func (v *View) diffTextRows(l string, width int) []string {
+	var out []string
+	for _, w := range wrapLine(sanitizeLine(l, terminalTabStop), width-4, "    ") {
+		out = append(out, "    "+v.Theme.FGColor(v.Theme.Muted, w))
+	}
+	return out
+}
+
+// diffPathRow renders the muted row that starts a file of a multi-file diff.
+// A path too long for the width loses its start, which keeps the file name.
+func (v *View) diffPathRow(path string, width int) string {
+	path = sanitizeLine(path, terminalTabStop)
+	if limit := max(1, width-4); visibleWidth(path) > limit {
+		runes := []rune(path)
+		for len(runes) > 0 && visibleWidth(string(runes)) > limit-3 {
+			runes = runes[1:]
+		}
+		if limit > 3 {
+			path = "..." + string(runes)
+		} else {
+			path = strings.Repeat(".", limit)
+		}
+	}
+	return "    " + v.Theme.FGColor(v.Theme.Muted, path)
 }
 
 func looksLikeFileContent(text string) bool {

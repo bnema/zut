@@ -230,17 +230,17 @@ func TestDrawLogStructuralReflowRepaintsVisibleImageFootprint(t *testing.T) {
 	r := NewRenderer(&buf)
 	r.Resize(80, 4)
 	image := "\x1b_Ga=T;payload\x1b\\"
-	boxedBlank := "  │      │  "
-	r.DrawLog([]string{image, boxedBlank, "caption"}, []string{"working 0s"}, -1, 0)
+	indentedBlank := "    "
+	r.DrawLog([]string{image, indentedBlank, "caption"}, []string{"working 0s"}, -1, 0)
 	buf.Reset()
 
 	// The visible tail begins deep inside an image footprint spanning more
-	// than one screen. Real footprint rows may retain their sentinel or be
-	// wrapped in empty tool-box edges. A viewport reset deletes Kitty images,
-	// so it must scan across both forms and replay the escape row above them.
+	// than one screen. Footprint rows are blank, either empty or indented as in
+	// a tool body. A viewport reset deletes Kitty images, so it must scan
+	// across both forms and replay the escape row above them.
 	r.DrawLog([]string{
-		"new row", image, boxedBlank, imageFootprintSentinel, boxedBlank,
-		boxedBlank, boxedBlank, "caption",
+		"new row", image, indentedBlank, "", indentedBlank,
+		indentedBlank, indentedBlank, "caption",
 	}, []string{"working 1s"}, -1, 0)
 	got := buf.String()
 	if !strings.Contains(got, SeqDeleteKittyImages) {

@@ -226,10 +226,10 @@ func containsImageEscape(s string) bool {
 	return strings.Contains(s, "\x1b]1337;File=") || strings.Contains(s, "\x1b_G")
 }
 
-func imageFootprintBlank(s string) bool {
-	s = strings.ReplaceAll(stripANSI(s), imageFootprintSentinel, "")
-	s = strings.Trim(strings.TrimSpace(s), "│")
-	return strings.TrimSpace(s) == ""
+// isBlankRow reports whether the row shows no text once ANSI escapes are
+// removed. The rows an inline image reserves below its escape are blank.
+func isBlankRow(s string) bool {
+	return strings.TrimSpace(stripANSI(s)) == ""
 }
 
 // visibleTailHasImage reports whether an inline image or its blank terminal
@@ -247,14 +247,14 @@ func visibleTailHasImage(lines []string, viewportTop int) bool {
 			return true
 		}
 	}
-	if viewportTop == 0 || !imageFootprintBlank(lines[viewportTop]) {
+	if viewportTop == 0 || !isBlankRow(lines[viewportTop]) {
 		return false
 	}
 	for idx := viewportTop - 1; idx >= 0; idx-- {
 		if containsImageEscape(lines[idx]) {
 			return true
 		}
-		if !imageFootprintBlank(lines[idx]) {
+		if !isBlankRow(lines[idx]) {
 			return false
 		}
 	}
@@ -923,13 +923,13 @@ func (r *Renderer) drawLog(chat, bottom []string, cursorBottomRow, cursorCol int
 					w.WriteString(SeqDeleteKittyImages + SeqCursorHome + SeqClearToEnd)
 					viewportTop := max(0, len(lines)-r.rows)
 					start := viewportTop
-					if start > 0 && imageFootprintBlank(lines[start]) {
+					if start > 0 && isBlankRow(lines[start]) {
 						for idx := start - 1; idx >= 0; idx-- {
 							if containsImageEscape(lines[idx]) {
 								start = idx
 								break
 							}
-							if !imageFootprintBlank(lines[idx]) {
+							if !isBlankRow(lines[idx]) {
 								break
 							}
 						}

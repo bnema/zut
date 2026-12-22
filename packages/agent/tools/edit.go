@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/bnema/zut/packages/agent/lsp"
 	"github.com/bnema/zut/packages/core"
@@ -183,7 +186,7 @@ func (t *EditTool) plan(raw json.RawMessage) (editPlan, error) {
 	out.WriteString(body[prev:])
 	newBody := out.String()
 	// Diff the LF-normalized, BOM-free bodies so CRLF files diff per line.
-	diff := unifiedDiff(a.Path, body, newBody)
+	diff := unifiedDiff("", body, newBody)
 
 	// Restore line endings.
 	if nl == "\r\n" {
@@ -288,24 +291,21 @@ const diffContextLines = 3
 //   - "-<line>"       deletion (from a)
 //   - "+<line>"       addition (to b)
 //
+// As in git, "\ No newline at end of file" follows a row whose line has no
+// final newline. It counts as no row.
+//
 // Line numbers are 1-based; as in git, a side with a zero count uses
 // the number of the line preceding the hunk (0 at the top of a file).
-// The "--- name / +++ name" header is omitted because the tool-call
-// header above the result already shows the path. Only lines within
-// diffContextLines of a +/- row are kept, so a one-line edit in a
+// A non-empty name, a slash-separated path, puts "--- a/name" and
+// "+++ b/name" before the first hunk so that several files can share one
+// diff. Pass "" when the tool-call header already names the file. Only lines
+// within diffContextLines of a +/- row are kept, so a one-line edit in a
 // thousand-line file produces a short transcript.
 func unifiedDiff(name, a, b string) string {
 	if a == b {
 		return ""
 	}
-	aLines, bLines := diffSplitLines(a), diffSplitLines(b)
-	// When both files are empty or end in a newline, drop the phantom
-	// empty element Split leaves after the final newline so it is not
-	// counted as a line.
-	if (a == "" || strings.HasSuffix(a, "\n")) && (b == "" || strings.HasSuffix(b, "\n")) {
-		aLines, bLines = dropPhantomLine(aLines), dropPhantomLine(bLines)
-	}
-	ops := diffLines(aLines, bLines)
+	ops := diffLines(diffSplitLines(a), diffSplitLines(b))
 
 	// Mark ops that sit within diffContextLines of any +/- op.
 	keep := make([]bool, len(ops))
@@ -324,6 +324,10 @@ func unifiedDiff(name, a, b string) string {
 	}
 
 	var sb strings.Builder
+	if name != "" {
+		name = escapeDiffName(name)
+		fmt.Fprintf(&sb, "--- a/%s\n+++ b/%s\n", name, name)
+	}
 	// oldLine/newLine count lines consumed so far in each file.
 	oldLine, newLine := 0, 0
 	for i := 0; i < len(ops); {
@@ -355,26 +359,52 @@ func unifiedDiff(name, a, b string) string {
 		}
 		fmt.Fprintf(&sb, "@@ -%d,%d +%d,%d @@\n", oldStart, oldCount, newStart, newCount)
 		for ; i < j; i++ {
-			fmt.Fprintf(&sb, "%c%s\n", ops[i].kind, ops[i].line)
+			text, ended := strings.CutSuffix(ops[i].line, "\n")
+			fmt.Fprintf(&sb, "%c%s\n", ops[i].kind, text)
+			if !ended {
+				sb.WriteString(core.DiffNoNewline + "\n")
+			}
 		}
 		oldLine += oldCount
 		newLine += newCount
 	}
-	_ = name // header dropped; kept in signature for call-site stability
 	return sb.String()
 }
 
-// diffSplitLines splits file content into lines; empty content has none.
-func diffSplitLines(s string) []string {
-	if s == "" {
-		return nil
+// escapeDiffName writes control and invisible characters, invalid bytes and
+// the backslash as Go escapes, so that a name stays on one line and two names
+// never look alike.
+func escapeDiffName(name string) string {
+	var out strings.Builder
+	for i := 0; i < len(name); {
+		r, size := utf8.DecodeRuneInString(name[i:])
+		switch {
+		case r == utf8.RuneError && size == 1:
+			fmt.Fprintf(&out, `\x%02x`, name[i])
+		case unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point):
+			if r > 0xffff {
+				fmt.Fprintf(&out, `\U%08x`, r)
+			} else {
+				fmt.Fprintf(&out, `\u%04x`, r)
+			}
+		case r != '\\' && strconv.IsPrint(r):
+			out.WriteRune(r)
+		default:
+			quoted := strconv.QuoteRune(r)
+			out.WriteString(quoted[1 : len(quoted)-1])
+		}
+		i += size
 	}
-	return strings.Split(s, "\n")
+	return out.String()
 }
 
-func dropPhantomLine(lines []string) []string {
-	if n := len(lines); n > 0 && lines[n-1] == "" {
-		return lines[:n-1]
+// diffSplitLines splits file content into lines that keep their "\n", so a
+// final line without one differs from the same text with one. Empty content
+// has no lines.
+func diffSplitLines(s string) []string {
+	lines := strings.SplitAfter(s, "\n")
+	if lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
 	}
 	return lines
 }
@@ -456,7 +486,8 @@ func diffMiddle(a, b []string) []diffOp {
 
 // countLineChanges counts the lines a diff between two contents would show.
 func countLineChanges(before, after string) (added, removed int) {
-	for _, op := range diffLines(contentLines(before), contentLines(after)) {
+	before, after = normalizeLineEndings(before), normalizeLineEndings(after)
+	for _, op := range diffLines(diffSplitLines(before), diffSplitLines(after)) {
 		switch op.kind {
 		case '+':
 			added++
@@ -465,8 +496,4 @@ func countLineChanges(before, after string) (added, removed int) {
 		}
 	}
 	return added, removed
-}
-
-func contentLines(s string) []string {
-	return dropPhantomLine(diffSplitLines(normalizeLineEndings(s)))
 }

@@ -152,8 +152,6 @@ func TestFinishedTrimPreservesGraphicsAndImageRows(t *testing.T) {
 		"\x1b_Ga=T,f=100;AAAA\x1b\\",
 		"\x1b]1337;File=inline=1:AAAA\a",
 		"\x1bP0;1;1q\"1;1;1;1\"\\",
-		imageFootprintSentinel + "2" + imageFootprintSentinel,
-		imageFootprintSentinel,
 	}
 	for _, row := range graphics {
 		block := []string{"", row, ""}

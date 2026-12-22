@@ -86,7 +86,7 @@ func TestRenderUnifiedDiffLegacyEllipsis(t *testing.T) {
 func TestRenderDiffRowTintsAddedRowAcrossResets(t *testing.T) {
 	v := &View{Theme: Dark}
 	const width = 60
-	rows := v.renderDiffRow("+x := 1 // c", width, Dark.Tool, 3, '+', "a.go")
+	rows := v.renderDiffRow("+x := 1 // c", width, Dark.Tool, 3, '+', diffRow{styled: Dark.HighlightCode("x := 1 // c", "go")[0]})
 	if len(rows) != 1 {
 		t.Fatalf("rows = %q", rows)
 	}
@@ -102,11 +102,11 @@ func TestRenderDiffRowTintsAddedRowAcrossResets(t *testing.T) {
 	if got := visibleWidth(row); got != width {
 		t.Fatalf("row width = %d, want %d", got, width)
 	}
-	del := v.renderDiffRow("-y", width, Dark.Error, 3, '-', "")
+	del := v.renderDiffRow("-y", width, Dark.Error, 3, '-', diffRow{})
 	if !strings.Contains(del[0], Dark.sgrBGColor(*Dark.DiffDelBG)) {
 		t.Fatalf("removed row lacks the delete tint: %q", del[0])
 	}
-	ctx := v.renderDiffRow(" z", width, Dark.Muted, 3, ' ', "")
+	ctx := v.renderDiffRow(" z", width, Dark.Muted, 3, ' ', diffRow{})
 	if strings.Contains(ctx[0], "\x1b[48") {
 		t.Fatalf("context row is tinted: %q", ctx[0])
 	}
@@ -125,7 +125,7 @@ func TestRenderDiffRowNilTintsEmitNoBackground(t *testing.T) {
 func TestRenderDiffRowTintsWrappedRows(t *testing.T) {
 	v := &View{Theme: Dark}
 	const width = 30
-	rows := v.renderDiffRow("+"+strings.Repeat("word ", 20), width, Dark.Tool, 1, '+', "")
+	rows := v.renderDiffRow("+"+strings.Repeat("word ", 20), width, Dark.Tool, 1, '+', diffRow{})
 	if len(rows) < 3 {
 		t.Fatalf("long line did not wrap: %q", rows)
 	}

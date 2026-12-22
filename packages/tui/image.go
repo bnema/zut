@@ -260,42 +260,14 @@ func CellAspectRatio() float64 {
 // rendered at cellsWide columns will occupy, preserving aspect ratio.
 // Clamped to maxRows. Returns 0 if the image cannot be decoded.
 func RowsForInlineImage(data []byte, cellsWide, maxRows int) int {
-	rows, _ := InlineImageFootprint(data, cellsWide, maxRows)
-	return rows
-}
-
-// InlineImageFootprint returns the rendered (rows, cells) footprint
-// of an image at the requested cellsWide / maxRows budget,
-// preserving aspect ratio. When the image's natural height exceeds
-// maxRows, the rendered width shrinks below cellsWide so the
-// aspect ratio is preserved within the row clamp; callers wrapping
-// the image in a frame need that actual width to place a closing
-// border at the right column.
-func InlineImageFootprint(data []byte, cellsWide, maxRows int) (int, int) {
 	w, h := ImageDimensions(data)
 	if w <= 0 || h <= 0 || cellsWide <= 0 {
-		return 0, 0
+		return 0
 	}
 	scaleX := float64(w) / float64(cellsWide)
-	rowsF := float64(h) / (scaleX * CellAspectRatio())
-	rows := int(math.Ceil(rowsF))
-	if rows < 1 {
-		rows = 1
-	}
-	actualCells := cellsWide
+	rows := max(1, int(math.Ceil(float64(h)/(scaleX*CellAspectRatio()))))
 	if maxRows > 0 && rows > maxRows {
-		rows = maxRows
-		// Image is constrained by height; recompute the width so
-		// aspect ratio is preserved. cellsHigh = maxRows; cellsWide
-		// = pxW * maxRows * CellAspectRatio / pxH.
-		newCells := int(math.Floor(float64(w)*float64(maxRows)*CellAspectRatio()/float64(h) + 0.5))
-		if newCells < 1 {
-			newCells = 1
-		}
-		if newCells > cellsWide {
-			newCells = cellsWide
-		}
-		actualCells = newCells
+		return maxRows
 	}
-	return rows, actualCells
+	return rows
 }

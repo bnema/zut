@@ -80,14 +80,20 @@ func (th Theme) highlightCode(src, lang string) (out []string, cacheable bool) {
 // through the xterm cube, losing an intended palette slot such as bright blue.
 func formatTerminalTokens(th Theme, iterator chroma.Iterator) []string {
 	var out strings.Builder
+	// Resolving a style and building its sequence costs more than a token.
+	prefixes := make(map[chroma.TokenType]string)
 	for token := iterator(); token != chroma.EOF; token = iterator() {
-		color, bold, italic := terminalTokenStyle(th, token.Type)
-		prefix := th.fgPrefix(color)
-		if bold {
-			prefix += "\x1b[1m"
-		}
-		if italic {
-			prefix += "\x1b[3m"
+		prefix, ok := prefixes[token.Type]
+		if !ok {
+			color, bold, italic := terminalTokenStyle(th, token.Type)
+			prefix = th.fgPrefix(color)
+			if bold {
+				prefix += "\x1b[1m"
+			}
+			if italic {
+				prefix += "\x1b[3m"
+			}
+			prefixes[token.Type] = prefix
 		}
 		// Coalesced Chroma tokens can span rows. Close the style before each
 		// newline and reopen it for the next segment so every rendered row is
@@ -203,15 +209,34 @@ func firstSyntaxOverride(entries ...string) string {
 	return ""
 }
 
-// highlightResultCache is a simple LRU-ish cache: when it exceeds its
-// capacity we drop half of the entries (the oldest, based on insertion
-// order). That's good enough since tool_result text doesn't change once
-// emitted, so cache hits are frequent and evictions rare.
+// highlightResultCache is a simple FIFO cache bounded by entries and bytes:
+// past its entry capacity we drop the oldest half, and past its byte budget
+// the oldest entries until it fits. That's good enough since tool_result text
+// doesn't change once emitted, so cache hits are frequent and evictions rare.
 type highlightResultCache struct {
-	mu    sync.Mutex
-	max   int
-	data  map[string][]string
-	order []string
+	mu       sync.Mutex
+	max      int
+	maxBytes int
+	bytes    int // keys and output of the stored entries
+	data     map[string][]string
+	order    []string
+}
+
+// highlightCacheBytes keeps both sides of the largest highlighted diff hunk:
+// addedFileHighlightMaxBytes of source colored token by token takes up to
+// about 13 MiB per side in true color. An ordinary block takes a few KiB.
+const highlightCacheBytes = 32 << 20
+
+func newHighlightCache() *highlightResultCache {
+	return &highlightResultCache{max: 512, maxBytes: highlightCacheBytes}
+}
+
+func highlightEntryBytes(key string, out []string) int {
+	n := len(key)
+	for _, line := range out {
+		n += len(line)
+	}
+	return n
 }
 
 func (c *highlightResultCache) key(styleKey, lang, src string) string {
@@ -232,21 +257,34 @@ func (c *highlightResultCache) store(styleKey, lang, src string, out []string) {
 		c.data = make(map[string][]string)
 	}
 	k := c.key(styleKey, lang, src)
-	if _, ok := c.data[k]; !ok {
+	size := highlightEntryBytes(k, out)
+	if c.maxBytes > 0 && size > c.maxBytes {
+		return
+	}
+	if old, ok := c.data[k]; ok {
+		c.bytes -= highlightEntryBytes(k, old)
+	} else {
 		c.order = append(c.order, k)
 	}
 	c.data[k] = out
+	c.bytes += size
+	cut := 0
 	if c.max > 0 && len(c.order) > c.max {
 		// Evict the oldest half so we amortise the cost.
-		cut := len(c.order) / 2
-		for _, old := range c.order[:cut] {
-			delete(c.data, old)
-		}
+		cut = len(c.order) / 2
+	}
+	for i := 0; i < len(c.order) && (i < cut || c.maxBytes > 0 && c.bytes > c.maxBytes); i++ {
+		old := c.order[i]
+		c.bytes -= highlightEntryBytes(old, c.data[old])
+		delete(c.data, old)
+		cut = max(cut, i+1)
+	}
+	if cut > 0 {
 		c.order = append([]string(nil), c.order[cut:]...)
 	}
 }
 
-var highlightCache = &highlightResultCache{max: 512}
+var highlightCache = newHighlightCache()
 
 // LanguageFromPath maps file extensions to chroma lexer names.
 func LanguageFromPath(p string) string {

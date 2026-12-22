@@ -133,14 +133,14 @@ func TestASTRewriteFormatsGoSource(t *testing.T) {
 	}
 	start := bytes.Index(original, []byte("return left + right"))
 	match := astTestMatch(path, "return left + right", "return left + right\n\n", start, start+len("return left + right"))
-	plan, err := (&ASTTool{Env: os.Environ(), CWD: root}).planRewrite(root, astArgs{Language: "go", Rewrite: "{$$$BODY}"}, []astMatch{match})
+	plan, err := (&ASTTool{Env: os.Environ(), CWD: root}).planRewrite(root, true, astArgs{Language: "go", Rewrite: "{$$$BODY}"}, []astMatch{match})
 	if err != nil {
 		t.Fatalf("planRewrite: %v", err)
 	}
 	if expected := ([]ASTMatch{{File: path, Line: match.Range.Start.Line + 1, Text: match.Text, Replacement: match.Replacement}}); !reflect.DeepEqual(plan.result.Data, expected) {
 		t.Fatalf("Data = %#v, want %#v", plan.result.Data, expected)
 	}
-	if text := plan.result.Content[0].(provider.TextBlock).Text; text != boundASTText(unifiedDiff(path, string(original), string(plan.changes[0].content))) {
+	if text := plan.result.Content[0].(provider.TextBlock).Text; text != boundASTText(unifiedDiff("main.go", string(original), string(plan.changes[0].content))) {
 		t.Fatalf("rewrite text changed: %q", text)
 	}
 	want := "package main\n\nfunc add(left, right int) int {\n\treturn left + right\n\n}\n"
@@ -160,12 +160,99 @@ func TestASTRewriteUsesOutermostNestedMatch(t *testing.T) {
 		astTestMatch(path, "f(g(x))", "WRAP(f)", 27, 34),
 		astTestMatch(path, "g(x)", "WRAP(g)", 29, 33),
 	}
-	plan, err := (&ASTTool{Env: os.Environ(), CWD: root}).planRewrite(root, astArgs{Rewrite: "WRAP($A)"}, matches)
+	plan, err := (&ASTTool{Env: os.Environ(), CWD: root}).planRewrite(root, true, astArgs{Rewrite: "WRAP($A)"}, matches)
 	if err != nil {
 		t.Fatalf("planRewrite: %v", err)
 	}
 	if got := string(plan.changes[0].content); !strings.Contains(got, "WRAP(f)") || strings.Contains(got, "WRAP(g)") {
 		t.Fatalf("rewrite = %q", got)
+	}
+}
+
+func TestASTRewriteDiffNamesFiles(t *testing.T) {
+	cwd := filepath.Join(t.TempDir(), "work")
+	outside := filepath.Join(filepath.Dir(cwd), "other", "c.txt")
+	first, second := filepath.Join(cwd, "a.txt"), filepath.Join(cwd, "sub", "b.txt")
+	var matches []astMatch
+	for _, path := range []string{first, second, outside} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("old\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		matches = append(matches, astTestMatch(path, "old", "new", 0, 3))
+	}
+	tool := &ASTTool{Env: os.Environ(), CWD: cwd}
+	diff := func(root string, matches []astMatch) string {
+		t.Helper()
+		info, err := os.Stat(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := tool.planRewrite(root, info.IsDir(), astArgs{Rewrite: "new"}, matches)
+		if err != nil {
+			t.Fatalf("planRewrite: %v", err)
+		}
+		return plan.result.Details.(map[string]any)["diff"].(string)
+	}
+	const hunk = "@@ -1,1 +1,1 @@\n-old\n+new\n"
+	header := func(name string) string { return "--- a/" + name + "\n+++ b/" + name + "\n" }
+	want := header("../other/c.txt") + hunk + header("a.txt") + hunk + header("sub/b.txt") + hunk
+	if got := diff(filepath.Dir(cwd), matches); got != want {
+		t.Fatalf("directory diff = %q, want %q", got, want)
+	}
+	// A directory keeps the header even when a single file changes.
+	if got := diff(cwd, matches[:1]); got != header("a.txt")+hunk {
+		t.Fatalf("one-file directory diff = %q", got)
+	}
+	if got := diff(first, matches[:1]); got != hunk {
+		t.Fatalf("single-file diff = %q", got)
+	}
+}
+
+// Different names must give different headers that stay readable on screen.
+func TestUnifiedDiffEscapesFileNames(t *testing.T) {
+	seen := map[string]string{}
+	for name, want := range map[string]string{
+		"a b/é 界.go":    "a b/é 界.go",
+		"a\nb.go":       `a\nb.go`,
+		"a?b.go":        "a?b.go",
+		`a\nb.go`:       `a\\nb.go`,
+		"a\tb":          `a\tb`,
+		"a\x1b[31mb":    `a\x1b[31mb`,
+		"a\u200bb":      `a\u200bb`,
+		"a\u202eb":      `a\u202eb`,
+		"a\u00a0b":      `a\u00a0b`,
+		"a\x80b":        `a\x80b`,
+		"a\u0080b":      `a\u0080b`,
+		"a\U000e0041b":  `a\U000e0041b`,
+		"a\x7fb":        `a\x7fb`,
+		"a\ufe0fb":      `a\ufe0fb`,
+		"a\u3164b":      `a\u3164b`,
+		"//server/a.go": "//server/a.go",
+	} {
+		header := "--- a/" + want + "\n+++ b/" + want + "\n@@ "
+		if got := unifiedDiff(name, "x\n", "y\n"); !strings.HasPrefix(got, header) {
+			t.Errorf("%q: %q", name, got)
+		}
+		if other, ok := seen[want]; ok {
+			t.Errorf("%q and %q look alike", name, other)
+		}
+		seen[want] = name
+	}
+}
+
+// Without a relative path, as across Windows volumes, a UNC path keeps the
+// leading slashes that show it is absolute.
+func TestASTDiffNameFallbackStaysAbsolute(t *testing.T) {
+	for _, tc := range []struct{ path, want string }{
+		{`\\server\share\a.go`, "//server/share/a.go"},
+		{`D:\src\a.go`, "D:/src/a.go"},
+	} {
+		if got := astDiffName(tc.path, `\`); got != tc.want {
+			t.Errorf("%q: %q", tc.path, got)
+		}
 	}
 }
 
@@ -223,7 +310,7 @@ func TestASTRewriteFormattingDependsOnOriginal(t *testing.T) {
 			}
 			start := strings.Index(tc.original, "println(1)")
 			match := astTestMatch(path, "println(1)", tc.replacement, start, start+len("println(1)"))
-			plan, err := (&ASTTool{Env: os.Environ(), CWD: root}).planRewrite(root, astArgs{Language: "go", Rewrite: "x"}, []astMatch{match})
+			plan, err := (&ASTTool{Env: os.Environ(), CWD: root}).planRewrite(root, true, astArgs{Language: "go", Rewrite: "x"}, []astMatch{match})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -258,7 +345,7 @@ func TestASTScopeAndReadOnly(t *testing.T) {
 	}
 	tool.ReadOnly = false
 	match := astTestMatch(path, "package", "module", 0, 7)
-	if _, err := tool.planRewrite(root, astArgs{Rewrite: "module"}, []astMatch{match}); err == nil || !strings.Contains(err.Error(), "outside sandbox") {
+	if _, err := tool.planRewrite(root, true, astArgs{Rewrite: "module"}, []astMatch{match}); err == nil || !strings.Contains(err.Error(), "outside sandbox") {
 		t.Fatalf("write scope: %v", err)
 	}
 	permissions := &PermissionSet{}
@@ -266,7 +353,7 @@ func TestASTScopeAndReadOnly(t *testing.T) {
 	permissions.FS.Write = []string{root}
 	unlocked := NewSandbox(root)
 	unlocked.SetPermissions(permissions)
-	if _, err := (&ASTTool{Env: os.Environ(), CWD: root, Sandbox: unlocked}).planRewrite(root, astArgs{Rewrite: "module"}, []astMatch{match}); err == nil || !strings.Contains(err.Error(), "outside declared scopes") {
+	if _, err := (&ASTTool{Env: os.Environ(), CWD: root, Sandbox: unlocked}).planRewrite(root, true, astArgs{Rewrite: "module"}, []astMatch{match}); err == nil || !strings.Contains(err.Error(), "outside declared scopes") {
 		t.Fatalf("permission: %v", err)
 	}
 }

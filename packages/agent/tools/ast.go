@@ -334,7 +334,7 @@ func (t *ASTTool) plan(ctx context.Context, args astArgs) (astPlan, error) {
 			Details: map[string]any{"engine": "ast-grep", "path": root, "language": args.Language, "matches": len(matches)},
 		}}, nil
 	}
-	plan, err := t.planRewrite(root, args, matches)
+	plan, err := t.planRewrite(root, info.IsDir(), args, matches)
 	if err == nil && len(matches) == 0 {
 		text := plan.result.Content[0].(provider.TextBlock).Text + astWarning(stderr) + astNoMatchHint
 		plan.result.Content = []provider.Content{provider.TextBlock{Text: text}}
@@ -525,7 +525,7 @@ func astWarning(stderr string) string {
 	return "\n" + stderr
 }
 
-func (t *ASTTool) planRewrite(root string, args astArgs, matches []astMatch) (astPlan, error) {
+func (t *ASTTool) planRewrite(root string, rootIsDir bool, args astArgs, matches []astMatch) (astPlan, error) {
 	byFile := make(map[string][]astMatch)
 	for _, match := range matches {
 		path, err := canonicalPath(t.CWD, match.File)
@@ -606,7 +606,11 @@ func (t *ASTTool) planRewrite(root string, args astArgs, matches []astMatch) (as
 		if bytes.Equal(original, updated) {
 			continue
 		}
-		diffs.WriteString(unifiedDiff(path, string(original), string(updated)))
+		name := ""
+		if rootIsDir {
+			name = astDiffPath(t.CWD, path)
+		}
+		diffs.WriteString(unifiedDiff(name, string(original), string(updated)))
 		changes = append(changes, astChange{path: path, original: original, content: updated, mode: info.Mode().Perm()})
 	}
 	text := boundASTText(diffs.String())
@@ -627,6 +631,22 @@ func (t *ASTTool) planRewrite(root string, args astArgs, matches []astMatch) (as
 		Data:    astMatchData(matches),
 		Details: map[string]any{"engine": "ast-grep", "path": root, "language": args.Language, "matches": len(matches), "files": len(changes), "diff": text},
 	}}, nil
+}
+
+// astDiffPath names a file in a diff header: slash-separated and relative to
+// the working directory, with "../" for files outside it. A path that cannot
+// be made relative (another Windows volume) stays absolute, a UNC path with
+// its leading slashes.
+func astDiffPath(cwd, path string) string {
+	if rel, err := filepath.Rel(cwd, path); err == nil {
+		path = rel
+	}
+	return astDiffName(path, string(filepath.Separator))
+}
+
+// astDiffName writes path with slashes in place of separator.
+func astDiffName(path, separator string) string {
+	return strings.ReplaceAll(path, separator, "/")
 }
 
 func canonicalPath(cwd, path string) (string, error) {

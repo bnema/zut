@@ -1026,7 +1026,7 @@ func snapViewportStartToImageBlock(chat []string, start int) int {
 	if start <= 0 || start >= len(chat) {
 		return start
 	}
-	if hasImageEscape(chat[start]) || !isBoxBlankLine(chat[start]) {
+	if hasImageEscape(chat[start]) || !isBlankLine(chat[start]) {
 		return start
 	}
 	for k := start - 1; k >= 0; k-- {
@@ -1034,7 +1034,7 @@ func snapViewportStartToImageBlock(chat []string, start int) int {
 		if hasImageEscape(line) {
 			return k
 		}
-		if !isBoxBlankLine(line) {
+		if !isBlankLine(line) {
 			break
 		}
 	}
@@ -1080,17 +1080,13 @@ func clipBottomClippedImages(lines []string) []string {
 		// then one trailing blank. If the info line isn't visible in
 		// the current chat slice, the image would paint down into the
 		// fixed status bar area. Suppress that image for this frame.
-		//
-		// When the image lives in a tool body, the reservation rows are
-		// indented under the tool header; isBoxBlankLine also tolerates
-		// legacy "│" edges, so treat those rows as blank.
 		foundInfo := false
 		for j := i + 1; j < len(out); j++ {
 			if strings.Contains(out[j], "image - ") {
 				foundInfo = true
 				break
 			}
-			if !isBoxBlankLine(out[j]) {
+			if !isBlankLine(out[j]) {
 				break
 			}
 		}
@@ -1101,14 +1097,10 @@ func clipBottomClippedImages(lines []string) []string {
 	return out
 }
 
-// isBoxBlankLine reports whether line is empty after stripping ANSI
-// escapes, whitespace, and "│" edges.
-func isBoxBlankLine(line string) bool {
-	stripped := stripANSIBytes(line)
-	stripped = strings.TrimSpace(stripped)
-	stripped = strings.Trim(stripped, "│")
-	stripped = strings.TrimSpace(stripped)
-	return stripped == ""
+// isBlankLine reports whether line is empty after stripping ANSI
+// escapes and whitespace.
+func isBlankLine(line string) bool {
+	return strings.TrimSpace(stripANSIBytes(line)) == ""
 }
 func stripANSIBytes(s string) string {
 	if !strings.Contains(s, "\x1b") {

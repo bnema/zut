@@ -21,8 +21,12 @@ func TestNestedStep(t *testing.T) {
 		denied bool
 		want   provider.ToolStep
 	}{
-		{"edit", `{"path":"a.go"}`, ToolResult{Details: map[string]any{"diff": "@@ -1,2 +1,2 @@\n a\n-b\n+c\n+d\n"}}, false,
-			provider.ToolStep{Target: "a.go", Added: 2, Removed: 1, Diff: "@@ -1,2 +1,2 @@\n a\n-b\n+c\n+d\n"}},
+		{"edit", `{"path":"a.go"}`, ToolResult{Details: map[string]any{"diff": "@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d\n"}}, false,
+			provider.ToolStep{Target: "a.go", Added: 2, Removed: 1, Diff: "@@ -1,2 +1,3 @@\n a\n-b\n+c\n+d\n"}},
+		{"ast", `{"path":"src"}`, ToolResult{Details: map[string]any{"diff": "--- a/src/a.sql\n+++ b/src/a.sql\n@@ -1 +1 @@\n--- foo\n+++ foo\n--- a/src/b.go\n+++ b/src/b.go\n@@ -1,0 +2 @@\n+x\n"}}, false,
+			provider.ToolStep{Target: "src", Added: 2, Removed: 1, Diff: "--- a/src/a.sql\n+++ b/src/a.sql\n@@ -1 +1 @@\n--- foo\n+++ foo\n--- a/src/b.go\n+++ b/src/b.go\n@@ -1,0 +2 @@\n+x\n"}},
+		{"newline", `{"path":"a"}`, ToolResult{Details: map[string]any{"diff": "@@ -1,1 +1,1 @@\n-x\n\\ No newline at end of file\n+x\n"}}, false,
+			provider.ToolStep{Target: "a", Added: 1, Removed: 1, Diff: "@@ -1,1 +1,1 @@\n-x\n\\ No newline at end of file\n+x\n"}},
 		{"write", `{"path":"a.go"}`, ToolResult{Details: map[string]any{"added": 3}}, false, provider.ToolStep{Target: "a.go", Added: 3}},
 		{"bash", `{"command":"cd '/w t' || exit\ngo test"}`, ToolResult{IsError: true, Content: text("$ go test"), Data: map[string]any{"output": "FAIL\n"}, Details: map[string]any{"exit_code": 1}}, false,
 			provider.ToolStep{Target: "go test", IsError: true, ExitCode: &exit, Output: "FAIL"}},

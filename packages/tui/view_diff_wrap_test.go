@@ -13,7 +13,7 @@ func TestRenderDiffRowWrapsWithoutLosingContent(t *testing.T) {
 	th.DiffAddBG, th.DiffDelBG = nil, nil
 	v := View{Theme: th}
 
-	rows := v.renderDiffRow("+"+code, width, v.Theme.Tool, 7, '+', "sample.go")
+	rows := v.renderDiffRow("+"+code, width, v.Theme.Tool, 7, '+', diffRow{styled: v.Theme.HighlightCode(code, "go")[0]})
 	if len(rows) < 2 {
 		t.Fatalf("long diff line did not wrap: %q", rows)
 	}
@@ -49,7 +49,7 @@ func TestRenderDiffRowWrapsUnicodeByDisplayWidth(t *testing.T) {
 	th.DiffAddBG, th.DiffDelBG = nil, nil
 	v := View{Theme: th}
 
-	rows := v.renderDiffRow("-"+code, width, v.Theme.Error, 12, '-', "")
+	rows := v.renderDiffRow("-"+code, width, v.Theme.Error, 12, '-', diffRow{})
 	if len(rows) < 2 {
 		t.Fatalf("long Unicode diff line did not wrap: %q", rows)
 	}

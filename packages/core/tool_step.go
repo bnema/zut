@@ -53,12 +53,13 @@ func nestedStep(name string, args json.RawMessage, result ToolResult, denied boo
 		if removed, ok := details["removed"].(int); ok {
 			step.Removed = removed
 		}
-		if diff, ok := details["diff"].(string); ok && strings.HasPrefix(diff, "@@ ") {
+		if diff, ok := details["diff"].(string); ok && (strings.HasPrefix(diff, "@@ ") || strings.HasPrefix(diff, "--- a/")) {
+			var scanner DiffScanner
 			for line := range strings.Lines(diff) {
-				switch line[0] {
-				case '+':
+				switch scanner.Scan(strings.TrimSuffix(line, "\n")).Kind {
+				case DiffAdd:
 					step.Added++
-				case '-':
+				case DiffDelete:
 					step.Removed++
 				}
 			}
