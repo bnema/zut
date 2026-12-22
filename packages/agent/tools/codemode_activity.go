@@ -20,8 +20,13 @@ const (
 )
 
 // codemodeUntracked spots programs that write files or start processes without
-// zut. It is a display hint: it can miss cases and is not a security check.
-var codemodeUntracked = regexp.MustCompile(`\bsubprocess\b|\bos\.(system|popen|remove|unlink|rename|replace)\(|\bshutil\.|\.write_(text|bytes)\(|\bopen\(([^()\n]|\([^()\n]*\))*,\s*(mode\s*=\s*)?['"][rbt]*[wax+]`)
+// zut. It is only a hint for the user and the model: it can miss cases, match
+// text inside strings, and is not a security check.
+var codemodeUntracked = regexp.MustCompile(`\bsubprocess[ \t]*\.[ \t]*\w+[ \t]*\(|\bfrom[ \t]+subprocess[ \t]+import\b|\bos\.(system|popen|remove|unlink|rename|replace)\(|\bshutil\.(copy\w*|move|rmtree|make_archive|unpack_archive|chown)\(|\.write_(text|bytes)\(|\bopen\(([^()\n]|\([^()\n]*\))*,\s*(mode\s*=\s*)?['"][rbt]*[wax+]`)
+
+// codemodeUntrackedNote steers the model back to calls the user can follow. It
+// is conditional because codemodeUntracked can match harmless text.
+const codemodeUntrackedNote = "\nnote: if this program changed files or ran commands with plain Python, use zut.edit, zut.tools.write, or zut.sh next time if available: zut records those calls as steps and applies configured guards."
 
 // codemodeChange accumulates what nested calls did to one file.
 type codemodeChange struct {

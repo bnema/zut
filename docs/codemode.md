@@ -15,9 +15,9 @@ Requires Python 3.8+ (same discovery and `python_interpreter` setting as `python
 | Call | Behavior |
 |---|---|
 | `zut.edit({path: [(old, new), (old, new, "all")]})` | Checks every edit before the first write; a later refusal or write failure stops there and names the files already changed |
-| `zut.sh(command, timeout=120, tail=None)` | Runs `bash`; returns `.code`, `.output`, `.truncated`, `.timed_out`; falsy on failure instead of raising |
-| `zut.cd(path)` | Sets the directory for later `zut` calls and Python file access |
-| `with zut.trial():` | Restores files changed by `edit`, `write`, and `ast` when the block ends; does not undo shell commands or direct Python writes |
+| `zut.sh(command, timeout=120, tail=None)` | Runs `bash`; returns `.code`, `.output`, `.truncated`, `.timed_out`; falsy on a nonzero exit instead of raising. A denied call raises `zut.ToolDenied` |
+| `zut.cd(path)` | Sets the directory for Python file access, `zut.sh`, `zut.edit`, and the file and search tools |
+| `with zut.trial():` | Restores files changed by `edit`, `write`, and `ast` when the block ends; files changed only by shell commands or direct Python writes stay changed |
 | `zut.call(name, check=True, **args)`, `zut.tools.<name>(**args)` | Calls a tool; returns `.text`, `.data`, `.is_error`, `.id` |
 | `zut.search(query, limit=10)`, `zut.describe(name)` | Finds tools and snippets; returns a tool's description and schema |
 | `zut.result(value)` | Sets the JSON result printed after the program output |
@@ -35,10 +35,10 @@ zut.result({"go_files": len(r.data)})
 ## Limits and access
 
 - Nested calls pass through normal guards and confirmations. `codemode`, `ask_user_question`, `plan`, `rules`, `update_goal`, `schedule`, and `advisor` are not callable; `subagent` allows only `status`, `sessions` only `list` and `tree`.
-- Per run: 200 nested calls, 1 MiB of text per call, 256 KiB JSON result, and 50 KiB / 2,000 lines of printed output.
+- Per run: 200 nested calls (at most 100 kept as steps), 1 MiB of text per call, 256 KiB JSON result, and 50 KiB / 2,000 lines of printed output.
 - Not a sandbox: same host access as `python`. Unavailable while jailed, with restricted permissions, in packaged agents, or under `--orchestrate`.
 - Subagents get it when the parent session has it and their tools include `bash`, `edit`, and `write`. They run without per-call confirmation, and their MCP tools stay directly callable. For the main session, see [MCP deferral](mcp.md#selection-codemode-and-subagents).
 
 ## Recorded steps
 
-The TUI shows each step with its duration and line changes; `ctrl+o` expands diffs, code, and output. Steps are never sent to the model, but they are saved in session files and exports. They can contain paths, commands, diffs, and failed output: review an export before sharing it.
+The TUI summarizes a finished program; `ctrl+o` expands its recorded steps with durations, line changes, and diffs, plus code and output. Only calls made through `zut` are steps. When a program appears to write files or start processes with plain Python, the expanded view warns that the list may omit them, and the result reminds the model to use `zut` calls. Steps are never sent to the model, but they are saved in session files and exports. They can contain paths, commands, diffs, and failed output: review an export before sharing it.

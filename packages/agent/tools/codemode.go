@@ -33,7 +33,7 @@ type CodemodeTool struct {
 
 func (*CodemodeTool) Name() string { return "codemode" }
 func (t *CodemodeTool) Description() string {
-	description := "Run Python with python's host access; prints go to output. Editing code: zut.edit({path: [(old, new), (old, new, 'all')]}) checks every file before writing any; zut.sh(command, timeout=120, tail=None) returns .code/.output and is falsy on failure instead of raising; zut.cd(path) sets the directory for later zut calls and Python file access; with zut.trial(): undoes zut edits made inside the block (not shell or Python writes). Files changed through zut are listed in the result, even after a crash. zut.call(name, check=True, **args), zut.tools.<name>(check=True, **args), or zut.tools[name](**args) returns ToolResult (.text, .data, .is_error, .id). Names resolve case-insensitively with underscores/dashes equivalent; dir(zut.tools) lists allowed names. zut.mcp.<server>.<method>(check=True, **args) exposes MCP tools with Python-safe identifiers; dir() lists servers/methods. Sanitization collisions, reserved dunders, and unparseable names are omitted; use zut.call with the canonical name. check is reserved, not a tool argument. zut.search(query, limit=10) returns a list with .total/.truncated; zut.describe(name) returns schema and a typed signature; zut.help(name or MCP callable) prints signature + description; zut.result(value). Saved snippets belong to the project: zut.save_snippet(name, code=None, description=..., scope='project' or 'global'), zut.snippets(), zut.snippet(name), zut.delete_snippet(name), zut.run_snippet(name, **inputs) exposes inputs as variables and returns its result variable. subagent allows only action status, sessions only list and tree. Bash .data['exit_code'] gives status (also output, timed_out). Exceptions: zut.ToolDenied, zut.ToolError for is_error unless check=False, zut.CodemodeError with .kind. Each nested call follows normal confirmations."
+	description := "Run Python with python's host access; prints go to output. When available, use zut.edit, zut.tools.write, and zut.sh instead of changing files or running commands with plain Python. zut.edit({path: [(old, new), (old, new, 'all')]}) checks every file before writing any; zut.sh(command, timeout=120, tail=None) returns .code/.output and is falsy on a nonzero exit (a denial raises); zut.cd(path) sets the directory for Python, zut.sh, zut.edit, and file and search tools; with zut.trial(): restores files changed by zut edits inside the block (files changed only by shell or Python stay changed). Files changed by zut edits are summarized in the result, even after a crash; shell commands are recorded, not the files they change. zut.call(name, check=True, **args), zut.tools.<name>(check=True, **args), or zut.tools[name](**args) returns ToolResult (.text, .data, .is_error, .id). Names resolve case-insensitively with underscores/dashes equivalent; dir(zut.tools) lists allowed names. zut.mcp.<server>.<method>(check=True, **args) exposes MCP tools with Python-safe identifiers; dir() lists servers/methods. Sanitization collisions, reserved dunders, and unparseable names are omitted; use zut.call with the canonical name. check is reserved, not a tool argument. zut.search(query, limit=10) returns a list with .total/.truncated; zut.describe(name) returns schema and a typed signature; zut.help(name or MCP callable) prints signature + description; zut.result(value). Saved snippets belong to the project: zut.save_snippet(name, code=None, description=..., scope='project' or 'global'), zut.snippets(), zut.snippet(name), zut.delete_snippet(name), zut.run_snippet(name, **inputs) exposes inputs as variables and returns its result variable. subagent allows only action status, sessions only list and tree. Bash .data['exit_code'] gives status (also output, timed_out). Exceptions: zut.ToolDenied, zut.ToolError for is_error unless check=False, zut.CodemodeError with .kind. Each nested call follows normal confirmations."
 	if t.MCPServers != nil {
 		description += codemodeConnectorHints(t.MCPServers())
 	}
@@ -165,13 +165,17 @@ func (t *CodemodeTool) Execute(ctx context.Context, raw json.RawMessage, progres
 		text += "\n" + err.Error()
 	}
 	text += bridge.activity.summary(t.CWD)
+	activity := bridge.activity.result(a.Code, bridge.failureReason(outcome, int64(timeout/time.Second)))
+	if activity.Untracked {
+		text += codemodeUntrackedNote
+	}
 	calls, errs, refusals := bridge.Counts()
 	text += fmt.Sprintf("\nnested calls: %d (errors: %d, denied: %d)", calls, errs, refusals)
 	details := map[string]any{"exit_code": outcome.ExitCode, "interpreter": interp.Path, "python_version": interp.Version.String(), "bytes_truncated": outcome.BytesTrunc, "lines_truncated": outcome.LinesTrunc, "full_output_path": fullPath}
 	if outcome.CleanupErr != nil {
 		details["cleanup_error"] = outcome.CleanupErr.Error()
 	}
-	return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: text}}, IsError: outcome.ExitCode != 0 || outcome.TimedOut || outcome.Cancelled || len(bridge.trialErrors) > 0, Details: details, Context: bridge.Context(), Activity: bridge.activity.result(a.Code, bridge.failureReason(outcome, int64(timeout/time.Second)))}, nil
+	return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: text}}, IsError: outcome.ExitCode != 0 || outcome.TimedOut || outcome.Cancelled || len(bridge.trialErrors) > 0, Details: details, Context: bridge.Context(), Activity: activity}, nil
 }
 
 // CodemodeAdmission checks whether a sandbox permits arbitrary Python execution.

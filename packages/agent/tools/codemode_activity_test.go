@@ -44,6 +44,12 @@ func TestCodemodeUntrackedHint(t *testing.T) {
 		`open(os.path.join(d, "a"), mode="a")`:          true,
 		`Path("a").write_text(s)`:                       true,
 		`subprocess.run(["ls"])`:                        true,
+		`from  subprocess  import run`:                  true,
+		`subprocess .run (["ls"])`:                      true,
+		`shutil.rmtree("a")`:                            true,
+		`shutil.copy2("a", "b")`:                        true,
+		`shutil.which("go")`:                            false,
+		`# no subprocess needed here`:                   false,
 		`print(open("a").read())`:                       false,
 		`open("a", "rb").read()`:                        false,
 		`x = open("a").read(); y = s.split(",", "wat")`: false,
@@ -117,6 +123,18 @@ raise ValueError("boom")`, 10, nil, children...)
 	}
 	if step := activity.Steps[0]; step.Name != "edit" || step.Target != "a.txt" || step.Added != 2 || step.Removed != 1 || !strings.HasPrefix(step.Diff, "@@ ") {
 		t.Fatalf("step = %+v", step)
+	}
+}
+
+func TestCodemodeNotesPlainPythonCalls(t *testing.T) {
+	for code, want := range map[string]bool{
+		`open("new.txt", "w").write("x")`:     true,
+		`zut.edit({"a.txt": [("one", "1")]})`: false,
+	} {
+		_, tool, children := codemodeEditRig(t)
+		if result, text := runCodemodeCode(t, tool, children, code); result.IsError || strings.Contains(text, codemodeUntrackedNote) != want {
+			t.Errorf("%s: want note %v in:\n%s", code, want, text)
+		}
 	}
 }
 

@@ -15,7 +15,11 @@ func codemodeSystemAddendum(reg core.Registry) string {
 When codemode is available (not jailed or permission-restricted), use it to change several files and test them in one call, to batch 3+ dependent tool calls (grep → read matches, glob → filter → read, repeated bash), or to post-process results in Python (filter, aggregate, diff). Return only a compact summary via zut.result(...)/print.
 Use direct tools for a single read/edit/write or when you need to see output before deciding.
 Always set title: the user sees it instead of the code.
-Edit through zut.edit, not open(..., "w"), str.replace, or subprocess: it checks every file before writing, fails on missing or ambiguous text, and shows the user a diff.
+Change files and run commands through zut, which records them as steps and applies configured guards:
+- edit files: zut.edit, not open(..., "w") or write_text. It checks every file before writing; each old text must match exactly once unless the edit ends with "all".
+- create or replace a file: zut.tools.write(path=..., content=...).
+- run a command, including git, rm, and mv: zut.sh, not subprocess, os.system, or shutil.
+Use plain Python to read and process data, not to replace a zut tool that is unavailable (see dir(zut.tools)).
 Edit then test:
 zut.cd(".worktrees/my-feature")
 zut.edit({"a.go": [("old text", "new text")], "b.go": [("Foo", "Bar", "all")]})

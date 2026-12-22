@@ -137,11 +137,11 @@ func (v *View) renderCodemodeResult(activity *provider.ToolActivity, args json.R
 	if activity.OmittedFailed > 0 {
 		warn(codemodeCount(activity.OmittedFailed, "failed call") + " not listed")
 	}
-	if activity.Untracked {
-		warn("plain Python file or process calls are not listed")
-	}
 	if !v.ExpandAll {
 		return append(body, "    "+v.Theme.FGColor(v.Theme.Muted, "ctrl+o: details"))
+	}
+	if activity.Untracked {
+		warn("list may omit plain Python calls")
 	}
 	if len(activity.Args) > 0 {
 		args = activity.Args // A guard changed the program before it ran.

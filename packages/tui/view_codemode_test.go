@@ -106,11 +106,19 @@ func TestCodemodeResultExpanded(t *testing.T) {
 		[]string{"ctrl+o"})
 }
 
+func TestCodemodeUntrackedHintOnlyInDetails(t *testing.T) {
+	activity := &provider.ToolActivity{Steps: codemodeTestSteps(), Untracked: true}
+	for _, isError := range []bool{false, true} {
+		requireCodemodeRows(t, codemodeRows(t, &View{}, activity, isError, 40), []string{"ctrl+o: details"}, []string{"plain Python"})
+		requireCodemodeRows(t, codemodeRows(t, &View{ExpandAll: true}, activity, isError, 40), []string{"⚠ list may omit plain Python calls", "Python code", "Output sent"}, nil)
+	}
+}
+
 func TestCodemodeResultFailureStaysOpen(t *testing.T) {
 	exit := 1
 	steps := append(codemodeTestSteps()[:3], provider.ToolStep{Name: "bash", Target: "go test ./...", IsError: true, ExitCode: &exit, Output: strings.Repeat("noise\n", 20) + "a_test.go:42: got idle"})
 	got := codemodeRows(t, &View{}, &provider.ToolActivity{Steps: steps, Files: 1, Untracked: true, Error: "ValueError: boom"}, true, 80)
-	requireCodemodeRows(t, got, []string{"✗ 14s", "✓ Read      2 files", "✓ Edited    …/tree/pkg/a.go  +12 -3", "✗ Ran       go test ./...  exit 1", "│ noise", "│ a_test.go:42: got idle", "✗ ValueError: boom", "⚠ 1 file stays changed", "⚠ plain Python file or process calls are not listed", "ctrl+o"}, nil)
+	requireCodemodeRows(t, got, []string{"✗ 14s", "✓ Read      2 files", "✓ Edited    …/tree/pkg/a.go  +12 -3", "✗ Ran       go test ./...  exit 1", "│ noise", "│ a_test.go:42: got idle", "✗ ValueError: boom", "⚠ 1 file stays changed", "ctrl+o"}, []string{"plain Python"})
 	if n := strings.Count(got, "noise"); n != codemodeOutputRows-1 {
 		t.Fatalf("%d output rows", n)
 	}
