@@ -44,7 +44,7 @@ func (x *Index) Overview(ctx context.Context, path string) (ov Overview, ok bool
 	fs := newFamilySet(seg.docs)
 	fi := fs.byDoc[d]
 	loader := &rowLoader{src: seg, cache: make(map[int][]rowEntry)}
-	rows, err := fs.timeline(ctx, seg, loader, fi, d)
+	rows, err := fs.timeline(ctx, loader, d)
 	x.mu.Unlock()
 	if err != nil {
 		return Overview{}, false, err

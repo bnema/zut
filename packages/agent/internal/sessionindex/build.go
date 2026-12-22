@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -180,10 +179,8 @@ func buildDoc(ctx context.Context, job scanJob, opts Options) docBuild {
 		checked = true
 	}
 	b := docBuild{terms: map[string][]uint32{}}
-	var lastUserAt time.Time
-	var hasLastUser bool
-	var forkTextAt, forkSummaryAt time.Time
-	var hasForkText, hasForkSummary bool
+	var lastUserAt, forkTextAt, forkSummaryAt time.Time
+	var hasForkText bool // tells "no copied text" from "copied text without a time"
 	type scannedRow struct {
 		seq        int
 		time       time.Time
@@ -201,8 +198,8 @@ func buildDoc(ctx context.Context, job scanJob, opts Options) docBuild {
 			return nil
 		}
 		if row.Role == provider.RoleUser && !compaction && row.Message.Meta[core.WatcherNoteMetaKey] != "true" &&
-			!skip && (!hasLastUser || row.Time.After(lastUserAt)) {
-			lastUserAt, hasLastUser = row.Time, true
+			!skip && row.Time.After(lastUserAt) {
+			lastUserAt = row.Time
 		}
 		// Compaction summaries still determine ForkAt, but are generated
 		// text and must not become searchable rows or user activity.
@@ -239,15 +236,15 @@ func buildDoc(ctx context.Context, job scanJob, opts Options) docBuild {
 			continue
 		}
 		if row.compaction {
-			if !hasForkSummary || row.time.After(forkSummaryAt) {
-				forkSummaryAt, hasForkSummary = row.time, true
+			if row.time.After(forkSummaryAt) {
+				forkSummaryAt = row.time
 			}
 		} else if !hasForkText || row.time.After(forkTextAt) {
 			forkTextAt, hasForkText = row.time, true
 		}
 	}
 	forkAt := forkTextAt
-	if !hasForkText && hasForkSummary {
+	if !hasForkText {
 		forkAt = forkSummaryAt
 	}
 	if job.old != nil && !cur.Reset {
@@ -256,8 +253,8 @@ func buildDoc(ctx context.Context, job scanJob, opts Options) docBuild {
 		if meta.Parent != "" && forkPoint > 0 && from.MsgSeq >= forkPoint {
 			forkAt = job.old.ForkAt
 		}
-		if !job.old.LastUserAt.IsZero() && (!hasLastUser || job.old.LastUserAt.After(lastUserAt)) {
-			lastUserAt, hasLastUser = job.old.LastUserAt, true
+		if job.old.LastUserAt.After(lastUserAt) {
+			lastUserAt = job.old.LastUserAt
 		}
 	}
 	doc := docEntry{
@@ -308,125 +305,22 @@ func buildDoc(ctx context.Context, job scanJob, opts Options) docBuild {
 func (m *memIndex) nMsgs() int { return int(m.first[len(m.first)-1]) }
 
 // runQuery evaluates q. ModeMessages: every token in one message.
-// ModeSessions: every token somewhere in the session; hits are the
-// session's messages that match at least one token. Sessions are ordered
-// by Updated, newest first. A non-empty q.CWD keeps only that cwd. Rows
-// are loaded only for the sessions kept after Limit.
+// ModeSessions: every token somewhere in one version of the session; hits are
+// its messages that match at least one token. Results are ordered by Updated,
+// newest first. A non-empty q.CWD keeps only that cwd.
 func runQuery(ctx context.Context, src *segment, q Query) (Result, error) {
 	tokens, _ := ParseQuery(q.Text)
-	docs, first := src.docs, src.first
+	families := newFamilySet(src.docs)
+	if len(tokens) > 0 {
+		return families.query(ctx, src, q, tokens)
+	}
+	recent, err := recentFamilies(ctx, src, families, q.CWD, q.Limit)
+	if err != nil {
+		return Result{}, err
+	}
 	var res Result
-	families := newFamilySet(docs)
-	if len(tokens) == 0 {
-		recent, err := recentFamilies(ctx, src, families, q.CWD, q.Limit)
-		if err != nil {
-			return Result{}, err
-		}
-		for _, d := range recent {
-			res.Sessions = append(res.Sessions, SessionMatch{Doc: d})
-		}
-		return res, nil
-	}
-	if len(docs) == 0 {
-		return res, nil
-	}
-	if !families.singleVersion() {
-		return runFamilyQuery(ctx, src, q, tokens, families)
-	}
-	nMsgs := int(first[len(first)-1])
-	sets := make([]bitset, len(tokens))
-	for i, t := range tokens {
-		if err := ctx.Err(); err != nil {
-			return Result{}, err
-		}
-		bs, partial, err := src.tokenBits(t)
-		if err != nil {
-			return Result{}, err
-		}
-		sets[i] = bs
-		res.Partial = res.Partial || partial
-	}
-	docOf := func(id uint32) int {
-		return sort.Search(len(docs), func(d int) bool { return first[d+1] > id })
-	}
-	var hits bitset
-	keepDoc := make([]bool, len(docs))
-	for i := range keepDoc {
-		keepDoc[i] = !docs[i].Excluded && sameCWD(q.CWD, docs[i].CWD)
-	}
-	if q.Mode == ModeMessages {
-		hits = sets[0].clone()
-		for _, s := range sets[1:] {
-			hits.and(s)
-		}
-	} else {
-		hits = newBitset(nMsgs)
-		for _, s := range sets {
-			present := make([]bool, len(docs))
-			s.each(func(id uint32) { present[docOf(id)] = true })
-			for d := range keepDoc {
-				keepDoc[d] = keepDoc[d] && present[d]
-			}
-			hits.or(s)
-		}
-	}
-	type docHits struct {
-		d   int
-		ids []uint32
-	}
-	byDoc := map[int]*docHits{}
-	var order []*docHits
-	hits.each(func(id uint32) {
-		d := docOf(id)
-		if !keepDoc[d] {
-			return
-		}
-		h := byDoc[d]
-		if h == nil {
-			h = &docHits{d: d}
-			byDoc[d] = h
-			order = append(order, h)
-		}
-		h.ids = append(h.ids, id)
-	})
-	sort.Slice(order, func(i, j int) bool {
-		a, b := docs[order[i].d], docs[order[j].d]
-		if !a.Updated.Equal(b.Updated) {
-			return a.Updated.After(b.Updated)
-		}
-		return a.Path < b.Path
-	})
-	if q.Limit > 0 && len(order) > q.Limit {
-		order = order[:q.Limit]
-	}
-	for _, h := range order {
-		if err := ctx.Err(); err != nil {
-			return Result{}, err
-		}
-		doc := docs[h.d]
-		rows, err := src.docRows(h.d)
-		if err != nil {
-			return Result{}, err
-		}
-		sm := SessionMatch{Doc: doc.SessionDoc}
-		r := 0
-		for _, id := range h.ids { // ids and rows are both ascending
-			for r < len(rows) && rows[r].MsgID < id {
-				r++
-			}
-			if r == len(rows) || rows[r].MsgID != id {
-				continue
-			}
-			row := rows[r]
-			sm.Count++
-			sm.Hits = append(sm.Hits, HitRef{
-				Path: doc.Path, MsgSeq: int(id - first[h.d]), TotalMsgs: doc.TotalMsgs,
-				Fingerprint: row.Fingerprint, Role: row.Role, Time: row.Time, Offset: row.Offset, Len: row.Len,
-			})
-		}
-		if sm.Count > 0 {
-			res.Sessions = append(res.Sessions, sm)
-		}
+	for _, d := range recent {
+		res.Sessions = append(res.Sessions, SessionMatch{Doc: d})
 	}
 	return res, nil
 }

@@ -294,7 +294,7 @@ func TestFamilyOrphansCyclesAndDuplicateIDs(t *testing.T) {
 		doc("/other", "other", "elsewhere", true, 3),
 	}
 	fs := newFamilySet(docs)
-	if len(fs.families) != 2 || len(fs.families[0].members) != 2 || fs.families[0].missingParent != "missing" {
+	if len(fs.families) != 2 || !reflect.DeepEqual(fs.families[0].members, []int{1, 0}) || fs.families[0].root != -1 {
 		t.Fatalf("orphan families = %+v", fs.families)
 	}
 
@@ -309,7 +309,7 @@ func TestFamilyOrphansCyclesAndDuplicateIDs(t *testing.T) {
 	}
 	for fi := range fs.families {
 		for _, v := range fs.families[fi].members {
-			if chain := fs.chain(fi, v); len(chain) == 0 || len(chain) > len(fs.families[fi].members) {
+			if chain := fs.chain(v); len(chain) == 0 || len(chain) > len(fs.families[fi].members) {
 				t.Fatalf("cycle chain = %v", chain)
 			}
 		}
@@ -526,10 +526,8 @@ func TestFamilyVirtualRootDoesNotBorrowIndexedRoot(t *testing.T) {
 	if len(fs.families) != 2 {
 		t.Fatalf("families = %+v", fs.families)
 	}
-	for _, f := range fs.families {
-		if len(f.members) == 2 && (f.root != -1 || f.missingParent != "missing") {
-			t.Fatalf("orphan component borrowed indexed root: %+v", f)
-		}
+	if f := fs.families[0]; !reflect.DeepEqual(f.members, []int{1, 2}) || f.root != -1 {
+		t.Fatalf("orphan component borrowed indexed root: %+v", f)
 	}
 }
 
@@ -557,7 +555,7 @@ func TestFamilyHiddenParentMustBeIndexedAndNotExcluded(t *testing.T) {
 		{SessionDoc: SessionDoc{Path: "/b", ID: "b", Parent: "parent", Hidden: true}},
 	}
 	fs := newFamilySet(docs)
-	if len(fs.families) != 1 || len(fs.families[0].members) != 2 || fs.families[0].root != -1 || fs.families[0].missingParent != "parent" {
+	if len(fs.families) != 1 || !reflect.DeepEqual(fs.families[0].members, []int{1, 2}) || fs.families[0].root != -1 {
 		t.Fatalf("excluded parent should produce orphan family: %+v", fs.families)
 	}
 }

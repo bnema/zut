@@ -2,74 +2,32 @@ package sessionindex
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"time"
 
+	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 )
 
-// familySet describes version groups for one immutable segment. Only hidden
-// docs follow Parent links; a non-hidden doc is always a root, even when it
-// has a Parent ID (a voluntary fork starts a separate family).
+// familySet describes version groups for one immutable segment, as linked by
+// core.GroupSessionVersions. Excluded docs belong to no family.
 type familySet struct {
 	docs     []docEntry
-	parent   []int
-	children [][]int
-	byDoc    []int
-	depth    []int
+	parent   []int // doc index of the version branched from, or -1
+	byDoc    []int // family index, or -1
+	depth    []int // parent steps to the top of the chain
 	families []family
-	active   int
 }
 
 type family struct {
 	members        []int
 	order          []int // most recent version first
 	current        int
-	root           int // -1 for a virtual missing-parent root
-	missingParent  string
+	root           int // -1 when the branches' parent is not indexed
 	title          string
 	renamed        bool
 	hasFamilyTitle bool
-}
-
-type unionFind struct{ parent []int }
-
-func newUnionFind(n int) *unionFind {
-	u := &unionFind{parent: make([]int, n)}
-	for i := range u.parent {
-		u.parent[i] = i
-	}
-	return u
-}
-
-func (u *unionFind) add() int {
-	i := len(u.parent)
-	u.parent = append(u.parent, i)
-	return i
-}
-
-func (u *unionFind) find(i int) int {
-	root := i
-	for u.parent[root] != root {
-		root = u.parent[root]
-	}
-	for u.parent[i] != i {
-		next := u.parent[i]
-		u.parent[i] = root
-		i = next
-	}
-	return root
-}
-
-func (u *unionFind) union(a, b int) {
-	a, b = u.find(a), u.find(b)
-	if a == b {
-		return
-	}
-	if b < a {
-		a, b = b, a
-	}
-	u.parent[b] = a
 }
 
 func docLess(docs []docEntry, a, b int) bool {
@@ -79,212 +37,63 @@ func docLess(docs []docEntry, a, b int) bool {
 	return a < b
 }
 
-// newFamilySet resolves duplicate IDs by smallest path (then index), then
-// builds membership with union-find. Missing parents are virtual nodes keyed
-// by Parent ID, so orphan siblings share a family without an indexed ancestor.
+// newFamilySet orders families by their smallest member path and members by
+// path.
 func newFamilySet(docs []docEntry) *familySet {
 	fs := &familySet{
-		docs:     docs,
-		parent:   make([]int, len(docs)),
-		children: make([][]int, len(docs)),
-		byDoc:    make([]int, len(docs)),
-		depth:    make([]int, len(docs)),
+		docs:   docs,
+		parent: make([]int, len(docs)),
+		byDoc:  make([]int, len(docs)),
+		depth:  make([]int, len(docs)),
 	}
-	for i := range docs {
-		fs.parent[i], fs.byDoc[i], fs.depth[i] = -1, -1, -1
-		if !docs[i].Excluded {
-			fs.active++
-		}
-	}
-	byID := make(map[string]int)
+	links := make([]core.SessionLink, 0, len(docs))
+	linked := make([]int, 0, len(docs)) // doc index of each link
 	for i, d := range docs {
-		if d.Excluded || d.ID == "" {
-			continue
+		fs.parent[i], fs.byDoc[i] = -1, -1
+		if !d.Excluded {
+			links = append(links, core.SessionLink{Path: d.Path, ID: d.ID, Parent: d.Parent, Hidden: d.Hidden})
+			linked = append(linked, i)
 		}
-		if old, ok := byID[d.ID]; !ok || docLess(docs, i, old) {
-			byID[d.ID] = i
+	}
+	parent, group := core.GroupSessionVersions(links)
+	for i, p := range parent {
+		if p >= 0 {
+			fs.parent[linked[i]] = linked[p]
 		}
 	}
 
-	uf := newUnionFind(len(docs))
-	missing := make(map[string]int)
-	for i, d := range docs {
-		if d.Excluded || !d.Hidden || d.Parent == "" {
-			continue
-		}
-		// byID contains only indexed, non-excluded docs. A non-hidden
-		// parent is included in the family but is always its root. Never
-		// link a visible doc itself as a hidden descendant.
-		if p, ok := byID[d.Parent]; ok {
-			fs.parent[i] = p
-			fs.children[p] = append(fs.children[p], i)
-			uf.union(i, p)
-			continue
-		}
-		v, ok := missing[d.Parent]
+	byPath := make([]int, len(links))
+	for i := range byPath {
+		byPath[i] = i
+	}
+	sort.Slice(byPath, func(a, b int) bool { return docLess(docs, linked[byPath[a]], linked[byPath[b]]) })
+	familyOf := make(map[int]int, len(links))
+	for _, i := range byPath {
+		v := linked[i]
+		fi, ok := familyOf[group[i]]
 		if !ok {
-			v = uf.add()
-			missing[d.Parent] = v
+			fi = len(fs.families)
+			familyOf[group[i]] = fi
+			f := family{root: -1}
+			if group[i] < len(links) {
+				f.root = linked[group[i]]
+			}
+			fs.families = append(fs.families, f)
 		}
-		uf.union(i, v)
-	}
-	for i := range fs.children {
-		sort.Slice(fs.children[i], func(a, b int) bool {
-			return docLess(docs, fs.children[i][a], fs.children[i][b])
-		})
-	}
-
-	groups := make(map[int][]int)
-	groupVirtual := make(map[int]bool)
-	for i, d := range docs {
-		if d.Excluded {
-			continue
+		fs.byDoc[v] = fi
+		for p := fs.parent[v]; p >= 0; p = fs.parent[p] {
+			fs.depth[v]++
 		}
-		root := uf.find(i)
-		groups[root] = append(groups[root], i)
+		fs.families[fi].members = append(fs.families[fi].members, v)
 	}
-	for _, v := range missing {
-		groupVirtual[uf.find(v)] = true
-	}
-	ordered := make([][]int, 0, len(groups))
-	for _, members := range groups {
-		sort.Slice(members, func(i, j int) bool { return docLess(docs, members[i], members[j]) })
-		ordered = append(ordered, members)
-	}
-	sort.Slice(ordered, func(i, j int) bool {
-		return docLess(docs, ordered[i][0], ordered[j][0])
-	})
-	for _, members := range ordered {
-		fi := len(fs.families)
-		for _, v := range members {
-			fs.byDoc[v] = fi
-		}
-		fs.families = append(fs.families, fs.makeFamily(fi, members, groupVirtual[uf.find(members[0])]))
+	for i := range fs.families {
+		f := &fs.families[i]
+		f.order = slices.Clone(f.members)
+		sort.Slice(f.order, func(a, b int) bool { return fs.versionLess(f.order[a], f.order[b]) })
+		f.current = f.order[0]
+		f.setTitle(docs)
 	}
 	return fs
-}
-
-// makeFamily chooses an indexed root, a virtual missing-parent root, or a
-// deterministic cycle root. Valid trees have exactly one indexed terminal;
-// the extra choices only define behavior for damaged metadata.
-func (fs *familySet) makeFamily(fi int, members []int, virtual bool) family {
-	f := family{members: members, root: -1}
-	// Components connected only through a virtual missing-parent node must
-	// remain orphans, even if another component has a visible/indexed root.
-	// Determine that from the union-find membership rather than borrowing a
-	// root from an unrelated component.
-	var terminals, indexed []int
-	for _, v := range members {
-		if fs.parent[v] >= 0 {
-			continue
-		}
-		terminals = append(terminals, v)
-		if !fs.docs[v].Hidden || fs.docs[v].Parent == "" {
-			indexed = append(indexed, v)
-		}
-		// A visible doc is a root even if malformed metadata also gives it
-		// a Parent link; it must not be treated as a hidden descendant.
-	}
-	if virtual {
-		// A virtual missing-parent component has no indexed root. Use its
-		// terminal missing Parent ID (normally shared by all terminals).
-		f.missingParent = fs.docs[members[0]].Parent
-		for _, v := range members {
-			if fs.parent[v] < 0 && fs.docs[v].Parent < f.missingParent {
-				f.missingParent = fs.docs[v].Parent
-			}
-		}
-	} else if len(indexed) > 0 {
-		// Prefer a visible terminal, then a hidden doc with no Parent.
-		// This is the root reached by following hidden links upward.
-		f.root = indexed[0]
-		for _, v := range indexed[1:] {
-			if docLess(fs.docs, v, f.root) {
-				f.root = v
-			}
-		}
-	} else if len(terminals) > 0 {
-		// All terminals in a normal orphan component name the same missing
-		// ID. Min makes even malformed mixed metadata deterministic.
-		f.missingParent = fs.docs[terminals[0]].Parent
-		for _, v := range terminals[1:] {
-			if fs.docs[v].Parent < f.missingParent {
-				f.missingParent = fs.docs[v].Parent
-			}
-		}
-	} else {
-		f.root = fs.cycleRoot(members)
-	}
-	fs.setDepth(fi, &f)
-	f.order = append([]int(nil), members...)
-	sort.Slice(f.order, func(i, j int) bool { return fs.versionLess(f.order[i], f.order[j]) })
-	f.current = f.order[0]
-	f.setTitle(fs.docs)
-	return f
-}
-
-// cycleRoot returns the smallest-path member of a directed cycle. If the
-// component also contains trees feeding the cycle, those are not preferred.
-func (fs *familySet) cycleRoot(members []int) int {
-	inCycle := make(map[int]bool)
-	for _, start := range members {
-		seen := make(map[int]int)
-		for cur := start; cur >= 0; {
-			if at, ok := seen[cur]; ok {
-				for v, pos := range seen {
-					if pos >= at {
-						inCycle[v] = true
-					}
-				}
-				break
-			}
-			seen[cur] = len(seen)
-			cur = fs.parent[cur]
-		}
-	}
-	root := -1
-	for v := range inCycle {
-		if root < 0 || docLess(fs.docs, v, root) {
-			root = v
-		}
-	}
-	if root < 0 {
-		root = members[0]
-	}
-	return root
-}
-
-func (fs *familySet) setDepth(fi int, f *family) {
-	queue := make([]int, 0, len(f.members))
-	if f.root >= 0 {
-		fs.depth[f.root] = 0
-		queue = append(queue, f.root)
-	} else {
-		for _, v := range f.members {
-			if fs.parent[v] < 0 {
-				fs.depth[v] = 0
-				queue = append(queue, v)
-			}
-		}
-	}
-	for len(queue) > 0 {
-		v := queue[0]
-		queue = queue[1:]
-		for _, child := range fs.children[v] {
-			if fs.byDoc[child] != fi || fs.depth[child] >= 0 {
-				continue
-			}
-			fs.depth[child] = fs.depth[v] + 1
-			queue = append(queue, child)
-		}
-	}
-	// Malformed components may contain nodes unreachable from the chosen
-	// root. They still get deterministic tie-breaking, never a loop.
-	for _, v := range f.members {
-		if fs.depth[v] < 0 {
-			fs.depth[v] = len(f.members) + v
-		}
-	}
 }
 
 // versionLess implements current-version and Versions ordering: greatest
@@ -336,47 +145,31 @@ func (fs *familySet) sessionDoc(fi, v int) SessionDoc {
 	return d
 }
 
-func (fs *familySet) singleVersion() bool { return fs.active == len(fs.families) }
-
-// chain returns indexed ancestors of v, root first, ending at v. The visited
-// set makes damaged cycles safe. A virtual missing-parent root contributes
-// no file and therefore no timeline rows.
-func (fs *familySet) chain(fi, v int) []int {
-	f := &fs.families[fi]
-	var reverse []int
-	seen := make(map[int]bool, len(f.members))
-	for cur := v; cur >= 0 && len(reverse) <= len(f.members); {
-		if seen[cur] {
-			break
-		}
-		seen[cur] = true
-		reverse = append(reverse, cur)
-		if cur == f.root {
-			break
-		}
-		cur = fs.parent[cur]
+// chain returns v and its indexed ancestors, root first. A parent that is not
+// indexed contributes no file and therefore no timeline rows.
+func (fs *familySet) chain(v int) []int {
+	out := []int{v}
+	for p := fs.parent[v]; p >= 0; p = fs.parent[p] {
+		out = append(out, p)
 	}
-	out := make([]int, len(reverse))
-	for i := range reverse {
-		out[len(reverse)-1-i] = reverse[i]
-	}
+	slices.Reverse(out)
 	return out
 }
 
 type rowKey struct {
 	fingerprint uint64
 	role        provider.Role
-	time        time.Time
+	time        int64
 }
 
-func makeRowKey(r rowEntry) rowKey {
-	return rowKey{fingerprint: r.Fingerprint, role: r.Role, time: r.Time.UTC().Round(0)}
+func makeRowKey(r *rowEntry) rowKey {
+	return rowKey{fingerprint: r.Fingerprint, role: r.Role, time: encodeTime(r.Time)}
 }
 
+// timelineRow points into a slice cached by rowLoader; rows are never mutated.
 type timelineRow struct {
 	doc int
-	row rowEntry
-	key rowKey
+	row *rowEntry
 }
 
 // rowLoader caches segment rows during one query or overview.
@@ -408,16 +201,17 @@ func (l *rowLoader) load(ctx context.Context, d int) ([]rowEntry, error) {
 // that ancestor bounds the rows by time instead. Walking V-to-root makes copy
 // elimination prefer the file nearer to V; duplicates within one file are
 // deliberately retained.
-func (fs *familySet) timeline(ctx context.Context, src *segment, loader *rowLoader, fi, v int) ([]timelineRow, error) {
-	chain := fs.chain(fi, v)
+func (fs *familySet) timeline(ctx context.Context, loader *rowLoader, v int) ([]timelineRow, error) {
+	src := loader.src
+	chain := fs.chain(v)
 	if len(chain) == 1 {
 		rows, err := loader.load(ctx, v)
 		if err != nil {
 			return nil, err
 		}
 		out := make([]timelineRow, len(rows))
-		for idx, r := range rows {
-			out[idx] = timelineRow{doc: v, row: r, key: makeRowKey(r)}
+		for idx := range rows {
+			out[idx] = timelineRow{doc: v, row: &rows[idx]}
 		}
 		return out, nil
 	}
@@ -446,15 +240,16 @@ func (fs *familySet) timeline(ctx context.Context, src *segment, loader *rowLoad
 			return nil, err
 		}
 		lastCopied := -1
-		for idx, r := range rows {
-			if copied[makeRowKey(r)] {
+		for idx := range rows {
+			if copied[makeRowKey(&rows[idx])] {
 				lastCopied = idx
 			}
 		}
 		forkID := src.first[d] + uint32(src.docs[d].ForkPoint)
 		next := make(map[rowKey]bool)
 		group := make([]timelineRow, 0, len(rows))
-		for idx, r := range rows {
+		for idx := range rows {
+			r := &rows[idx]
 			if i < len(chain)-1 && (lastCopied >= 0 && idx > lastCopied || lastCopied < 0 && r.Time.After(bound)) {
 				continue
 			}
@@ -467,12 +262,12 @@ func (fs *familySet) timeline(ctx context.Context, src *segment, loader *rowLoad
 			if seen[key] {
 				continue
 			}
-			group = append(group, timelineRow{doc: d, row: r, key: key})
+			group = append(group, timelineRow{doc: d, row: r})
 		}
 		// Mark after processing the whole file so identical rows inside one
 		// file are not deduplicated.
 		for _, r := range group {
-			seen[r.key] = true
+			seen[makeRowKey(r.row)] = true
 		}
 		groups = append(groups, group)
 		copied = next
@@ -493,82 +288,54 @@ func timelineHitRef(src *segment, r timelineRow) HitRef {
 	}
 }
 
-func timelineMatches(rows []timelineRow, sets []bitset, mode Mode) []timelineRow {
-	var out []timelineRow
-	for _, r := range rows {
-		match := false
-		if mode == ModeMessages {
-			match = true
-			for _, set := range sets {
-				if !set.has(r.row.MsgID) {
-					match = false
-					break
-				}
-			}
-		} else {
-			for _, set := range sets {
-				if set.has(r.row.MsgID) {
-					match = true
-					break
-				}
-			}
-		}
-		if match {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
 func timelineHasAllTokens(rows []timelineRow, sets []bitset) bool {
 	for _, set := range sets {
-		found := false
-		for _, r := range rows {
-			if set.has(r.row.MsgID) {
-				found = true
-				break
-			}
-		}
-		if !found {
+		if !slices.ContainsFunc(rows, func(r timelineRow) bool { return set.has(r.row.MsgID) }) {
 			return false
 		}
 	}
 	return true
 }
 
-func unseenTimelineRows(rows []timelineRow, shown map[rowKey]bool) []timelineRow {
-	out := make([]timelineRow, 0, len(rows))
-	for _, r := range rows {
-		if !shown[r.key] {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-func markTimelineRowsShown(shown map[rowKey]bool, rows []timelineRow) {
-	for _, r := range rows {
-		shown[r.key] = true
-	}
-}
-
+// familyCandidate is one result row. A family with one version is matched from
+// postings alone and carries ids; its rows are loaded only if Limit keeps it.
 type familyCandidate struct {
 	fi, v int
+	ids   []uint32
 	rows  []timelineRow
 }
 
-func (c familyCandidate) match(src *segment, fs *familySet) SessionMatch {
+func (c familyCandidate) match(ctx context.Context, loader *rowLoader, fs *familySet) (SessionMatch, error) {
+	if c.ids != nil {
+		rows, err := loader.load(ctx, c.v)
+		if err != nil {
+			return SessionMatch{}, err
+		}
+		r := 0
+		for _, id := range c.ids { // ids and rows are both ascending
+			for r < len(rows) && rows[r].MsgID < id {
+				r++
+			}
+			if r < len(rows) && rows[r].MsgID == id {
+				c.rows = append(c.rows, timelineRow{doc: c.v, row: &rows[r]})
+			}
+		}
+	}
 	m := SessionMatch{Doc: fs.sessionDoc(c.fi, c.v), Hits: make([]HitRef, 0, len(c.rows))}
 	for _, r := range c.rows {
-		m.Hits = append(m.Hits, timelineHitRef(src, r))
+		m.Hits = append(m.Hits, timelineHitRef(loader.src, r))
 	}
 	m.Count = len(m.Hits)
-	return m
+	return m, nil
 }
 
-// runFamilyQuery evaluates postings first and loads rows only for families
-// with a possible hit. The loader is shared by all timelines in the query.
-func runFamilyQuery(ctx context.Context, src *segment, q Query, tokens []string, fs *familySet) (Result, error) {
+// query evaluates postings first and loads rows only for families that can
+// match. The loader is shared by all timelines in the query.
+//
+// ModeSessions returns the current version alone when it has every token, and
+// otherwise the older versions that do and add hits. ModeMessages returns each
+// version that adds hits.
+func (fs *familySet) query(ctx context.Context, src *segment, q Query, tokens []string) (Result, error) {
 	var res Result
 	sets := make([]bitset, len(tokens))
 	for i, token := range tokens {
@@ -582,20 +349,31 @@ func runFamilyQuery(ctx context.Context, src *segment, q Query, tokens []string,
 		sets[i] = bs
 		res.Partial = res.Partial || partial
 	}
-	docOf := func(id uint32) int {
-		return sort.Search(len(src.docs), func(d int) bool { return src.first[d+1] > id })
+	// matched holds the messages that count as hits. A family can match only
+	// if each required set has a message in one of its docs.
+	matched := sets[0].clone()
+	required := sets
+	for _, set := range sets[1:] {
+		if q.Mode == ModeMessages {
+			matched.and(set)
+		} else {
+			matched.or(set)
+		}
 	}
-	directHit := make([]bool, len(src.docs))
 	if q.Mode == ModeMessages {
-		hits := sets[0].clone()
-		for _, set := range sets[1:] {
-			hits.and(set)
-		}
-		hits.each(func(id uint32) { directHit[docOf(id)] = true })
-	} else {
-		for _, set := range sets {
-			set.each(func(id uint32) { directHit[docOf(id)] = true })
-		}
+		required = []bitset{matched}
+	}
+	found := make([]int, len(fs.families)) // leading required sets seen
+	for k, set := range required {
+		d := 0
+		set.each(func(id uint32) { // ids ascend, so d only moves forward
+			for src.first[d+1] <= id {
+				d++
+			}
+			if fi := fs.byDoc[d]; fi >= 0 && found[fi] == k {
+				found[fi]++
+			}
+		})
 	}
 
 	loader := &rowLoader{src: src, cache: make(map[int][]rowEntry)}
@@ -604,77 +382,53 @@ func runFamilyQuery(ctx context.Context, src *segment, q Query, tokens []string,
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
 		}
-		f := &fs.families[fi]
-		hasHit := false
-		for _, v := range f.members {
-			hasHit = hasHit || directHit[v]
+		if found[fi] < len(required) {
+			continue
 		}
-		if !hasHit {
+		f := &fs.families[fi]
+		if len(f.members) == 1 {
+			v := f.current
+			if !sameCWD(q.CWD, src.docs[v].CWD) {
+				continue
+			}
+			var ids []uint32
+			for id := src.first[v]; id < src.first[v+1]; id++ {
+				if matched.has(id) {
+					ids = append(ids, id)
+				}
+			}
+			candidates = append(candidates, familyCandidate{fi: fi, v: v, ids: ids})
 			continue
 		}
 		shown := make(map[rowKey]bool)
-		eligible := func(v int) bool { return sameCWD(q.CWD, src.docs[v].CWD) }
-		timelineFor := func(v int) ([]timelineRow, error) {
-			return fs.timeline(ctx, src, loader, fi, v)
-		}
-		if q.Mode == ModeMessages {
-			if eligible(f.current) {
-				rows, err := timelineFor(f.current)
-				if err != nil {
-					return Result{}, err
-				}
-				hits := unseenTimelineRows(timelineMatches(rows, sets, q.Mode), shown)
-				if len(hits) > 0 {
-					candidates = append(candidates, familyCandidate{fi: fi, v: f.current, rows: hits})
-					markTimelineRowsShown(shown, hits)
-				}
+		for i, v := range f.order { // the current version comes first
+			if !sameCWD(q.CWD, src.docs[v].CWD) {
+				continue
 			}
-			for _, v := range f.order[1:] {
-				if !eligible(v) {
-					continue
-				}
-				rows, err := timelineFor(v)
-				if err != nil {
-					return Result{}, err
-				}
-				hits := unseenTimelineRows(timelineMatches(rows, sets, q.Mode), shown)
-				if len(hits) > 0 {
-					candidates = append(candidates, familyCandidate{fi: fi, v: v, rows: hits})
-					markTimelineRowsShown(shown, hits)
-				}
-			}
-			continue
-		}
-
-		// A matching current version suppresses every older row. Otherwise
-		// older versions are returned in recency order with new hits only.
-		if eligible(f.current) {
-			rows, err := timelineFor(f.current)
+			rows, err := fs.timeline(ctx, loader, v)
 			if err != nil {
 				return Result{}, err
 			}
-			if timelineHasAllTokens(rows, sets) {
-				candidates = append(candidates, familyCandidate{fi: fi, v: f.current, rows: timelineMatches(rows, sets, q.Mode)})
+			if q.Mode == ModeSessions && !timelineHasAllTokens(rows, sets) {
 				continue
 			}
-		}
-		for _, v := range f.order[1:] {
-			if !eligible(v) {
-				continue
+			var hits []timelineRow
+			for _, r := range rows {
+				if matched.has(r.row.MsgID) && !shown[makeRowKey(r.row)] {
+					hits = append(hits, r)
+				}
 			}
-			rows, err := timelineFor(v)
-			if err != nil {
-				return Result{}, err
-			}
-			if !timelineHasAllTokens(rows, sets) {
-				continue
-			}
-			hits := unseenTimelineRows(timelineMatches(rows, sets, q.Mode), shown)
 			if len(hits) == 0 {
 				continue
 			}
 			candidates = append(candidates, familyCandidate{fi: fi, v: v, rows: hits})
-			markTimelineRowsShown(shown, hits)
+			if q.Mode == ModeSessions && i == 0 {
+				break // a matching current version hides the older ones
+			}
+			// Mark after the whole version, so its identical rows all count.
+			for _, r := range hits {
+				shown[makeRowKey(r.row)] = true
+			}
 		}
 	}
 
@@ -688,9 +442,14 @@ func runFamilyQuery(ctx context.Context, src *segment, q Query, tokens []string,
 	if q.Limit > 0 && len(candidates) > q.Limit {
 		candidates = candidates[:q.Limit]
 	}
-	res.Sessions = make([]SessionMatch, 0, len(candidates))
 	for _, candidate := range candidates {
-		res.Sessions = append(res.Sessions, candidate.match(src, fs))
+		m, err := candidate.match(ctx, loader, fs)
+		if err != nil {
+			return Result{}, err
+		}
+		if m.Count > 0 {
+			res.Sessions = append(res.Sessions, m)
+		}
 	}
 	return res, nil
 }
