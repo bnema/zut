@@ -73,9 +73,9 @@ func ScanStoredSessionGroups(sessionsRoot string) ([]StoredSessionGroup, []Sessi
 			issues = append(issues, SessionScanIssue{Path: path, Err: fmt.Errorf("session metadata has an empty cwd")})
 			return nil
 		}
-		// Tree-navigation branches stay visible through /session tree;
-		// pruning them here would silently remove sessions the Finder
-		// deliberately hides from its list.
+		// Tree branches may hold the latest work of a session, and the
+		// groups shown before pruning do not mention them: preserve them.
+		// The Finder deletes a session with all its branches.
 		if meta.HideFromSessions {
 			return nil
 		}

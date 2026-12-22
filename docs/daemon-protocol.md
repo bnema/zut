@@ -49,7 +49,7 @@ Error results return `{"id":"...","type":"result","ok":false,"error":"..."}`.
 
 - `attach` replays events strictly after `after_seq` before live delivery. Retention is 8,192 events or 16 MiB. If `after_seq` is outside retention (or ahead of the daemon), `attach` fails with `event sequence too old`; fetch `snapshot` and attach after its `seq`.
 - A new `controlling: true` attach detaches the previous controller (`detached_by_other`).
-- Forks pass `fork: {"parent_path", "up_to_message", "hidden", "history_segment"?}` against a registered parent session, inheriting its working directory, args, env, and permissions. Combining `fork` and `resume_path` is rejected.
+- Forks pass `fork: {"parent_path", "up_to_message", "hidden", "history_segment"?}` against a registered parent session, inheriting its working directory, args, env, and permissions. `hidden` marks a `/session tree` branch: `/find` groups it with its parent as one session, while other forks are sessions of their own. Combining `fork` and `resume_path` is rejected.
 
 ## Port methods
 

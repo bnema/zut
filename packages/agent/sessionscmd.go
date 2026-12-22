@@ -191,7 +191,8 @@ Age units are m (minutes), h (hours), d (24-hour days), w (7-day weeks),
 mo (calendar months), and y (calendar years). Age uses last session activity.
 Without --older-than, only sessions whose recorded directory is missing match.
 A missing directory cannot be distinguished from some unmounted filesystems.
-Unreadable and malformed entries are preserved.`)
+Unreadable and malformed entries are preserved. So are branches made in
+/session tree, which stay in /find; deleting a session there removes them too.`)
 }
 
 func runSessionsPrune(sessionsRoot string, opts sessionsPruneOptions, in io.Reader, out, errOut io.Writer, stat statPathFunc) error {
