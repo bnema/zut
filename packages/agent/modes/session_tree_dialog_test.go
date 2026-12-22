@@ -537,6 +537,60 @@ func awaitSessionSwitch(t *testing.T, i *Interactive) {
 	}
 }
 
+func TestSessionTreeEnterOnCurrentRowClosesWithoutBranching(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		item       sessionTreeItem
+		wantSelect bool
+	}{
+		{"current reply at the end", sessionTreeItem{role: provider.RoleAssistant, current: true, atEnd: true}, false},
+		{"current reply before hidden messages", sessionTreeItem{role: provider.RoleAssistant, current: true}, true},
+		{"empty current session", sessionTreeItem{current: true, atEnd: true, target: sessionTreeTarget{Boundary: sessionTreeEmptyBoundary}}, false},
+		{"current user message is edited", sessionTreeItem{role: provider.RoleUser, current: true}, true},
+		{"earlier reply", sessionTreeItem{role: provider.RoleAssistant}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newSessionTreeDialog()
+			d.active = true
+			d.items = []sessionTreeItem{tc.item}
+			act := d.HandleKey(tui.Key{Kind: tui.KeyEnter})
+			if act.Select != tc.wantSelect || act.Close == tc.wantSelect {
+				t.Fatalf("action = %+v, want select %v", act, tc.wantSelect)
+			}
+			if d.Active() {
+				t.Fatal("dialog still open after enter")
+			}
+		})
+	}
+}
+
+func TestSessionTreeAtEndCountsHiddenMessages(t *testing.T) {
+	user := treeTestMessage(provider.RoleUser, provider.TextBlock{Text: "question"})
+	reply := treeTestMessage(provider.RoleAssistant, provider.TextBlock{Text: "reply"})
+	shell := treeTestMessage(provider.RoleUser, provider.TextBlock{Text: "make output"})
+	shell.Meta = map[string]string{shellEscapeMetaKey: "true"}
+	for _, tc := range []struct {
+		name string
+		msgs []provider.Message
+		want bool
+	}{
+		{"reply is last", []provider.Message{user, reply}, true},
+		{"shell output follows the reply", []provider.Message{user, reply, shell}, false},
+		{"user message is last", []provider.Message{user}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := buildSessionTreeItems("/s.jsonl", tc.msgs, 0, true)
+			last := items[len(items)-1]
+			if !last.current || last.atEnd != tc.want {
+				t.Fatalf("last row current=%v atEnd=%v, want atEnd %v", last.current, last.atEnd, tc.want)
+			}
+		})
+	}
+	if items := buildSessionTreeItems("/s.jsonl", []provider.Message{user, reply}, 0, false); items[1].atEnd {
+		t.Fatal("row of another session marked as the end of the current one")
+	}
+}
+
 func treeTestMessage(role provider.Role, content ...provider.Content) provider.Message {
 	return provider.Message{Role: role, Content: content, Time: time.Unix(1, 0)}
 }

@@ -104,7 +104,10 @@ type sessionTreeItem struct {
 	path       string // compatibility alias for target.SourcePath
 	depth      int
 	current    bool
-	target     sessionTreeTarget
+	// atEnd marks the row after which the current session has no message, not
+	// even one the tree hides (shell output, tool calls).
+	atEnd  bool
+	target sessionTreeTarget
 	// text is the message preview and when its timestamp; both are empty
 	// for boundary rows, which render label.
 	text string
@@ -525,6 +528,12 @@ func (d *sessionTreeDialog) HandleKey(k tui.Key) sessionTreeAction {
 		}
 		it := d.item(d.cursor)
 		d.Close()
+		// The session is already there: a branch would only move the next
+		// messages to another file. A user row is never at the end, since
+		// selecting it means editing that message.
+		if it.atEnd {
+			return sessionTreeAction{Close: true}
+		}
 		return sessionTreeActionForTarget(it.target, it.turnNo)
 	}
 	return sessionTreeAction{}
@@ -909,6 +918,7 @@ func makeSessionTreeBoundaryItem(path string, effectiveIndex, depth int, current
 		path:       path,
 		depth:      depth,
 		current:    current,
+		atEnd:      current && effectiveIndex == snapshotLen,
 		target:     target,
 	}
 }
@@ -999,6 +1009,7 @@ func buildSessionTreeSegmentItems(path string, msgs []provider.Message, depth in
 			path:       path,
 			depth:      depth,
 			current:    currentPath && visibleIndex == len(visible)-1,
+			atEnd:      currentPath && boundary == len(msgs),
 			target:     target,
 			text:       preview,
 			when:       msg.Time,
