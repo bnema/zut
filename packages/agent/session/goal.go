@@ -22,7 +22,11 @@ type goalState struct {
 	run                               *goalRun
 	interruptedID, interruptedMission string
 	armed                             bool
-	plan                              map[string]core.PlanUpdate
+	// waitingResidents records that only running sub-agents held back a
+	// continuation, so it starts once they are done. A turn start, a goal
+	// command or a new conversation clears it.
+	waitingResidents bool
+	plan             map[string]core.PlanUpdate
 }
 
 // initGoal seeds projections before the actor accepts commands. Assembly supplies
@@ -173,7 +177,7 @@ func (c *Controller) setGoal(command GoalCommand) error {
 	if err := c.saveGoal(g, false); err != nil {
 		return err
 	}
-	c.goal.armed = false
+	c.goal.armed, c.goal.waitingResidents = false, false
 	if wake {
 		return c.continueGoal()
 	}
@@ -181,7 +185,11 @@ func (c *Controller) setGoal(command GoalCommand) error {
 }
 func (c *Controller) continueGoal() error {
 	g := c.currentGoal()
-	if g == nil || g.Status != core.GoalActive || strings.TrimSpace(g.Objective) == "" || c.goal.armed || c.goal.run != nil || c.turnSeam.isBusy() || c.residentSeam.residentsRunning() {
+	if g == nil || g.Status != core.GoalActive || strings.TrimSpace(g.Objective) == "" || c.goal.armed || c.goal.run != nil || c.turnSeam.isBusy() {
+		return nil
+	}
+	if c.residentSeam.residentsRunning() {
+		c.goal.waitingResidents = true
 		return nil
 	}
 	if g.TokenBudget != nil && g.TokensUsed >= *g.TokenBudget {
@@ -198,6 +206,7 @@ func (c *Controller) continueGoal() error {
 		return err
 	}
 	c.goal.run = run
+	c.goal.waitingResidents = false
 	text := g.Objective + "\n\nContinue working autonomously toward this active goal. Do not stop at a progress update. Continue until the goal is complete or blocked, then call update_goal. If the current objective has become invalid and a replacement is necessary, you may supersede it only with a concrete objective inside the same mission; never use superseded to avoid difficult work or broaden scope."
 	if g.ConsecutiveNoProgressTurns > 0 {
 		text += " You ended the prior continuation without taking a concrete action. Inspect the current state and take the next action now; do not merely say that you will continue."
@@ -218,6 +227,30 @@ func (c *Controller) continueGoal() error {
 	}
 	return nil
 }
+
+// resumeWaitingGoal starts a continuation that waited for sub-agents when no
+// report turn did: their end may have produced no report for the model. Call
+// it only when the session is idle with an empty queue.
+func (c *Controller) resumeWaitingGoal() {
+	if !c.goal.waitingResidents {
+		return
+	}
+	c.goal.waitingResidents = false
+	if err := c.continueGoal(); err != nil {
+		c.goalError(err)
+	}
+}
+
+// endGoalWait runs when the user stops the work in progress, so that stopping
+// never starts the goal later. It gives up a wait that is already over, and one
+// whose turn would take held reports to the model; call it after holdReports.
+// A wait for running sub-agents with nothing held stays.
+func (c *Controller) endGoalWait() {
+	if len(c.turn.held) > 0 || !c.residentSeam.residentsRunning() {
+		c.goal.waitingResidents = false
+	}
+}
+
 func (c *Controller) goalAfterTurn(end core.EvTurnEnd) {
 	run := c.goal.run
 	c.goal.run = nil

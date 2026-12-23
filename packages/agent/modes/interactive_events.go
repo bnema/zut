@@ -574,7 +574,7 @@ func (i *Interactive) applyNoteLocked(n session.Note) {
 	case "error":
 		i.statusErr, i.statusOK = n.Text, ""
 	case "warning", "warn":
-		i.extNotes = append(i.extNotes, "  "+i.cfg.Theme.FGColor(i.cfg.Theme.Warning, n.Text))
+		i.extNotes = append(i.extNotes, warnNoteMark+tui.SanitizePlainText(n.Text))
 	default:
 		i.statusOK, i.statusErr = n.Text, ""
 	}

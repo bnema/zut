@@ -167,6 +167,7 @@ func (c *Controller) beginCompact(next *Input) error {
 					c.turnSeam.enqueueFront(*next)
 				}
 				c.turnSeam.holdReports()
+				c.endGoalWait()
 				if drain {
 					c.turnSeam.drainQueued()
 				}
@@ -214,6 +215,7 @@ func (c *Controller) beginCompact(next *Input) error {
 					return
 				}
 				c.turnSeam.holdReports()
+				c.endGoalWait()
 			}
 			// The triggering prompt survives success and failure alike. Input
 			// typed during compaction steers it instead of waiting for its end.

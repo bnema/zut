@@ -101,6 +101,9 @@ func (c *Controller) RunShell(ctx context.Context, command string) (ShellResult,
 		select {
 		case <-c.closeReq:
 		default:
+			if cancelled {
+				c.endGoalWait()
+			}
 			c.drainQueued()
 		}
 	})

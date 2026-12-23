@@ -295,8 +295,10 @@ func (c *Controller) ChangeCWD(ctx context.Context, path string) error {
 		if err := c.setAgent(nil); err != nil {
 			return err
 		}
-		// Reports of the old directory's work do not follow it.
+		// Reports of the old directory's work do not follow it, waiting or later.
 		c.discardReports()
+		c.res.newConversation()
+		c.goal.waitingResidents = false
 		c.turn.projection.Usage = provider.Usage{}
 		c.turn.projection.ContextUsed, c.turn.projection.ContextMax = 0, 0
 		c.turn.projection.Limits = provider.SubscriptionLimits{}

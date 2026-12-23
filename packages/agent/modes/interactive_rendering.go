@@ -352,7 +352,7 @@ func (i *Interactive) buildChatLocked(cols int) []string {
 	// Extension notes (notify / display) live just under the
 	// transcript, above the dialog/editor band. Cleared by /clear.
 	if len(i.extNotes) > 0 {
-		chat = append(chat, i.extNotes...)
+		chat = append(chat, extNoteRows(i.cfg.Theme, i.extNotes, cols)...)
 		chat = append(chat, "")
 	}
 
@@ -392,6 +392,32 @@ func (i *Interactive) buildChatLocked(cols int) []string {
 	}
 	return chat
 }
+
+// warnNoteMark starts an extNotes entry that holds the plain text of a warning.
+// It is wrapped when rendered, so it follows the current width. Every other
+// entry is a finished row, which starts with spaces or a style sequence.
+const warnNoteMark = "\x00"
+
+// extNoteRows lays out extNotes for a terminal cols cells wide.
+func extNoteRows(th tui.Theme, notes []string, cols int) []string {
+	const indent = "  "
+	var rows []string
+	for _, note := range notes {
+		text, warn := strings.CutPrefix(note, warnNoteMark)
+		if !warn {
+			rows = append(rows, note)
+			continue
+		}
+		for _, paragraph := range strings.Split(text, "\n") {
+			// Two cells hold any rune, however narrow the terminal is.
+			for _, line := range tui.WrapANSILine(paragraph, max(cols-len(indent), 2)) {
+				rows = append(rows, indent+th.FGColor(th.Warning, line))
+			}
+		}
+	}
+	return rows
+}
+
 func (i *Interactive) sessionsRoot() string {
 	if i.cfg.SessionsRoot != "" {
 		return i.cfg.SessionsRoot

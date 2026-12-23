@@ -45,6 +45,14 @@ packages:
       ToolRefresher:
       JailSandbox:
       ShellRunner:
+        configs:
+          - dir: packages/agent/session/sessionmocks
+            pkgname: sessionmocks
+            filename: ShellRunner_mock.go
+          - dir: packages/agent/session
+            pkgname: session
+            filename: shellRunner_mock_test.go
+            structname: mockShellRunnerLocal
       ExtensionHost:
       ResidentHost:
         configs:
@@ -111,6 +119,14 @@ packages:
           dir: packages/agent/session
           pkgname: session
           filename: interSeam_mock_test.go
+  github.com/bnema/zut/packages/agent/subagents:
+    interfaces:
+      ResidentRuntime:
+        config:
+          dir: packages/agent/session
+          pkgname: session
+          filename: residentRuntime_mock_test.go
+          structname: mockResidentRuntime
   github.com/bnema/zut/packages/agent:
     interfaces:
       openSessionGate:

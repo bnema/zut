@@ -39,13 +39,19 @@ type residentState struct {
 	specs                   map[string]subagents.ResidentChildSpec
 	tasks                   map[string]string
 	inboxMu                 sync.Mutex
-	inbox                   []func()
-	dirty                   bool
-	activityReady           bool
-	activityTimer           residentTimer
-	timerClock              residentTimerClock
-	closed                  bool
-	wake                    chan struct{}
+	// epoch counts conversations replaced by a directory change. The actor
+	// writes it and observers read it, both under inboxMu.
+	epoch uint64
+	// turnEpochs maps each tracked turn to the conversation that accepted it.
+	// Guarded by inboxMu.
+	turnEpochs    map[string]uint64
+	inbox         []func()
+	dirty         bool
+	activityReady bool
+	activityTimer residentTimer
+	timerClock    residentTimerClock
+	closed        bool
+	wake          chan struct{}
 	// stopDispatcher cancels a pending actor post; dispatcherDone joins it.
 	stopDispatcher context.CancelFunc
 	dispatcherDone chan struct{}
@@ -205,6 +211,48 @@ func (s *residentState) runPending() {
 	}
 }
 
+// newConversation runs on the actor when the conversation is replaced. Turns
+// accepted before this point, including during the change, belong to the old
+// one: they stay tracked until they end but no longer report to the model. The
+// fresh coordinator keeps them out of the new conversation's reports.
+func (s *residentState) newConversation() {
+	s.inboxMu.Lock()
+	s.epoch++
+	s.inboxMu.Unlock()
+	s.coordinator = orchestration.New()
+}
+
+// noteOtherCompletion tells the user that a sub-agent of a replaced
+// conversation ended. The report itself is dropped.
+func (s *residentState) noteOtherCompletion(done subagents.Completion) {
+	id := done.AgentID
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	text := "sub-agent " + id + " from the previous directory " + done.Status
+	// Clients sanitize note text; stripping controls here would leave the
+	// remains of escape sequences.
+	if task := taskPreview(done.Task); task != "" {
+		text += ": " + task
+	}
+	// A warning stays on screen; a success may be replaced by the next note.
+	level := "info"
+	if done.Status != string(subagents.ResidentCompleted) {
+		level = "warn"
+	}
+	s.controller.publish(EvNote, NoteEvent{Note: Note{Level: level, Text: text}})
+}
+
+// taskPreview is the first line of a task, bounded to 120 code points.
+func taskPreview(task string) string {
+	line, _, _ := strings.Cut(task, "\n")
+	runes := []rune(strings.TrimSpace(line))
+	if len(runes) > 120 {
+		runes = runes[:120]
+	}
+	return string(runes)
+}
+
 // residentsShutdown runs on the actor before its loop exits. It closes
 // admission (later callbacks return false), joins the dispatcher, and drains
 // accepted work into the host queue so each accepted completion is delivered
@@ -270,6 +318,7 @@ func (c *Controller) residentsInit() {
 	s.coordinator = orchestration.New()
 	s.specs = make(map[string]subagents.ResidentChildSpec)
 	s.tasks = make(map[string]string)
+	s.turnEpochs = make(map[string]uint64)
 	s.inputsRevision++
 	s.wake = make(chan struct{}, 1)
 	ctx, stop := context.WithCancel(context.Background())
@@ -305,23 +354,22 @@ func (c *Controller) residentsInit() {
 			return
 		}
 		c.logger().Info("subagent spawned", "agent", spec.ID, "turn", turnID)
+		key, epoch := spec.ID+"\x00"+turnID, s.epoch
+		s.turnEpochs[key] = epoch
 		c.postResidentLocked(func() {
 			if _, exists := s.specs[spec.ID]; !exists {
 				s.specs[spec.ID] = spec
-				line, _, _ := strings.Cut(prompt, "\n")
-				runes := []rune(strings.TrimSpace(line))
-				if len(runes) > 120 {
-					runes = runes[:120]
-				}
-				s.tasks[spec.ID] = string(runes)
+				s.tasks[spec.ID] = taskPreview(prompt)
 				s.inputsRevision++
 			}
-			// An acceptance outside a manager turn forms an implicit sealed wave.
-			busy := c.turnSeam.isBusy()
-			s.coordinator.Apply(orchestration.Event{Kind: orchestration.EventManagerStarted})
-			s.coordinator.Apply(orchestration.Event{Kind: orchestration.EventWorkerRegistered, WorkerID: spec.ID + "\x00" + turnID, AgentID: spec.ID})
-			if !busy {
-				s.deliver(s.coordinator.Apply(orchestration.Event{Kind: orchestration.EventManagerFinished}).Actions)
+			if epoch == s.epoch {
+				// An acceptance outside a manager turn forms an implicit sealed wave.
+				busy := c.turnSeam.isBusy()
+				s.coordinator.Apply(orchestration.Event{Kind: orchestration.EventManagerStarted})
+				s.coordinator.Apply(orchestration.Event{Kind: orchestration.EventWorkerRegistered, WorkerID: key, AgentID: spec.ID})
+				if !busy {
+					s.deliver(s.coordinator.Apply(orchestration.Event{Kind: orchestration.EventManagerFinished}).Actions)
+				}
 			}
 			c.publish(EvInfo, InfoEvent{Info: c.residentInfo()})
 		})
@@ -337,13 +385,25 @@ func (c *Controller) residentsInit() {
 			return false
 		}
 		c.logger().Info("subagent finished", "agent", done.AgentID, "turn", done.TurnID, "status", done.Status)
-		batch, _ := s.tracker.WaitReady(context.Background())
-		return c.postResidentLocked(func() {
-			for _, item := range batch {
-				s.deliver(s.coordinator.Apply(orchestration.Event{Kind: orchestration.EventWorkerFinished, WorkerID: item.AgentID + "\x00" + item.TurnID, Completion: item}).Actions)
+		// Every report is drained here, so the batch holds only done.
+		_, _ = s.tracker.WaitReady(context.Background())
+		key := done.AgentID + "\x00" + done.TurnID
+		epoch := s.turnEpochs[key]
+		delete(s.turnEpochs, key)
+		posted := c.postResidentLocked(func() {
+			// Decided again here: the report may wait in the inbox while the
+			// directory changes.
+			if epoch != s.epoch {
+				s.noteOtherCompletion(done)
+			} else {
+				s.deliver(s.coordinator.Apply(orchestration.Event{Kind: orchestration.EventWorkerFinished, WorkerID: key, Completion: done}).Actions)
 			}
 			c.publish(EvInfo, InfoEvent{Info: c.residentInfo()})
 		})
+		// The report of a replaced conversation is dropped, so it is not
+		// accepted: a tool waiting on the turn must return it itself. No tool
+		// waits while the directory changes, which needs an idle session.
+		return posted && epoch == s.epoch
 	})
 	m.SetUpdateObserver(func(string) {
 		s.inboxMu.Lock()

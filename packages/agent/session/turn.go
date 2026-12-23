@@ -461,6 +461,8 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 	c.turn.cancel = cancel
 	c.turn.busy = true
 	c.turn.lastFailed = false
+	// The end of this turn decides afresh whether the goal continues.
+	c.goal.waitingResidents = false
 	c.turn.live = LiveTurn{Origin: in.Origin}
 	c.turn.end = core.EvTurnEnd{}
 	c.turn.endSeen = false
@@ -685,10 +687,15 @@ func mergeQueued(items []QueuedInput) Input {
 }
 
 // drainQueued runs on the actor. It is a no-op while busy (turn running or
-// compaction active) and when the queue is empty.
+// compaction active). With an empty queue it only resumes a goal that waited
+// for sub-agents.
 func (c *Controller) drainQueued() {
 	c.flushToolRefresh()
-	if c.isBusy() || len(c.turn.queue) == 0 {
+	if c.isBusy() {
+		return
+	}
+	if len(c.turn.queue) == 0 {
+		c.resumeWaitingGoal()
 		return
 	}
 	c.startQueued()

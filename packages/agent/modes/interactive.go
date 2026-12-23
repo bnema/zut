@@ -605,7 +605,8 @@ type Interactive struct {
 
 	// extNotes are one-shot styled lines pushed by extensions via
 	// Notify / Display. They live above the editor (just below the
-	// transcript) until cleared by /clear or another reset.
+	// transcript) until cleared by /clear or another reset. An entry starting
+	// with warnNoteMark holds plain warning text: render through extNoteRows.
 	extNotes []string
 
 	// reloadErrors are host-only extension reload failures. They stay in
