@@ -19,15 +19,17 @@ import (
 // pause_turn response holding a dangling server_tool_use makes core re-send
 // with that assistant message replayed verbatim and the advisor tool kept.
 func TestServerAdvisorPauseTurnResumes(t *testing.T) {
-	t.Run("stable context", func(t *testing.T) { testServerAdvisorPauseTurnResumes(t, false, false) })
+	t.Run("stable context", func(t *testing.T) { testServerAdvisorPauseTurnResumes(t, false, false, false) })
 	// Host context that changes between the pause and the resume must not be
 	// injected between the paused call and its continuation.
-	t.Run("changing context", func(t *testing.T) { testServerAdvisorPauseTurnResumes(t, true, false) })
+	t.Run("changing context", func(t *testing.T) { testServerAdvisorPauseTurnResumes(t, true, false, false) })
 	// A follow-up steered in during the pause waits for the continuation.
-	t.Run("queued steer", func(t *testing.T) { testServerAdvisorPauseTurnResumes(t, false, true) })
+	t.Run("queued steer", func(t *testing.T) { testServerAdvisorPauseTurnResumes(t, false, true, false) })
+	// So does a host report.
+	t.Run("queued host report", func(t *testing.T) { testServerAdvisorPauseTurnResumes(t, false, true, true) })
 }
 
-func testServerAdvisorPauseTurnResumes(t *testing.T, changingContext, steer bool) {
+func testServerAdvisorPauseTurnResumes(t *testing.T, changingContext, steer, hostEvent bool) {
 	const useRaw = `{"type":"server_tool_use","id":"srvtoolu_test1","name":"advisor","input":{}}`
 	var (
 		mu     sync.Mutex
@@ -71,7 +73,7 @@ func testServerAdvisorPauseTurnResumes(t *testing.T, changingContext, steer bool
 	if steer {
 		go func() {
 			<-queue
-			a.QueueMessage("steer", nil)
+			a.QueuePrompt(QueuedMessage{Text: "steer", HostEvent: hostEvent})
 			queued <- struct{}{}
 		}()
 	}

@@ -1301,7 +1301,7 @@ const maxExtensionStatusRows = 6
 
 const (
 	hiddenOpenAIImageMirrorPrefix = "Tool output included the following image content:"
-	autoCompactContinueMetaKey    = "auto_compact_continue"
+	autoCompactContinueMetaKey    = session.AutoCompactContinueMetaKey
 	shellEscapeMetaKey            = session.ShellEscapeMetaKey
 )
 

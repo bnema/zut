@@ -42,6 +42,9 @@ func TestManualCompactionPublishesRunState(t *testing.T) {
 					ag.AppendUserContext("original", nil)
 				}
 				turn.EXPECT().currentAgent().Return(ag).Maybe()
+				if outcome == "cancel" {
+					turn.EXPECT().holdReports().Return().Once()
+				}
 				turn.EXPECT().drainQueued().Return().Once()
 				events, err := c.Subscribe(ctx, 0)
 				require.NoError(t, err)

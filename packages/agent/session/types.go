@@ -268,6 +268,12 @@ type Input struct {
 	NoSkillPins bool `json:"no_skill_pins,omitempty"`
 	// Retained on internal retries of an already-expanded prompt.
 	skillPinsRaw *string
+	// asEvidence, on a sub-agent report, is its wording for a turn that
+	// something else started. Text is the wording for its own turn.
+	asEvidence string
+	// reportDelivered marks the retry of a report-started turn: the report is
+	// already in the transcript or held, so the turn only continues.
+	reportDelivered bool
 	// steerQueued makes the turn started for this input absorb queued input
 	// that would steer it (see Controller.startTurnSteeringQueued).
 	steerQueued bool
@@ -275,6 +281,12 @@ type Input struct {
 	// inputs, so merging or deferring the input does not re-derive them.
 	invokedSkills []core.RetainedSkill
 }
+
+// AutoCompactContinueMetaKey marks synthetic context that resumes work, after
+// compaction or on a rescue model. Clients keep it out of the transcript view.
+const AutoCompactContinueMetaKey = "auto_compact_continue"
+
+const rescueContinuePrompt = "The previous reply was cut off by a provider error. Continue."
 
 // Sender is a terminal-free session contract payload.
 type Sender struct {

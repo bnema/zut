@@ -28,8 +28,12 @@ type turnSeam interface {
 	turnInfo() turnInfoProjection
 	cancelTurn()
 	// endRescue releases the queue held since a turn failed into rescue; call
-	// it before retrying or draining.
-	endRescue()
+	// it before retrying or draining. It reports a user abort of the rescue,
+	// after which no retry may start.
+	endRescue() (aborted bool)
+	// holdReports keeps queued sub-agent reports for the next turn something
+	// else starts; call it when the user stopped the work they were queued on.
+	holdReports()
 	// rescueFailed reports the original failed turn end to the goal cluster
 	// when no retry runs; a started retry reports its own end instead.
 	rescueFailed()

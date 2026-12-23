@@ -36,6 +36,9 @@ type QueuedMessage struct {
 	// HostEvent distinguishes host evidence from ordinary input so hosts can
 	// retain it after a failed turn. Explicit cancellation may still discard it.
 	HostEvent bool
+	// Origin is an optional host label for the source of a waiting message.
+	// It is not copied to the transcript.
+	Origin string `json:"-"`
 	// Meta is copied to the appended transcript message, so hosts can tag
 	// host messages (for example advisor notes) for rendering and replay.
 	Meta map[string]string
@@ -490,7 +493,7 @@ func (a *Agent) DrainQueuedMessages() []QueuedMessage {
 }
 
 func cloneQueuedMessage(message QueuedMessage) QueuedMessage {
-	clone := QueuedMessage{Text: message.Text, HostEvent: message.HostEvent, SubmissionSequence: message.SubmissionSequence}
+	clone := QueuedMessage{Text: message.Text, HostEvent: message.HostEvent, Origin: message.Origin, SubmissionSequence: message.SubmissionSequence}
 	if len(message.Meta) > 0 {
 		clone.Meta = make(map[string]string, len(message.Meta))
 		for k, v := range message.Meta {

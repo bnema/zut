@@ -27,6 +27,14 @@ packages:
             filename: agent_builder_mock_test.go
             structname: mockAgentBuilderLocal
       SessionStore:
+        configs:
+          - dir: packages/agent/session/sessionmocks
+            pkgname: sessionmocks
+            filename: SessionStore_mock.go
+          - dir: packages/agent/session
+            pkgname: session
+            filename: sessionStore_mock_test.go
+            structname: mockSessionStoreLocal
       EventEncoder:
         config:
           dir: packages/agent/session
@@ -180,8 +188,12 @@ packages:
           filename: watcher_mock_test.go
           structname: mockWatcher
       Tool:
-        config:
-          dir: packages/core
-          pkgname: core
-          filename: tool_mock_test.go
-          structname: mockTool
+        configs:
+          - dir: packages/core
+            pkgname: core
+            filename: tool_mock_test.go
+            structname: mockTool
+          - dir: packages/agent/session
+            pkgname: session
+            filename: tool_mock_test.go
+            structname: mockToolLocal

@@ -198,9 +198,20 @@ func (_c *mockturnSeam_drainQueued_Call) RunAndReturn(run func()) *mockturnSeam_
 }
 
 // endRescue provides a mock function for the type mockturnSeam
-func (_mock *mockturnSeam) endRescue() {
-	_mock.Called()
-	return
+func (_mock *mockturnSeam) endRescue() bool {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for endRescue")
+	}
+
+	var r0 bool
+	if returnFunc, ok := ret.Get(0).(func() bool); ok {
+		r0 = returnFunc()
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	return r0
 }
 
 // mockturnSeam_endRescue_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'endRescue'
@@ -220,13 +231,13 @@ func (_c *mockturnSeam_endRescue_Call) Run(run func()) *mockturnSeam_endRescue_C
 	return _c
 }
 
-func (_c *mockturnSeam_endRescue_Call) Return() *mockturnSeam_endRescue_Call {
-	_c.Call.Return()
+func (_c *mockturnSeam_endRescue_Call) Return(aborted bool) *mockturnSeam_endRescue_Call {
+	_c.Call.Return(aborted)
 	return _c
 }
 
-func (_c *mockturnSeam_endRescue_Call) RunAndReturn(run func()) *mockturnSeam_endRescue_Call {
-	_c.Run(run)
+func (_c *mockturnSeam_endRescue_Call) RunAndReturn(run func() bool) *mockturnSeam_endRescue_Call {
+	_c.Call.Return(run)
 	return _c
 }
 
@@ -306,6 +317,39 @@ func (_c *mockturnSeam_enqueueFront_Call) Return() *mockturnSeam_enqueueFront_Ca
 }
 
 func (_c *mockturnSeam_enqueueFront_Call) RunAndReturn(run func(input Input)) *mockturnSeam_enqueueFront_Call {
+	_c.Run(run)
+	return _c
+}
+
+// holdReports provides a mock function for the type mockturnSeam
+func (_mock *mockturnSeam) holdReports() {
+	_mock.Called()
+	return
+}
+
+// mockturnSeam_holdReports_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'holdReports'
+type mockturnSeam_holdReports_Call struct {
+	*mock.Call
+}
+
+// holdReports is a helper method to define mock.On call
+func (_e *mockturnSeam_Expecter) holdReports() *mockturnSeam_holdReports_Call {
+	return &mockturnSeam_holdReports_Call{Call: _e.mock.On("holdReports")}
+}
+
+func (_c *mockturnSeam_holdReports_Call) Run(run func()) *mockturnSeam_holdReports_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *mockturnSeam_holdReports_Call) Return() *mockturnSeam_holdReports_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *mockturnSeam_holdReports_Call) RunAndReturn(run func()) *mockturnSeam_holdReports_Call {
 	_c.Run(run)
 	return _c
 }

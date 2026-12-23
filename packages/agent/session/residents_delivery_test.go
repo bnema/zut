@@ -107,7 +107,8 @@ func TestResidentObserverRetryAndReentry(t *testing.T) {
 				require.True(t, in.HostEvent)
 				require.Equal(t, InputOriginResident, in.Origin)
 				if busy {
-					require.Contains(t, in.Text, "worker evidence")
+					// The wording for a turn it joins travels with the report.
+					require.Contains(t, in.asEvidence, "worker evidence")
 				} else {
 					require.Contains(t, in.Text, "collective outcome")
 				}

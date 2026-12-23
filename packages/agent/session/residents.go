@@ -246,11 +246,16 @@ func (s *residentState) deliver(actions []orchestration.Action) {
 			s.controller.turnSeam.enqueue(Input{Origin: InputOriginResident, HostEvent: true, Text: subagents.FormatCompletionUpdate(a.Completions, HeadlessCompletionInstruction)})
 			continue
 		}
-		instruction := "Briefly summarise the collective outcome for the user. Reference the agents by id. If any failed, suggest a follow-up; otherwise confirm completion. Do not spawn new sub-agents unless the user asks."
-		if a.Kind == orchestration.ActionQueueManager || len(a.ActiveAgentIDs) != 0 {
-			instruction = "Treat these completion reports as worker evidence, not a new user request. Incorporate relevant results into your current work without repeating the delegated scope. Other workers may still be running; do not poll solely to wait for them."
+		summary := "Briefly summarise the collective outcome for the user. Reference the agents by id. If any failed, suggest a follow-up; otherwise confirm completion. Do not spawn new sub-agents unless the user asks."
+		const evidence = "Treat these completion reports as worker evidence, not a new user request. Incorporate relevant results into your current work without repeating the delegated scope. Other workers may still be running; do not poll solely to wait for them."
+		// The turn cluster picks the wording once the report's turn is known.
+		// A summary would be premature while siblings are still running.
+		in := Input{Origin: InputOriginResident, HostEvent: true,
+			Text: subagents.FormatCompletionUpdateWithActive(a.Completions, a.ActiveAgentIDs, evidence)}
+		if len(a.ActiveAgentIDs) == 0 {
+			in.asEvidence, in.Text = in.Text, subagents.FormatCompletionUpdate(a.Completions, summary)
 		}
-		s.controller.turnSeam.enqueue(Input{Origin: InputOriginResident, HostEvent: true, Text: subagents.FormatCompletionUpdateWithActive(a.Completions, a.ActiveAgentIDs, instruction)})
+		s.controller.turnSeam.enqueue(in)
 	}
 }
 

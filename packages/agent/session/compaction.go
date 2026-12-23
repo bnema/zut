@@ -121,6 +121,7 @@ func (c *Controller) beginCompact(next *Input) error {
 		}()
 		target := ag
 		summary, err := target.Compact(ctx, compactTail(target), nil)
+		declined := false
 		if err != nil && ctx.Err() == nil && rescueEligible(err) {
 			aborted := false
 			_ = c.call(context.Background(), func() {
@@ -134,10 +135,10 @@ func (c *Controller) beginCompact(next *Input) error {
 				cause := err
 				if replacement, err = c.rescue(ctx, cause); errors.Is(err, tools.ErrQuestionsDeclined) {
 					// A declined rescue is a cancel: the compaction error stands.
-					err = cause
+					declined, err = true, cause
 				}
 			}
-			if !aborted && err == nil {
+			if !aborted && err == nil && ctx.Err() == nil {
 				target = replacement
 				summary, err = target.Compact(ctx, compactTail(target), nil)
 			}
@@ -145,7 +146,35 @@ func (c *Controller) beginCompact(next *Input) error {
 		_ = c.call(context.Background(), func() {
 			aborted, rescuing := c.compact.aborted, c.compact.rescuing
 			c.compact.busy, c.compact.aborted, c.compact.cancel, c.compact.rescuing = false, false, nil, false
-			c.publishTurnInfo()
+			// With a triggering prompt, publish only once it has started or
+			// been requeued: an idle state with an empty queue in between
+			// would end a headless run before the model saw the prompt.
+			if next == nil {
+				c.publishTurnInfo()
+			} else {
+				defer c.publishTurnInfo()
+			}
+			// A report alone never starts a turn once the user stopped the
+			// compaction; it waits for input.
+			reportTrigger := next != nil && residentReport(next.HostEvent, next.Origin)
+			// stopped requeues the trigger and holds reports after the user
+			// stopped the compaction or declined its rescue.
+			stopped := func(drain bool) {
+				// The user stopped compaction, not the prompt: it runs first
+				// and must not immediately re-trigger the compaction.
+				if next != nil {
+					c.compact.skipOnce = true
+					c.turnSeam.enqueueFront(*next)
+				}
+				c.turnSeam.holdReports()
+				if drain {
+					c.turnSeam.drainQueued()
+				}
+				// Nothing started: the one-shot bypass must not linger.
+				if reportTrigger && !c.turnSeam.isBusy() {
+					c.compact.skipOnce = false
+				}
+			}
 			duration := c.deps.Clock().Sub(started)
 			switch {
 			case aborted:
@@ -162,17 +191,10 @@ func (c *Controller) beginCompact(next *Input) error {
 					target.RestoreMessages(before)
 				}
 				c.publish(EvCompaction, CompactionEvent{Phase: "failed"})
-				// The user aborted compaction, not the prompt: it runs first
-				// and must not immediately re-trigger the aborted compaction.
-				if next != nil {
-					c.compact.skipOnce = true
-					c.turnSeam.enqueueFront(*next)
-				}
 				// Aborting a rescue prompt means the model is unusable: hold
 				// the queue for the user instead of retrying on it.
-				if !rescuing {
-					c.turnSeam.drainQueued()
-				} else {
+				stopped(!rescuing)
+				if rescuing {
 					c.publish(EvNote, NoteEvent{Note: Note{Level: "info", Text: "queued prompts held; they run on your next message"}})
 				}
 				return
@@ -185,6 +207,13 @@ func (c *Controller) beginCompact(next *Input) error {
 				}
 				c.publish(EvCompaction, CompactionEvent{Phase: "done", Summary: summary})
 				c.publish(EvMessagesReplaced, MessagesReplacedEvent{})
+			}
+			if declined {
+				if reportTrigger {
+					stopped(true)
+					return
+				}
+				c.turnSeam.holdReports()
 			}
 			// The triggering prompt survives success and failure alike. Input
 			// typed during compaction steers it instead of waiting for its end.
@@ -223,7 +252,10 @@ func (c *Controller) rescueTurn(cause error, retry Input) {
 		}()
 		_, err := c.rescue(ctx, cause)
 		_ = c.call(context.Background(), func() {
-			c.turnSeam.endRescue()
+			// An abort can land after the model was chosen.
+			if c.turnSeam.endRescue() && err == nil {
+				err = errors.New("turn cancelled")
+			}
 			if err == nil {
 				// Input typed during the rescue steers the retry.
 				err = c.turnSeam.startTurnSteeringQueued(retry)
@@ -232,6 +264,8 @@ func (c *Controller) rescueTurn(cause error, retry Input) {
 				// A declined rescue is a cancel: the original turn error stands.
 				if !errors.Is(err, tools.ErrQuestionsDeclined) {
 					c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: "rescue failed: " + err.Error()}})
+				} else {
+					c.turnSeam.holdReports()
 				}
 				// A failed rescue must not strand input queued behind the failed
 				// turn; a started queued turn reports its own end instead.
@@ -292,7 +326,10 @@ func (c *Controller) rescue(ctx context.Context, cause error) (*core.Agent, erro
 	if replacement == nil {
 		return nil, errors.New("rescue builder returned nil")
 	}
-	if e := c.call(ctx, func() {
+	// A built agent is always adopted, even after Esc: building it already
+	// made it the one the host persists from. An abort only cancels what
+	// would have run on it.
+	if e := c.call(context.WithoutCancel(ctx), func() {
 		c.replaceAgent(replacement)
 		if err = c.settings.replaceErr; err != nil {
 			return

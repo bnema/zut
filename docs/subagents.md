@@ -37,7 +37,7 @@ One tool with five `action` values. Gate per action with `--tools subagent:<acti
 | `interrupt` | `agent_id` | Cancels the running turn, keeping the child live with its transcript |
 | `stop` | `agent_id` | Stops a live child (and cleans an idle successful temporary worktree) |
 
-- Unwaited completions arrive via host completion updates (in interactive mode they slide into the active turn or start a new turn when idle). Do not poll `status` in a loop.
+- Unwaited completions arrive via host completion updates (in interactive mode they slide into the active turn or start a new turn when idle). If the turn is aborted or fails, pending reports wait for the next turn; changing directory discards them. Do not poll `status` in a loop.
 - `required: true` creates a durable obligation that stays unresolved until an explicit successful completion.
 
 ## Interactive management (`/subagents`)
