@@ -58,6 +58,14 @@ Every action has a `timeout_ms` budget (default 30,000 ms, max 120,000 ms):
 
 Disable per run with `--no-lsp`, or select explicitly with `--tools lsp`. Toggle persistently in `/settings` (`lsp_enabled`, `subagent_lsp_enabled`).
 
+## Server lifecycle
+
+- A language server starts on first use and is reused until it has been idle for `idleTimeoutSeconds`.
+- A server that exits is replaced on the next call, and the documents it had open are sent to the new one. Until then `status` shows it as `stopped` with the reason.
+- A server that accepts no input for 30 seconds is killed. A call whose own timeout ends earlier returns without killing it.
+- A start fails when the server exits during initialization or does not finish it within 12 seconds. `status` then shows `error`, or `missing` when the command cannot be found. A call that is cancelled or reaches its own timeout during a start does not count as a failure.
+- After three failures in a row (failed starts, or stops within a minute of starting), the server is not started again until `reload`.
+
 ## Diagnostics & safety
 
 - Diagnostics are deduplicated, severity-sorted, and capped (50 per query; 8 items / 2s budget attached automatically after `write`, `edit`, `ast` rewrites, LSP `rename`, and applied `code_actions`).

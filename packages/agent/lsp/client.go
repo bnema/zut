@@ -50,6 +50,8 @@ type ClientOptions struct {
 	OnLog                 func(string)
 	OnProgress            func(string, json.RawMessage)
 	ApplyEdit             func(WorkspaceEdit) error
+	// WriteTimeout overrides DefaultWriteTimeout.
+	WriteTimeout time.Duration
 }
 
 // Client is one stdio JSON-RPC LSP process. A Client is safe for concurrent
@@ -64,7 +66,8 @@ type Client struct {
 	stdout  io.ReadCloser
 	stderr  io.ReadCloser
 
-	writeMu     sync.Mutex
+	writes      chan writeRequest
+	syncing     chan struct{} // held while the manager syncs one document
 	applyEditMu sync.Mutex
 	mu          sync.Mutex
 	pending     map[int64]chan rpcResponse
@@ -142,8 +145,9 @@ func NewClientWithOptions(spec ServerConfig, root string, options ClientOptions)
 		Spec: spec, Root: root, Command: command, cmd: cmd, guard: guard,
 		stdin: stdin, stdout: stdout, stderr: stderr,
 		pending: make(map[int64]chan rpcResponse), done: make(chan struct{}),
-		options: options, docs: make(map[string]int),
+		options: options, docs: make(map[string]int), writes: make(chan writeRequest), syncing: make(chan struct{}, 1),
 	}
+	go c.writeLoop()
 	go c.readLoop()
 	go c.stderrLoop()
 	return c, nil
@@ -196,7 +200,7 @@ func (c *Client) Initialize(ctx context.Context) error {
 		c.caps = append(c.caps[:0], response.Capabilities...)
 		c.capMu.Unlock()
 	}
-	if err := c.Notify("initialized", map[string]any{}); err != nil {
+	if err := c.notify(ctx, "initialized", map[string]any{}); err != nil {
 		return err
 	}
 	return nil
@@ -223,11 +227,25 @@ func (c *Client) Request(ctx context.Context, method string, params any) (json.R
 	}
 	c.pending[id] = responseCh
 	c.mu.Unlock()
-	request := map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
-	if err := c.send(request); err != nil {
+	forget := func() {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
+	}
+	// Announced without waiting: the caller is leaving and the pipe may be full.
+	cancelRemote := func() {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), c.writeTimeout())
+			defer cancel()
+			_, _ = c.send(ctx, notification("$/cancelRequest", map[string]any{"id": id}))
+		}()
+	}
+	request := map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
+	if sent, err := c.send(ctx, request); err != nil {
+		forget()
+		if sent && ctx.Err() != nil {
+			cancelRemote()
+		}
 		return nil, err
 	}
 	select {
@@ -237,10 +255,8 @@ func (c *Client) Request(ctx context.Context, method string, params any) (json.R
 		}
 		return response.Result, nil
 	case <-ctx.Done():
-		c.mu.Lock()
-		delete(c.pending, id)
-		c.mu.Unlock()
-		_ = c.Notify("$/cancelRequest", map[string]any{"id": id})
+		forget()
+		cancelRemote()
 		return nil, ctx.Err()
 	case <-c.done:
 		return nil, c.processError()
@@ -249,59 +265,140 @@ func (c *Client) Request(ctx context.Context, method string, params any) (json.R
 
 // Notify sends a JSON-RPC notification.
 func (c *Client) Notify(method string, params any) error {
-	return c.send(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
+	return c.notify(context.Background(), method, params)
 }
 
-func (c *Client) send(message any) error {
-	payload, err := json.Marshal(message)
-	if err != nil {
-		return err
+func (c *Client) notify(ctx context.Context, method string, params any) error {
+	_, err := c.send(ctx, notification(method, params))
+	return err
+}
+
+func notification(method string, params any) map[string]any {
+	return map[string]any{"jsonrpc": "2.0", "method": method, "params": params}
+}
+
+// DefaultWriteTimeout is how long a server may take to accept one message
+// before it is considered wedged and killed.
+const DefaultWriteTimeout = 30 * time.Second
+
+type writeRequest struct {
+	payload []byte
+	result  chan error
+}
+
+func (c *Client) writeTimeout() time.Duration {
+	if c.options.WriteTimeout > 0 {
+		return c.options.WriteTimeout
 	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
+	return DefaultWriteTimeout
+}
+
+// writeLoop owns the server's stdin, so a caller can stop waiting without
+// cutting a message in half.
+func (c *Client) writeLoop() {
+	for {
+		select {
+		case <-c.done:
+			return
+		case request := <-c.writes:
+			stalled := time.AfterFunc(c.writeTimeout(), func() {
+				c.fail(fmt.Sprintf("server accepted no input for %s", c.writeTimeout()))
+			})
+			err := WriteMessage(c.stdin, request.payload)
+			stalled.Stop()
+			if err != nil {
+				// Part of the message may be on the wire.
+				c.fail("write: " + err.Error())
+				err = fmt.Errorf("write LSP message: %w", err)
+			}
+			request.result <- err
+		}
+	}
+}
+
+// fail kills a server whose input can no longer be used, which also releases
+// a blocked write.
+func (c *Client) fail(reason string) {
 	c.mu.Lock()
 	closed := c.closed
 	c.mu.Unlock()
 	if closed {
-		return errors.New("LSP client is closed")
+		return
 	}
-	if err := WriteMessage(c.stdin, payload); err != nil {
-		return fmt.Errorf("write LSP message: %w", err)
-	}
-	return nil
+	c.readErr.CompareAndSwap(nil, reason)
+	c.signalDone()
+	c.guard.Terminate(true)
+	_ = c.stdin.Close()
 }
 
-// DidOpen publishes a complete document. Callers which already opened the URI
-// should use DidChange for subsequent full-content updates.
-func (c *Client) DidOpen(path, languageID, text string) error {
+// dead reports that the server can no longer serve requests.
+func (c *Client) dead() bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// send hands one message to the writer and waits until it is written or ctx
+// ends. sent reports that the writer took it: it is then still delivered.
+func (c *Client) send(ctx context.Context, message any) (sent bool, err error) {
+	payload, err := json.Marshal(message)
+	if err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	request := writeRequest{payload: payload, result: make(chan error, 1)}
+	select {
+	case c.writes <- request:
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-c.done:
+		return false, c.processError()
+	}
+	select {
+	case err := <-request.result:
+		return true, err
+	case <-ctx.Done():
+		return true, ctx.Err()
+	case <-c.done:
+		select {
+		case err := <-request.result:
+			return true, err
+		default:
+			return true, c.processError()
+		}
+	}
+}
+
+// DidOpen publishes a complete document. For a URI the server already has, it
+// sends a full-content change instead, which avoids version/range drift between
+// zut and servers that use different incremental-sync policies.
+func (c *Client) DidOpen(ctx context.Context, path, languageID, text string) error {
 	uri, err := pathToURI(path)
 	if err != nil {
 		return err
 	}
 	version, alreadyOpen := c.nextDocumentVersion(uri)
 	if alreadyOpen {
-		return c.Notify("textDocument/didChange", map[string]any{
+		return c.notify(ctx, "textDocument/didChange", map[string]any{
 			"textDocument":   map[string]any{"uri": uri, "version": version},
 			"contentChanges": []map[string]any{{"text": text}},
 		})
 	}
-	return c.Notify("textDocument/didOpen", map[string]any{
+	sent, err := c.send(ctx, notification("textDocument/didOpen", map[string]any{
 		"textDocument": map[string]any{"uri": uri, "languageId": languageID, "version": version, "text": text},
-	})
-}
-
-// DidChange sends a full-content change, which avoids version/range drift
-// between zut and servers that use different incremental-sync policies.
-func (c *Client) DidChange(path, text string) error {
-	uri, err := pathToURI(path)
-	if err != nil {
-		return err
+	}))
+	if !sent && err != nil {
+		// The server never saw it, so the next call must open it again.
+		c.docsMu.Lock()
+		delete(c.docs, uri)
+		c.docsMu.Unlock()
 	}
-	version, _ := c.nextDocumentVersion(uri)
-	return c.Notify("textDocument/didChange", map[string]any{
-		"textDocument":   map[string]any{"uri": uri, "version": version},
-		"contentChanges": []map[string]any{{"text": text}},
-	})
+	return err
 }
 
 func (c *Client) nextDocumentVersion(uri string) (int, bool) {
@@ -318,7 +415,7 @@ func (c *Client) nextDocumentVersion(uri string) (int, bool) {
 	return version, alreadyOpen
 }
 
-func (c *Client) DidSave(path, text string) error {
+func (c *Client) DidSave(ctx context.Context, path, text string) error {
 	uri, err := pathToURI(path)
 	if err != nil {
 		return err
@@ -327,7 +424,7 @@ func (c *Client) DidSave(path, text string) error {
 	if text != "" {
 		params["text"] = text
 	}
-	return c.Notify("textDocument/didSave", params)
+	return c.notify(ctx, "textDocument/didSave", params)
 }
 
 func (c *Client) readLoop() {
@@ -344,7 +441,10 @@ func (c *Client) readLoop() {
 		}
 		var envelope rpcEnvelope
 		if err := json.Unmarshal(payload, &envelope); err != nil {
-			c.readErr.Store(fmt.Sprintf("decode LSP message: %v", err))
+			// The server is still running, so this is not why it stops.
+			if c.options.OnLog != nil {
+				c.options.OnLog(fmt.Sprintf("decode LSP message: %v", err))
+			}
 			continue
 		}
 		if envelope.Method == "" && len(envelope.ID) > 0 {
@@ -478,7 +578,8 @@ func (c *Client) respond(id json.RawMessage, result any, rpcErr *rpcError) error
 	} else {
 		message["result"] = result
 	}
-	return c.send(message)
+	_, err := c.send(context.Background(), message)
+	return err
 }
 
 func (c *Client) handleDiagnostics(params json.RawMessage) {
@@ -548,18 +649,14 @@ func (c *Client) Close() error {
 		if c.cmd.ProcessState == nil {
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 			_, _ = c.Request(shutdownCtx, "shutdown", nil)
+			_ = c.notify(shutdownCtx, "exit", nil)
 			cancel()
-			_ = c.Notify("exit", nil)
 		}
-		// Serialize the closed transition with send so a writer that has
-		// passed its closed check cannot race stdin.Close.
-		c.writeMu.Lock()
 		c.mu.Lock()
 		c.closed = true
 		c.mu.Unlock()
 		c.signalDone()
-		_ = c.stdin.Close()
-		c.writeMu.Unlock()
+		_ = c.stdin.Close() // also releases a blocked write
 		killed := false
 		exited := make(chan error, 1)
 		go func() {

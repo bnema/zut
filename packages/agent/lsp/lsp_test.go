@@ -22,6 +22,16 @@ func TestFakeLSPProcess(t *testing.T) {
 	if os.Getenv("ZUT_FAKE_LSP") != "1" {
 		return
 	}
+	if starts := os.Getenv("ZUT_FAKE_LSP_STARTS"); starts != "" {
+		f, err := os.OpenFile(starts, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			os.Exit(1)
+		}
+		_, _ = f.WriteString("start\n")
+		_ = f.Close()
+	}
+	var opened []string
+	texts := map[string]string{}
 	reader := bufio.NewReader(os.Stdin)
 	for {
 		payload, err := ReadMessage(reader)
@@ -33,7 +43,41 @@ func TestFakeLSPProcess(t *testing.T) {
 			continue
 		}
 		switch message.Method {
+		case "initialized":
+			if os.Getenv("ZUT_FAKE_LSP_EXIT_AFTER_INIT") == "1" {
+				os.Exit(0)
+			}
+		case "test/exit":
+			os.Exit(0)
+		case "test/stall":
+			// Stop reading until the test opens the gate.
+			_ = WriteMessage(os.Stdout, []byte(`{"jsonrpc":"2.0","method":"window/logMessage","params":{"message":"stalled"}}`))
+			if gate, err := os.Open(os.Getenv("ZUT_FAKE_LSP_GATE")); err == nil {
+				_ = gate.Close()
+			}
+		case "test/garbage":
+			_ = WriteMessage(os.Stdout, []byte("not json"))
+		case "test/text":
+			data, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": message.ID, "result": texts})
+			_ = WriteMessage(os.Stdout, data)
+		case "textDocument/didChange":
+			var params struct {
+				TextDocument struct {
+					URI string `json:"uri"`
+				} `json:"textDocument"`
+				ContentChanges []struct {
+					Text string `json:"text"`
+				} `json:"contentChanges"`
+			}
+			_ = json.Unmarshal(message.Params, &params)
+			texts[params.TextDocument.URI] = params.ContentChanges[0].Text
+		case "test/opened":
+			data, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": message.ID, "result": opened})
+			_ = WriteMessage(os.Stdout, data)
 		case "initialize":
+			if os.Getenv("ZUT_FAKE_LSP_EXIT_ON_INIT") == "1" {
+				os.Exit(1)
+			}
 			if os.Getenv("ZUT_FAKE_LSP_HANG_INITIALIZE") == "1" {
 				_ = WriteMessage(os.Stdout, []byte(`{"jsonrpc":"2.0","method":"window/logMessage","params":{"message":"initializing"}}`))
 				continue
@@ -51,10 +95,13 @@ func TestFakeLSPProcess(t *testing.T) {
 		case "textDocument/didOpen":
 			var params struct {
 				TextDocument struct {
-					URI string `json:"uri"`
+					URI  string `json:"uri"`
+					Text string `json:"text"`
 				} `json:"textDocument"`
 			}
 			_ = json.Unmarshal(message.Params, &params)
+			texts[params.TextDocument.URI] = params.TextDocument.Text
+			opened = append(opened, params.TextDocument.URI)
 			response := map[string]any{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": map[string]any{"uri": params.TextDocument.URI, "diagnostics": []any{map[string]any{"range": map[string]any{"start": map[string]int{"line": 0, "character": 0}, "end": map[string]int{"line": 0, "character": 1}}, "severity": 1, "code": "FAKE", "message": "fake problem"}}}}
 			data, _ := json.Marshal(response)
 			_ = WriteMessage(os.Stdout, data)
@@ -100,7 +147,7 @@ func TestClientFakeStdioRPC(t *testing.T) {
 	if err := os.WriteFile(path, []byte("package main\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.DidOpen(path, "go", "package main\n"); err != nil {
+	if err := client.DidOpen(context.Background(), path, "go", "package main\n"); err != nil {
 		t.Fatal(err)
 	}
 	select {

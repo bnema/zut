@@ -55,6 +55,9 @@ type workspace struct {
 	cliDiagnostics map[string][]Diagnostic
 	opened         map[string]map[string]string // server -> path -> content hash
 	surfaced       map[string]map[string]bool   // path -> location-independent diagnostic identities
+	reopen         map[string]map[string]bool   // server -> documents it must be sent again
+	started        map[string]time.Time         // server -> when its process became ready
+	crashes        map[string]int               // server -> consecutive failed starts and early deaths
 	logs           []string
 }
 
@@ -114,7 +117,7 @@ func (m *Manager) workspace(cwd string) (*workspace, error) {
 	if resolved, resolveErr := filepath.EvalSymlinks(cwd); resolveErr == nil {
 		rootReal = resolved
 	}
-	value := &workspace{usage: make(map[string]*clientUsage), retiring: make(map[*Client]bool), cwd: cwd, rootReal: rootReal, config: config, clients: make(map[string]*Client), starting: make(map[string]chan struct{}), statuses: make(map[string]string), errors: make(map[string]string), diagnostics: make(map[string]map[string][]Diagnostic), cliDiagnostics: make(map[string][]Diagnostic), opened: make(map[string]map[string]string), surfaced: make(map[string]map[string]bool)}
+	value := &workspace{usage: make(map[string]*clientUsage), retiring: make(map[*Client]bool), cwd: cwd, rootReal: rootReal, config: config, clients: make(map[string]*Client), starting: make(map[string]chan struct{}), statuses: make(map[string]string), errors: make(map[string]string), diagnostics: make(map[string]map[string][]Diagnostic), cliDiagnostics: make(map[string][]Diagnostic), opened: make(map[string]map[string]string), surfaced: make(map[string]map[string]bool), reopen: make(map[string]map[string]bool), started: make(map[string]time.Time), crashes: make(map[string]int)}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -146,6 +149,7 @@ func (m *Manager) ensureClient(ctx context.Context, ws *workspace, spec ServerCo
 		ctx = context.Background()
 	}
 	for {
+		m.retireDead(ws, spec.ID)
 		m.mu.Lock()
 		if m.closed || m.workspaces[ws.cwd] != ws {
 			m.mu.Unlock()
@@ -154,6 +158,7 @@ func (m *Manager) ensureClient(ctx context.Context, ws *workspace, spec ServerCo
 		if client := ws.clients[spec.ID]; client != nil {
 			ws.usage[spec.ID].inUse++
 			m.mu.Unlock()
+			m.resend(ctx, ws, spec, client)
 			return client, nil
 		}
 		if waiting := ws.starting[spec.ID]; waiting != nil {
@@ -164,6 +169,12 @@ func (m *Manager) ensureClient(ctx context.Context, ws *workspace, spec ServerCo
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}
+		}
+		if ws.crashes[spec.ID] >= maxEarlyDeaths {
+			reason := ws.errors[spec.ID]
+			ws.statuses[spec.ID] = "error"
+			m.mu.Unlock()
+			return nil, fmt.Errorf("LSP server %q failed %d times in a row (%s); run lsp reload to try again", spec.ID, maxEarlyDeaths, reason)
 		}
 		starting := make(chan struct{})
 		ws.starting[spec.ID] = starting
@@ -186,6 +197,10 @@ func (m *Manager) ensureClient(ctx context.Context, ws *workspace, spec ServerCo
 		startCtx, cancel := context.WithTimeout(ctx, m.options.RequestTimeout)
 		client, err := NewClientWithContext(startCtx, spec, root, opts)
 		cancel()
+		var resolveErr error
+		if err != nil {
+			_, resolveErr = ResolveCommand(root, spec.Command, m.options.Env)
+		}
 		m.mu.Lock()
 		delete(ws.starting, spec.ID)
 		close(starting)
@@ -200,7 +215,14 @@ func (m *Manager) ensureClient(ctx context.Context, ws *workspace, spec ServerCo
 				m.mu.Unlock()
 				return nil, err
 			}
-			ws.statuses[spec.ID] = "missing"
+			// Exceeding RequestTimeout counts: unlike ctx ending, it is
+			// the server's failure.
+			if resolveErr != nil {
+				ws.statuses[spec.ID] = "missing"
+			} else {
+				ws.statuses[spec.ID] = "error"
+				ws.crashes[spec.ID]++
+			}
 			ws.errors[spec.ID] = err.Error()
 			m.mu.Unlock()
 			return nil, err
@@ -212,10 +234,12 @@ func (m *Manager) ensureClient(ctx context.Context, ws *workspace, spec ServerCo
 		}
 		ws.clients[spec.ID] = client
 		ws.usage[spec.ID] = &clientUsage{inUse: 1, lastUsed: time.Now()}
+		ws.started[spec.ID] = time.Now()
 		m.startSweeperLocked()
 		ws.statuses[spec.ID] = "ready"
 		delete(ws.errors, spec.ID)
 		m.mu.Unlock()
+		m.resend(ctx, ws, spec, client)
 		return client, nil
 	}
 }
@@ -304,7 +328,7 @@ func (m *Manager) Open(ctx context.Context, cwd, path string) error {
 			}
 			continue
 		}
-		clientErr = m.syncDocument(ws, spec, client, path, text)
+		clientErr = m.syncDocument(ctx, ws, spec, client, path, text)
 		if clientErr != nil && err == nil {
 			err = clientErr
 		}
@@ -315,33 +339,59 @@ func (m *Manager) Open(ctx context.Context, cwd, path string) error {
 
 // syncDocument prepares one document on the caller's leased client. The lease
 // must remain held until any request depending on that document completes.
-func (m *Manager) syncDocument(ws *workspace, spec ServerConfig, client *Client, path string, text []byte) error {
-	var clientErr error
+func (m *Manager) syncDocument(ctx context.Context, ws *workspace, spec ServerConfig, client *Client, path string, text []byte) error {
 	hash := contentHash(text)
-	m.mu.Lock()
-	if ws.opened[spec.ID] == nil {
-		ws.opened[spec.ID] = make(map[string]string)
+	// A dead client may be retired while this caller still leases it.
+	record := func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if ws.clients[spec.ID] != client {
+			return
+		}
+		if ws.opened[spec.ID] == nil {
+			ws.opened[spec.ID] = make(map[string]string)
+		}
+		ws.opened[spec.ID][path] = hash
+		delete(ws.reopen[spec.ID], path)
 	}
+	// The server may or may not have received a failed change, so what it was
+	// last sent is unknown: the next sync sends the document again.
+	forget := func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if ws.clients[spec.ID] != client {
+			return
+		}
+		delete(ws.opened[spec.ID], path)
+		if ws.reopen[spec.ID] == nil {
+			ws.reopen[spec.ID] = make(map[string]bool)
+		}
+		ws.reopen[spec.ID][path] = true
+	}
+	// One sync at a time per server: each decides from what the last one sent.
+	select {
+	case client.syncing <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-client.syncing }()
+	m.mu.Lock()
 	old, open := ws.opened[spec.ID][path]
 	m.mu.Unlock()
-	if !open {
-		languageID := spec.LanguageID
-		if languageID == "" {
-			languageID = languageForExtension(filepath.Ext(path))
-		}
-		if clientErr = client.DidOpen(path, languageID, string(text)); clientErr == nil {
-			m.mu.Lock()
-			ws.opened[spec.ID][path] = hash
-			m.mu.Unlock()
-		}
-	} else if old != hash {
-		if clientErr = client.DidChange(path, string(text)); clientErr == nil {
-			m.mu.Lock()
-			ws.opened[spec.ID][path] = hash
-			m.mu.Unlock()
-		}
+	if open && old == hash {
+		return nil
 	}
-	return clientErr
+	languageID := spec.LanguageID
+	if languageID == "" {
+		languageID = languageForExtension(filepath.Ext(path))
+	}
+	// DidOpen sends a change when the server already has the document.
+	if err := client.DidOpen(ctx, path, languageID, string(text)); err != nil {
+		forget()
+		return err
+	}
+	record()
+	return nil
 }
 
 func (m *Manager) Save(ctx context.Context, cwd, path string) error {
@@ -364,7 +414,7 @@ func (m *Manager) Save(ctx context.Context, cwd, path string) error {
 		}
 		client := m.acquireCachedClient(ws, spec.ID)
 		if client != nil {
-			_ = client.DidSave(path, string(text))
+			_ = client.DidSave(ctx, path, string(text))
 			m.releaseClient(ws, spec.ID, client)
 		}
 	}
@@ -521,7 +571,7 @@ func (m *Manager) RequestAll(ctx context.Context, cwd, path, method string, para
 			continue
 		}
 		if path != "" && err == nil {
-			_ = m.syncDocument(ws, spec, client, path, text)
+			_ = m.syncDocument(ctx, ws, spec, client, path, text)
 		}
 		result, requestErr := m.requestWithTimeout(ctx, client, method, params)
 		m.releaseClient(ws, spec.ID, client)
@@ -578,6 +628,9 @@ func (m *Manager) Status(cwd, path string) ([]ServerStatus, error) {
 		if _, resolveErr := ResolveCommand(ws.cwd, spec.Command, m.options.Env); resolveErr != nil {
 			resolveErrors[spec.ID] = resolveErr
 		}
+	}
+	for _, spec := range specs {
+		m.retireDead(ws, spec.ID)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
