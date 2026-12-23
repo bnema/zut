@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/bnema/zut/packages/agent/internal/execpath"
+	"github.com/bnema/zut/packages/internal/filemode"
 )
 
 // ServerConfig describes either a stdio LSP server or a command-line linter.
@@ -410,7 +411,7 @@ func providerIDs(data []byte) map[string]struct{} {
 }
 
 func readConfigFile(path string) (map[string]map[string]json.RawMessage, bool, []byte, error) {
-	data, err := os.ReadFile(path)
+	data, err := filemode.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil, nil
 	}

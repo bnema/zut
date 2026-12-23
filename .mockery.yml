@@ -197,3 +197,9 @@ packages:
             pkgname: session
             filename: tool_mock_test.go
             structname: mockToolLocal
+      Confirmer:
+        config:
+          dir: packages/core
+          pkgname: core
+          filename: confirmer_mock_test.go
+          structname: mockConfirmer

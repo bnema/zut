@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -13,6 +14,32 @@ import (
 
 const codemodeMaxCalls = 200
 
+type cleanupNoticeKey struct{}
+
+// reportCleanup records what a tool could not clean up. It reaches the model
+// even when the codemode program was stopped before reading the call's result,
+// so it must never hold command or server output.
+func reportCleanup(ctx context.Context, notice string) {
+	if hook, ok := ctx.Value(cleanupNoticeKey{}).(func(string)); ok {
+		hook(notice)
+	}
+}
+
+// lateStatus describes a call that ended after the program was stopped. The
+// program never saw its result, so none of its text may be repeated.
+func lateStatus(ended error, data any) string {
+	status := "cancelled"
+	if errors.Is(ended, context.DeadlineExceeded) {
+		status = "timed out"
+	}
+	if values, ok := data.(map[string]any); ok {
+		if code, ok := values["exit_code"].(int); ok && code >= 0 {
+			status += fmt.Sprintf(", exit code %d", code)
+		}
+	}
+	return status
+}
+
 // invoke runs one nested call through the guarded invoker and accounts for it.
 func (b *codemodeBridge) invoke(ctx context.Context, name string, args json.RawMessage) codemodeReply {
 	if b.calls >= codemodeMaxCalls {
@@ -22,7 +49,10 @@ func (b *codemodeBridge) invoke(ctx context.Context, name string, args json.RawM
 		return codemodeFailure("closed", err.Error())
 	}
 	b.calls++
-	callCtx, trial := core.WithNestedCheck(ctx, b.checkExecution), 0
+	var notices []string
+	callCtx := context.WithValue(ctx, cleanupNoticeKey{}, func(notice string) { notices = append(notices, notice) })
+	trial := 0
+	callCtx = core.WithNestedCheck(callCtx, b.checkExecution)
 	if b.trial != nil {
 		trial = b.trial.id
 		callCtx = context.WithValue(callCtx, mutationHookKey{}, b.trial.capture)
@@ -33,6 +63,12 @@ func (b *codemodeBridge) invoke(ctx context.Context, name string, args json.RawM
 		b.trial.settle()
 	}
 	text := codemodeText(out.Result.Content)
+	if ended := ctx.Err(); ended != nil {
+		if out.Result.IsError {
+			b.unseen = append(b.unseen, "nested call ended after the program stopped: "+name+": "+lateStatus(ended, out.Result.Data))
+		}
+		b.unseen = append(b.unseen, notices...)
+	}
 	if out.Denied {
 		b.denied++
 		return codemodeFailure("denied", text)

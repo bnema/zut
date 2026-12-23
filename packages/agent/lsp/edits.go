@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/bnema/zut/packages/internal/filemode"
 )
 
 const maxWorkspaceEditFileBytes = 8 * 1024 * 1024
@@ -144,7 +146,7 @@ func prepareTextEdits(path string, edits []TextEdit) ([]byte, os.FileMode, error
 	if info.Size() > maxWorkspaceEditFileBytes {
 		return nil, 0, fmt.Errorf("file is larger than %d bytes", maxWorkspaceEditFileBytes)
 	}
-	data, err := os.ReadFile(path)
+	data, err := filemode.ReadFile(path)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,7 +30,8 @@ const (
 	worktreeRepoSlugMaxLen   = 40
 )
 
-var createWorktreeOperationMu sync.Mutex
+// A channel rather than a mutex, so that waiting honors the call's context.
+var createWorktreeOperation = make(chan struct{}, 1)
 
 // CreateWorktreeTool creates a persistent branch checkout. An unconfigured
 // repository checks out under a stable per-repository directory beneath
@@ -100,8 +102,15 @@ func (t *CreateWorktreeTool) Execute(ctx context.Context, raw json.RawMessage, p
 		return core.ToolResult{}, fmt.Errorf("tool create_worktree: session env not set")
 	}
 	ctx = withToolEnv(ctx, t.Env)
-	createWorktreeOperationMu.Lock()
-	defer createWorktreeOperationMu.Unlock()
+	select {
+	case createWorktreeOperation <- struct{}{}:
+	case <-ctx.Done():
+		return core.ToolResult{}, ctx.Err()
+	}
+	defer func() { <-createWorktreeOperation }()
+	if err := ctx.Err(); err != nil {
+		return core.ToolResult{}, err
+	}
 
 	plan, err := t.planForExecute(ctx, raw)
 	if err != nil {
@@ -115,14 +124,24 @@ func executeCreateWorktreePlan(ctx context.Context, plan createWorktreePlan, pro
 	if err != nil {
 		return core.ToolResult{}, fmt.Errorf("create_worktree: inspect worktree directories: %w", err)
 	}
+	branchCreated := false
 	rollback := func(cause error) error {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if err := plan.cleanupFailedCheckout(cleanupCtx); err != nil {
-			cause = fmt.Errorf("%w; cleanup worktree: %v", cause, err)
+		var leftover string
+		if branchCreated {
+			if err := plan.cleanupFailedCheckout(cleanupCtx, ctx.Err() != nil); err != nil {
+				cause = fmt.Errorf("%w; cleanup worktree: %v", cause, err)
+			}
+			leftover = plan.leftovers(cleanupCtx)
 		}
 		if err := removeCreatedWorktreeParents(createdWorktreeParents); err != nil {
 			cause = fmt.Errorf("%w; remove created worktree directories: %v", cause, err)
+		}
+		if leftover != "" {
+			reportCleanup(ctx, "create_worktree: left behind "+leftover)
+			// First, so truncation of a long Git error cannot hide it.
+			cause = fmt.Errorf("create_worktree: left behind %s: %w", leftover, cause)
 		}
 		return cause
 	}
@@ -133,7 +152,26 @@ func executeCreateWorktreePlan(ctx context.Context, plan createWorktreePlan, pro
 	if progress != nil {
 		progress("Creating Git worktree...\n")
 	}
-	if _, err := createWorktreeGitOutput(ctx, plan.repoRoot, "worktree", "add", "-b", plan.branch, plan.worktreePath, plan.base); err != nil {
+	if err := ctx.Err(); err != nil {
+		return core.ToolResult{}, rollback(fmt.Errorf("create_worktree: %w", err))
+	}
+	// The branch is created on its own, and never interrupted, so that a
+	// rollback knows whether this call owns it.
+	branchCtx, cancelBranch := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelBranch()
+	if _, err := createWorktreeGitOutput(branchCtx, plan.repoRoot, "branch", "--no-track", plan.branch, plan.base); err != nil {
+		if branchCtx.Err() != nil {
+			// Git was stopped, so it may or may not have written the ref.
+			notice := fmt.Sprintf("branch %q may have been left behind", plan.branch)
+			reportCleanup(ctx, "create_worktree: "+notice)
+			err = fmt.Errorf("%s: %w", notice, err)
+		}
+		return core.ToolResult{}, rollback(fmt.Errorf("create_worktree: create worktree: branch: %w", err))
+	}
+	branchCreated = true
+	// Git writes the lock reason that cleanup looks for in the user's language.
+	addCtx := withToolEnv(ctx, gitMessagesInC(toolEnv(ctx)))
+	if _, err := createWorktreeGitOutput(addCtx, plan.repoRoot, "worktree", "add", plan.worktreePath, plan.branch); err != nil {
 		return core.ToolResult{}, rollback(fmt.Errorf("create_worktree: create worktree: %w", err))
 	}
 
@@ -534,14 +572,21 @@ func removeCreatedWorktreeParents(parents []string) error {
 	return nil
 }
 
-func (p createWorktreePlan) cleanupFailedCheckout(ctx context.Context) error {
-	registered, err := createWorktreeRegistered(ctx, p.repoRoot, p.worktreePath)
+// cleanupFailedCheckout undoes a checkout whose branch this call created.
+// interrupted reports that our own "worktree add" was stopped, which leaves the
+// worktree locked by Git; only then is the lock overridden.
+func (p createWorktreePlan) cleanupFailedCheckout(ctx context.Context, interrupted bool) error {
+	registered, err := createWorktreeRegistered(ctx, p.repoRoot, p.worktreePath, p.branch, interrupted)
 	if err != nil {
 		return err
 	}
 	var cleanupErr error
 	if registered {
-		if _, err := createWorktreeGitOutput(ctx, p.repoRoot, "worktree", "remove", "--force", p.worktreePath); err != nil {
+		remove := []string{"worktree", "remove", "--force"}
+		if interrupted {
+			remove = append(remove, "--force")
+		}
+		if _, err := createWorktreeGitOutput(ctx, p.repoRoot, append(remove, p.worktreePath)...); err != nil {
 			cleanupErr = fmt.Errorf("remove registered worktree: %w", err)
 		}
 	}
@@ -557,7 +602,23 @@ func (p createWorktreePlan) cleanupFailedCheckout(ctx context.Context) error {
 	return cleanupErr
 }
 
-func createWorktreeRegistered(ctx context.Context, repoRoot, worktreePath string) (bool, error) {
+// leftovers names what a rollback could not remove.
+func (p createWorktreePlan) leftovers(ctx context.Context) string {
+	var left []string
+	registered, err := createWorktreeRegistered(ctx, p.repoRoot, p.worktreePath, p.branch, true)
+	if _, statErr := os.Lstat(p.worktreePath); registered || err != nil || statErr == nil {
+		left = append(left, fmt.Sprintf("worktree path %q", filepath.ToSlash(p.worktreePath)))
+	}
+	if exists, err := createWorktreeBranchExists(ctx, p.repoRoot, p.branch); exists || err != nil {
+		left = append(left, fmt.Sprintf("branch %q", p.branch))
+	}
+	return strings.Join(left, " and ")
+}
+
+// createWorktreeRegistered reports whether worktreePath is a worktree of branch.
+// With interrupted, an entry Git was still initializing, and so names no branch
+// yet, counts too.
+func createWorktreeRegistered(ctx context.Context, repoRoot, worktreePath, branch string, interrupted bool) (bool, error) {
 	output, err := createWorktreeGitOutput(ctx, repoRoot, "worktree", "list", "--porcelain")
 	if err != nil {
 		return false, err
@@ -566,14 +627,20 @@ func createWorktreeRegistered(ctx context.Context, repoRoot, worktreePath string
 	if err != nil {
 		return false, err
 	}
-	for _, line := range strings.Split(output, "\n") {
-		if !strings.HasPrefix(line, "worktree ") {
+	for _, entry := range strings.Split(output, "\n\n") {
+		lines := strings.Split(strings.TrimSpace(entry), "\n")
+		listed, ok := strings.CutPrefix(lines[0], "worktree ")
+		if !ok {
 			continue
 		}
-		path, err := canonicalOrParent(strings.TrimPrefix(line, "worktree "))
-		if err == nil && path == want {
+		if path, err := canonicalOrParent(listed); err != nil || path != want {
+			continue
+		}
+		if slices.Contains(lines, "branch refs/heads/"+branch) {
 			return true, nil
 		}
+		named := slices.ContainsFunc(lines, func(line string) bool { return strings.HasPrefix(line, "branch ") })
+		return interrupted && !named && slices.Contains(lines, "locked initializing"), nil
 	}
 	return false, nil
 }
@@ -651,6 +718,8 @@ func createWorktreeGitOutput(ctx context.Context, dir string, args ...string) (s
 	cmd := exec.CommandContext(ctx, git, cmdArgs...)
 	cmd.Env = createWorktreeGitEnv(env)
 	setProcessGroup(cmd)
+	// A hook can leave a process holding the output pipes.
+	cmd.WaitDelay = bashProcessWaitDelay
 
 	var stdout, output cappedGitOutput
 	cmd.Stdout = io.MultiWriter(&stdout, &output)
@@ -671,6 +740,10 @@ func createWorktreeGitOutput(ctx context.Context, dir string, args ...string) (s
 	waitErr := cmd.Wait()
 	close(watchDone)
 	<-watchStopped
+	// Git itself succeeded; only a leftover process kept the pipes open.
+	if errors.Is(waitErr, exec.ErrWaitDelay) && ctx.Err() == nil {
+		waitErr = nil
+	}
 	if waitErr != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
@@ -710,6 +783,31 @@ func (b *cappedGitOutput) String() string {
 		output += "\n... [git output truncated]"
 	}
 	return output
+}
+
+// gitMessagesInC returns env with untranslated messages. The other locale
+// categories stay as they were: checkout filters inherit them.
+func gitMessagesInC(env []string) []string {
+	all := ""
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, "LC_ALL="); ok {
+			all = value
+		}
+	}
+	out := make([]string, 0, len(env)+2)
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		// LC_ALL overrides LC_MESSAGES, so its value moves to LANG, which the
+		// other categories fall back to once they are removed.
+		if key == "LC_MESSAGES" || all != "" && (key == "LANG" || strings.HasPrefix(key, "LC_")) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	if all != "" {
+		out = append(out, "LANG="+all)
+	}
+	return append(out, "LC_MESSAGES=C")
 }
 
 func createWorktreeGitEnv(base []string) []string {

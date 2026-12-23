@@ -1,6 +1,7 @@
 package extensions
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -283,7 +284,7 @@ func (m *Manager) interceptSubsFor(event string) []*Extension {
 
 // askIntercept sends one EventInterceptFromHost to ext and waits for
 // the reply, a timeout, or context cancellation. Returns a typed
-// result. Never blocks for longer than interceptTimeout.
+// result. Never blocks for longer than the intercept timeout.
 func (m *Manager) askIntercept(ctx context.Context, ext *Extension, payload extproto.EventInterceptFromHost) InterceptResult {
 	id := newCorrelationID()
 	ch := make(chan extproto.EventInterceptResponseFromExt, 1)
@@ -317,7 +318,7 @@ func (m *Manager) askIntercept(ctx context.Context, ext *Extension, payload extp
 			ReplaceText:  resp.ReplaceText,
 			Context:      resp.Context,
 		}
-	case <-time.After(interceptTimeout):
+	case <-time.After(cmp.Or(m.interceptTimeout, interceptTimeout)):
 		ext.mu.Lock()
 		delete(ext.pendingIntercept, id)
 		ext.mu.Unlock()

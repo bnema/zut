@@ -277,6 +277,9 @@ type Manager struct {
 	// onStartup, when set, receives per-extension startup timings.
 	onStartup func(name, phase string, d time.Duration, err error)
 
+	// interceptTimeout overrides the default interceptor deadline.
+	interceptTimeout time.Duration
+
 	// activeSession is replayed to extensions loaded after the current
 	// session was opened, such as after /reload-ext.
 	activeSession *sessionEventState
@@ -320,6 +323,12 @@ func WithEnv(env []string) Option {
 // (manifest + process start + hello) and "ready" (WaitForReady wait).
 func WithStartupObserver(fn func(name, phase string, d time.Duration, err error)) Option {
 	return func(m *Manager) { m.onStartup = fn }
+}
+
+// WithInterceptTimeout overrides how long an interceptor may take to answer
+// before the call is allowed.
+func WithInterceptTimeout(d time.Duration) Option {
+	return func(m *Manager) { m.interceptTimeout = d }
 }
 
 // WithCWD sets the child working directory instead of the extension install directory.

@@ -1,7 +1,9 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 )
@@ -86,6 +88,22 @@ type ToolCallConfirmer interface {
 	ConfirmToolCall(call ToolCallConfirmation) ConfirmDecision
 }
 
+// ContextToolCallConfirmer is optionally implemented by confirmation UIs that
+// can withdraw a prompt. When ctx ends they must stop waiting, remove the
+// prompt, and refuse the call.
+type ContextToolCallConfirmer interface {
+	ConfirmToolCallContext(ctx context.Context, call ToolCallConfirmation) ConfirmDecision
+}
+
+// ConfirmationWithdrawnReason says why a call was refused when its context
+// ended before it was approved.
+func ConfirmationWithdrawnReason(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "tool call refused: it timed out before it was approved"
+	}
+	return "tool call refused: it was cancelled before it was approved"
+}
+
 // ConfirmGate wraps a Confirmer with session-scoped memory for the
 // "allow, always" decisions. Once the user picks RememberTool on a
 // given confirmation key (the tool name, or a finer per-action key when
@@ -126,6 +144,16 @@ func (g *ConfirmGate) Check(toolName, preview string) (bool, string, json.RawMes
 // CheckToolCall behaves like Check and additionally gives rich confirmation
 // UIs the call ID and side-effect-free preview content.
 func (g *ConfirmGate) CheckToolCall(call ToolCallConfirmation) (bool, string, json.RawMessage) {
+	return g.CheckToolCallContext(context.Background(), call)
+}
+
+// CheckToolCallContext is CheckToolCall for a call that can end while the
+// prompt is open. An ended call is refused and grants nothing, whatever the
+// answer. Only a ContextToolCallConfirmer also stops waiting.
+func (g *ConfirmGate) CheckToolCallContext(ctx context.Context, call ToolCallConfirmation) (bool, string, json.RawMessage) {
+	if err := ctx.Err(); err != nil {
+		return false, ConfirmationWithdrawnReason(err), nil
+	}
 	if g == nil {
 		return true, "", nil
 	}
@@ -145,10 +173,20 @@ func (g *ConfirmGate) CheckToolCall(call ToolCallConfirmation) (bool, string, js
 	}
 
 	var decision ConfirmDecision
-	if detailed, ok := inner.(ToolCallConfirmer); ok {
+	if withdrawable, ok := inner.(ContextToolCallConfirmer); ok {
+		decision = withdrawable.ConfirmToolCallContext(ctx, call)
+	} else if detailed, ok := inner.(ToolCallConfirmer); ok {
 		decision = detailed.ConfirmToolCall(call)
 	} else {
 		decision = inner.Confirm(call.Name, call.Summary)
+	}
+
+	if err := ctx.Err(); err != nil {
+		reason := strings.TrimSpace(decision.Reason)
+		if decision.Allow || reason == "" {
+			reason = ConfirmationWithdrawnReason(err)
+		}
+		return false, reason, nil
 	}
 
 	g.mu.Lock()

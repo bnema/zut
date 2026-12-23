@@ -5,9 +5,10 @@
 package ignore
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/bnema/zut/packages/internal/filemode"
 )
 
 // Gitignore is a minimal .gitignore matcher. It supports the common
@@ -30,7 +31,7 @@ type rule struct {
 // Load reads the .gitignore at the root directory. A missing or
 // unreadable file yields an empty matcher that ignores nothing.
 func Load(root string) *Gitignore {
-	data, err := os.ReadFile(filepath.Join(root, ".gitignore"))
+	data, err := filemode.ReadFile(filepath.Join(root, ".gitignore"))
 	if err != nil {
 		return &Gitignore{}
 	}
@@ -74,7 +75,7 @@ func NewStack(root string) *Stack {
 // kept; pair with Pop when leaving it. A directory with no .gitignore
 // still gets a frame so the push/pop bookkeeping stays balanced.
 func (s *Stack) Push(absDir, relDir string) {
-	data, err := os.ReadFile(filepath.Join(absDir, ".gitignore"))
+	data, err := filemode.ReadFile(filepath.Join(absDir, ".gitignore"))
 	var ig *Gitignore
 	if err != nil {
 		ig = &Gitignore{}

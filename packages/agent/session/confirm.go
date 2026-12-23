@@ -90,10 +90,26 @@ func (c *Controller) waitPending(ctx context.Context, p *pendingEntry) pendingRe
 	case r := <-p.result:
 		return r
 	case <-ctx.Done():
+		reason := ctx.Err().Error()
+		if p.request.Kind == "confirm" {
+			reason = core.ConfirmationWithdrawnReason(ctx.Err())
+		}
 		_ = c.call(context.Background(), func() {
-			c.finishPending(p.request.ID, pendingResult{err: ctx.Err(), decision: core.ConfirmDecision{Reason: ctx.Err().Error()}})
+			if c.confirm.pending[p.request.ID] != nil {
+				c.finishPending(p.request.ID, pendingResult{err: ctx.Err(), decision: core.ConfirmDecision{Reason: reason}})
+				return
+			}
+			// Someone resolved it first: keep the reason of a refusal, such
+			// as the one a cancelled turn gives.
+			select {
+			case first := <-p.result:
+				if !first.decision.Allow && first.decision.Reason != "" {
+					reason = first.decision.Reason
+				}
+			default:
+			}
 		})
-		return pendingResult{err: ctx.Err(), decision: core.ConfirmDecision{Reason: ctx.Err().Error()}}
+		return pendingResult{err: ctx.Err(), decision: core.ConfirmDecision{Reason: reason}}
 	case <-c.done:
 		return pendingResult{err: ErrClosed, decision: core.ConfirmDecision{Reason: ErrClosed.Error()}}
 	}
@@ -169,10 +185,19 @@ func (x controllerConfirmer) Confirm(name, preview string) core.ConfirmDecision 
 	return x.ConfirmToolCall(core.ToolCallConfirmation{Name: name, Summary: preview})
 }
 func (x controllerConfirmer) ConfirmToolCall(call core.ToolCallConfirmation) core.ConfirmDecision {
+	return x.ConfirmToolCallContext(context.Background(), call)
+}
+
+// ConfirmToolCallContext withdraws the pending request when ctx ends.
+func (x controllerConfirmer) ConfirmToolCallContext(ctx context.Context, call core.ToolCallConfirmation) core.ConfirmDecision {
 	c := x.c
 	var p *pendingEntry
 	var result core.ConfirmDecision
 	err := c.call(context.Background(), func() {
+		if ended := ctx.Err(); ended != nil {
+			result.Reason = core.ConfirmationWithdrawnReason(ended)
+			return
+		}
 		if c.deps.Extensions != nil {
 			c.deps.Extensions.EmitEvent(extproto.EventFromHost{Event: "tool_confirmation_requested", ToolID: call.ID, ToolName: call.Name, ToolPreview: call.Summary})
 		}
@@ -190,7 +215,7 @@ func (x controllerConfirmer) ConfirmToolCall(call core.ToolCallConfirmation) cor
 	if p == nil {
 		return result
 	}
-	return c.waitPending(context.Background(), p).decision
+	return c.waitPending(ctx, p).decision
 }
 func (c *Controller) confirmer() core.ToolCallConfirmer { return controllerConfirmer{c} }
 

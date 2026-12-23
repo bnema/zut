@@ -8,11 +8,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/bnema/zut/packages/core"
+	"github.com/bnema/zut/packages/internal/filemode"
 	"github.com/bnema/zut/packages/provider"
 )
 
@@ -75,6 +78,10 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 	}
 	if info.IsDir() {
 		return core.ToolResult{}, fmt.Errorf("%s is a directory", shown)
+	}
+	// Opening a pipe or device can block with no way to cancel.
+	if filemode.Blocks(info.Mode()) && !isNullDevice(path, info) {
+		return core.ToolResult{}, fmt.Errorf("%s is not a regular file", shown)
 	}
 
 	// Image handling.
@@ -182,6 +189,16 @@ func (t *ReadTool) Execute(ctx context.Context, raw json.RawMessage, progress fu
 			"total_lines":     len(lines),
 		},
 	}, nil
+}
+
+// isNullDevice reports the one device that is safe to read: it is always empty.
+func isNullDevice(path string, info fs.FileInfo) bool {
+	// Windows resolves the reserved name in every directory.
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Base(path), "NUL")
+	}
+	null, err := os.Stat(os.DevNull)
+	return err == nil && os.SameFile(info, null)
 }
 
 func canonicalResourcePath(path string) string {

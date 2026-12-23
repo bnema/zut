@@ -469,10 +469,14 @@ func (a *sessionAssembly) wireAgentExt(ctx context.Context, ag *core.Agent) *cor
 		return nil
 	}
 	extMgr, gate, noYolo := a.extMgr, a.gate, a.args.NoYolo
-	ag.BeforeToolExecute = func(call provider.ToolCallBlock) (bool, string, json.RawMessage) {
-		r := extMgr.InterceptToolCall(ctx, call.ID, call.Name, call.Arguments)
+	ag.BeforeToolExecuteContext = func(callCtx context.Context, call provider.ToolCallBlock) (bool, string, json.RawMessage) {
+		r := extMgr.InterceptToolCall(callCtx, call.ID, call.Name, call.Arguments)
 		if r.Block {
 			return false, r.Reason, nil
+		}
+		// An interrupted interception reports no block: that is not approval.
+		if err := callCtx.Err(); err != nil {
+			return false, core.ConfirmationWithdrawnReason(err), nil
 		}
 		effectiveArgs := call.Arguments
 		if len(r.ModifiedArgs) > 0 && json.Valid(r.ModifiedArgs) {
@@ -484,7 +488,7 @@ func (a *sessionAssembly) wireAgentExt(ctx context.Context, ag *core.Agent) *cor
 			key := confirmationKeyFor(currentTools, call.Name, effectiveArgs)
 			if tool, err := currentTools.Get(call.Name); err == nil {
 				if previewer, ok := tool.(core.ToolPreviewer); ok {
-					preview, err := previewer.Preview(ctx, effectiveArgs)
+					preview, err := previewer.Preview(callCtx, effectiveArgs)
 					if err != nil {
 						return false, err.Error(), nil
 					}
@@ -498,7 +502,7 @@ func (a *sessionAssembly) wireAgentExt(ctx context.Context, ag *core.Agent) *cor
 					}
 				}
 			}
-			ok, reason, _ := gate.CheckToolCall(core.ToolCallConfirmation{
+			ok, reason, _ := gate.CheckToolCallContext(callCtx, core.ToolCallConfirmation{
 				ID:      call.ID,
 				Name:    call.Name,
 				Key:     key,

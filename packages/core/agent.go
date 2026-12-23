@@ -120,6 +120,13 @@ type Agent struct {
 	// malformed modifiedArgs is ignored.
 	BeforeToolExecute func(call provider.ToolCallBlock) (allowed bool, reason string, modifiedArgs json.RawMessage)
 
+	// BeforeToolExecuteContext is BeforeToolExecute with the context of the
+	// call, which may end before the turn does (a nested call ends with its
+	// parent tool). A hook that blocks must stop waiting and refuse the call
+	// when ctx ends. When both are set both run, this one second on the first
+	// one's rewritten arguments, and either can refuse.
+	BeforeToolExecuteContext func(ctx context.Context, call provider.ToolCallBlock) (allowed bool, reason string, modifiedArgs json.RawMessage)
+
 	// BeforeTurn, if set, is called before each turn's model call.
 	// Returning (allowed=false, reason) aborts the turn; reason is
 	// surfaced as an assistant-like status line. Used for rate-

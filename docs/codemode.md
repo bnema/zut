@@ -34,6 +34,8 @@ zut.result({"go_files": len(r.data)})
 
 ## Limits and access
 
+- A nested confirmation counts against the codemode `timeout`. When the timeout ends, the prompt is withdrawn, the call is refused without running, and no "always allow" choice is kept. Top-level confirmations wait as long as needed.
+- A nested call that fails after the program was stopped is reported by tool name and status only, because the program never printed its output. Built-in tools may add what they could not clean up.
 - Nested calls pass through normal guards and confirmations. `codemode`, `ask_user_question`, `plan`, `rules`, `update_goal`, `schedule`, and `advisor` are not callable; `subagent` allows only `status`, `sessions` only `list` and `tree`.
 - Per run: 200 nested calls (at most 100 kept as steps), 1 MiB of text per call, 256 KiB JSON result, and 50 KiB / 2,000 lines of printed output.
 - Not a sandbox: same host access as `python`. Unavailable while jailed, with restricted permissions, in packaged agents, or under `--orchestrate`.

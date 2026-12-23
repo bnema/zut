@@ -20,6 +20,34 @@ type invokeHooks struct {
 	check    func(Tool, json.RawMessage) error
 	started  func(json.RawMessage)
 	progress func(string)
+	// nested refuses to start a call whose context ended during the guard.
+	nested bool
+}
+
+// guardToolCall runs every configured before-execute hook. Any refusal wins,
+// and a later hook sees the arguments an earlier one rewrote.
+func (a *Agent) guardToolCall(ctx context.Context, call provider.ToolCallBlock) (bool, string, json.RawMessage) {
+	var rewritten json.RawMessage
+	rewrite := func(args json.RawMessage) {
+		if len(args) > 0 && json.Valid(args) {
+			call.Arguments, rewritten = args, args
+		}
+	}
+	if a.BeforeToolExecute != nil {
+		allowed, reason, modified := a.BeforeToolExecute(call)
+		if !allowed {
+			return false, reason, nil
+		}
+		rewrite(modified)
+	}
+	if a.BeforeToolExecuteContext != nil {
+		allowed, reason, modified := a.BeforeToolExecuteContext(ctx, call)
+		if !allowed {
+			return false, reason, nil
+		}
+		rewrite(modified)
+	}
+	return true, "", rewritten
 }
 
 func (a *Agent) invokeTool(ctx context.Context, tc provider.ToolCallBlock, tools Registry, hooks invokeHooks) (res ToolResult, denied bool) {
@@ -54,8 +82,8 @@ func (a *Agent) invokeTool(ctx context.Context, tc provider.ToolCallBlock, tools
 	// error, learns from it, and (typically) proposes a different
 	// action; rewrites are invisible to the model (they apply only
 	// to the execution).
-	if a.BeforeToolExecute != nil {
-		allowed, reason, modified := a.BeforeToolExecute(tc)
+	if a.BeforeToolExecute != nil || a.BeforeToolExecuteContext != nil {
+		allowed, reason, modified := a.guardToolCall(ctx, tc)
 		if !allowed {
 			// A guard or confirmation denial is tracked separately from an
 			// ordinary tool error: a denied invocation must not gain a
@@ -94,6 +122,13 @@ func (a *Agent) invokeTool(ctx context.Context, tc provider.ToolCallBlock, tools
 				IsError: true,
 			}, denied
 		}
+	}
+	// The parent may have timed out or returned while the guard was running.
+	if err := ctx.Err(); err != nil && hooks.nested {
+		return ToolResult{
+			Content: []provider.Content{provider.TextBlock{Text: "aborted: " + err.Error()}},
+			IsError: true,
+		}, denied
 	}
 	if hooks.started != nil {
 		hooks.started(args)
@@ -136,7 +171,7 @@ type NestedOutcome struct {
 }
 
 // NestedInvoker invokes tools without committing nested results. Every nested call
-// goes through BeforeToolExecute (guards, confirmation, and rewrite policy) and
+// goes through the before-execute hook (guards, confirmation, and rewrite policy) and
 // denied tracking.
 // Callers must not retain the invoker beyond the parent Execute call.
 type NestedInvoker interface {
@@ -399,7 +434,8 @@ func (n *nestedInvoker) Invoke(ctx context.Context, name string, args json.RawMe
 	effective := args
 	check, _ := ctx.Value(nestedCheckKey{}).(func(Tool, json.RawMessage) error)
 	result, denied := n.agent.invokeTool(withNestedInvoker(ctx, nil), call, n.tools, invokeHooks{
-		check: check,
+		check:  check,
+		nested: true,
 		// These are the normalized arguments after guard rewrites and empty -> {}.
 		started: func(executed json.RawMessage) {
 			effective = executed

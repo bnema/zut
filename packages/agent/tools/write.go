@@ -62,6 +62,10 @@ func (t *WriteTool) Execute(ctx context.Context, raw json.RawMessage, progress f
 	if err := beforeMutation(ctx, path); err != nil {
 		return core.ToolResult{}, err
 	}
+	// Opening a pipe can block with no way to cancel.
+	if info, err := os.Stat(path); err == nil && info.Mode()&fs.ModeNamedPipe != 0 {
+		return core.ToolResult{}, fmt.Errorf("%s is a named pipe", t.Sandbox.DisplayPath(path, a.Path))
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return core.ToolResult{}, err
 	}

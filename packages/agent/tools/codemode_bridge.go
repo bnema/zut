@@ -33,6 +33,8 @@ type codemodeBridge struct {
 	trials                int
 	trialErrors           []error
 	exception             codemodeException
+	// unseen reports calls that ended after the program was stopped.
+	unseen []string
 }
 
 func newCodemodeBridge(inv core.NestedInvoker, code string) *codemodeBridge {

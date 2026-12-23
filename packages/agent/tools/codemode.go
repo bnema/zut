@@ -161,6 +161,10 @@ func (t *CodemodeTool) Execute(ctx context.Context, raw json.RawMessage, progres
 	if value := bridge.Result(); len(value) > 0 {
 		text += "\nresult: " + string(value)
 	}
+	// The program never saw these replies; say what ended and what was left behind.
+	for _, line := range bridge.unseen {
+		text += "\n" + line
+	}
 	for _, err := range bridge.trialErrors {
 		text += "\n" + err.Error()
 	}

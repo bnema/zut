@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bnema/zut/packages/internal/filemode"
 )
 
 // ManagerOptions controls process and command timeouts.
@@ -313,7 +315,7 @@ func (m *Manager) Open(ctx context.Context, cwd, path string) error {
 	if err != nil {
 		return err
 	}
-	text, err := os.ReadFile(path)
+	text, err := filemode.ReadFile(path)
 	if err != nil {
 		return err
 	}
@@ -404,7 +406,7 @@ func (m *Manager) Save(ctx context.Context, cwd, path string) error {
 	if err != nil {
 		return err
 	}
-	text, err := os.ReadFile(path)
+	text, err := filemode.ReadFile(path)
 	if err != nil {
 		return err
 	}
@@ -556,7 +558,7 @@ func (m *Manager) RequestAll(ctx context.Context, cwd, path, method string, para
 	if path != "" {
 		path, err = absoluteFile(ws.cwd, path)
 		if err == nil {
-			text, err = os.ReadFile(path)
+			text, err = filemode.ReadFile(path)
 		}
 		// Preserve best-effort navigation when the file cannot be read.
 	}
@@ -919,6 +921,7 @@ func relativeFiles(cwd string, files []string) []string {
 	}
 	return out
 }
+
 func absoluteFile(cwd, path string) (string, error) {
 	if path == "" {
 		return "", errors.New("path is required")

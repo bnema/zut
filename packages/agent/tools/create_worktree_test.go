@@ -410,7 +410,7 @@ func TestCreateWorktreeCleanupRemovesPartialCheckoutAndBranch(t *testing.T) {
 		worktreePath: worktreePath,
 	}
 
-	if err := plan.cleanupFailedCheckout(withToolEnv(context.Background(), os.Environ())); err != nil {
+	if err := plan.cleanupFailedCheckout(withToolEnv(context.Background(), os.Environ()), false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(worktreePath); !os.IsNotExist(err) {

@@ -361,6 +361,8 @@ func (t *ASTTool) executable() (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, path, "--version")
+		// Bounds the wait when a child of the probe keeps its output open.
+		configureBashProcess(cmd, nil)
 		cmd.Env = t.Env
 		cmd.Dir = t.CWD
 		output, err := cmd.CombinedOutput()

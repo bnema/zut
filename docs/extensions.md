@@ -92,7 +92,7 @@ One JSON object per line, discriminated by `type`. Request/response frames corre
 | `tool_call` | `id`, `name`, `args` | Model called a registered tool (60s reply timeout unless `interactive: true`) |
 | `tool_cancel` | `id` | Best-effort cancellation for abandoned `tool_call` (opt-in via `"tool_cancel"` capability) |
 | `event` | `event`, payload, optional `session`, `state` | One-way lifecycle notification |
-| `event_intercept` | `id`, `event`, payload | Interceptable gate: `tool_call`, `turn_start`, `assistant_message` |
+| `event_intercept` | `id`, `event`, payload | Interceptable gate: `tool_call`, `turn_start`, `assistant_message`. A `tool_call` that is cancelled or times out while an interceptor is deciding is refused; the interceptor's own timeout still allows it |
 | `panel_key` | `panel_id`, `key`, optional `text` | Keypress while panel is focused |
 | `panel_close` | `panel_id` | User dismissed the panel |
 | `shutdown` | — | Graceful shutdown request |

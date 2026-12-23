@@ -2,9 +2,9 @@ package lsp
 
 import (
 	"context"
-	"io/fs"
-	"os"
 	"time"
+
+	"github.com/bnema/zut/packages/internal/filemode"
 )
 
 const (
@@ -65,14 +65,8 @@ func (m *Manager) resend(ctx context.Context, ws *workspace, spec ServerConfig, 
 		if ctx.Err() != nil || client.dead() {
 			return
 		}
-		// Opening a pipe or device could block past any cancellation.
-		var text []byte
-		info, err := os.Stat(path)
-		blocks := err == nil && info.Mode()&(fs.ModeNamedPipe|fs.ModeSocket|fs.ModeDevice) != 0
-		if err == nil && !blocks {
-			text, err = os.ReadFile(path)
-		}
-		if err != nil || blocks {
+		text, err := filemode.ReadFile(path)
+		if err != nil {
 			m.mu.Lock()
 			delete(ws.reopen[spec.ID], path)
 			m.mu.Unlock()
