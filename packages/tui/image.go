@@ -24,33 +24,54 @@ const (
 	ImageProtocolKitty                       // Kitty graphics protocol
 )
 
-// DetectImageProtocol returns the best inline-image protocol supported
-// by the current terminal, or ImageProtocolNone.
+// ImageProbeUseful reports whether the terminal's answer to
+// SeqQueryKittyGraphics could change the protocol: the environment neither
+// identifies the terminal nor turns images off.
+func ImageProbeUseful() bool {
+	_, unknown := detectImageProtocol()
+	return unknown
+}
+
+// ResolveImageProtocol returns the inline-image protocol of the current
+// terminal, or ImageProtocolNone. kittyConfirmed is the terminal's answer to
+// SeqQueryKittyGraphics; false means it was not asked or did not confirm.
 //
-// The default is to auto-detect: if the terminal advertises iTerm2 or
-// Kitty-graphics support, we use it. The ZUT_INLINE_IMAGES env var
-// overrides the default:
+// The default is to auto-detect from the environment: if the terminal
+// advertises iTerm2 or Kitty-graphics support, we use it. The answer only
+// upgrades a terminal the environment does not know; it never replaces an
+// override, a detected protocol or a deliberate text fallback. The
+// ZUT_INLINE_IMAGES env var overrides the default:
 //
 //	ZUT_INLINE_IMAGES=off         -> force text fallback
 //	ZUT_INLINE_IMAGES=placeholder -> force text fallback (alias for off)
 //	ZUT_INLINE_IMAGES=iterm       -> force iTerm2 protocol
 //	ZUT_INLINE_IMAGES=kitty       -> force Kitty protocol
 //	ZUT_INLINE_IMAGES=auto        -> explicit auto-detect (same as default)
-func DetectImageProtocol() ImageProtocol {
+func ResolveImageProtocol(kittyConfirmed bool) ImageProtocol {
+	protocol, unknown := detectImageProtocol()
+	if unknown && kittyConfirmed {
+		return ImageProtocolKitty
+	}
+	return protocol
+}
+
+// detectImageProtocol applies the override, then auto-detection. unknown means
+// the None result is a lack of information rather than a decision.
+func detectImageProtocol() (protocol ImageProtocol, unknown bool) {
 	switch strings.ToLower(os.Getenv("ZUT_INLINE_IMAGES")) {
 	case "off", "none", "false", "0", "placeholder", "text":
-		return ImageProtocolNone
+		return ImageProtocolNone, false
 	case "iterm", "iterm2":
-		return ImageProtocolITerm2
+		return ImageProtocolITerm2, false
 	case "kitty":
-		return ImageProtocolKitty
+		return ImageProtocolKitty, false
 	}
 	return detectImageProtocolAuto()
 }
 
 // detectImageProtocolAuto returns the best protocol by sniffing the
-// current terminal via env vars. Same detection logic as before.
-func detectImageProtocolAuto() ImageProtocol {
+// current terminal via env vars.
+func detectImageProtocolAuto() (protocol ImageProtocol, unknown bool) {
 	termProgram := os.Getenv("TERM_PROGRAM")
 	term := os.Getenv("TERM")
 	kittyWindow := os.Getenv("KITTY_WINDOW_ID")
@@ -60,17 +81,17 @@ func detectImageProtocolAuto() ImageProtocol {
 	// corresponding image escapes. Default to the text fallback in these
 	// intermediaries. Users can still force a protocol via ZUT_INLINE_IMAGES.
 	if strings.EqualFold(termProgram, "vscode") || os.Getenv("HERDR_ENV") != "" {
-		return ImageProtocolNone
+		return ImageProtocolNone, false
 	}
 
 	if kittyWindow != "" || strings.Contains(term, "kitty") || strings.Contains(term, "ghostty") {
-		return ImageProtocolKitty
+		return ImageProtocolKitty, false
 	}
 	if termProgram == "ghostty" || termProgram == "kitty" {
-		return ImageProtocolKitty
+		return ImageProtocolKitty, false
 	}
 	if termProgram == "WezTerm" {
-		return ImageProtocolITerm2
+		return ImageProtocolITerm2, false
 	}
 	// iTerm2's OSC 1337 inline image rendering is incompatible with
 	// zut's full-screen per-row redraw: subsequent row clears erase
@@ -79,12 +100,13 @@ func detectImageProtocolAuto() ImageProtocol {
 	// and fall back to the text placeholder in iTerm by default. Users
 	// can still force the protocol with ZUT_INLINE_IMAGES=iterm.
 	if termProgram == "iTerm.app" {
-		return ImageProtocolNone
+		return ImageProtocolNone, false
 	}
 	if strings.Contains(strings.ToLower(termProgram), "ghostty") {
-		return ImageProtocolKitty
+		return ImageProtocolKitty, false
 	}
-	return ImageProtocolNone
+	// A dumb terminal or the Linux console cannot draw images: do not ask.
+	return ImageProtocolNone, term != "dumb" && term != "linux"
 }
 
 // RenderInlineImage returns a terminal escape sequence that draws data

@@ -29,6 +29,19 @@ func (k *keyTerminal) ReadByte() (byte, error) {
 	return b, nil
 }
 
+// PeekByteTimeout reads the same stream, as a tty does.
+func (k *keyTerminal) PeekByteTimeout(d time.Duration) (byte, bool, error) {
+	select {
+	case b, ok := <-k.in:
+		if !ok {
+			return 0, false, io.EOF
+		}
+		return b, true, nil
+	case <-time.After(d):
+		return 0, false, nil
+	}
+}
+
 func (k *keyTerminal) send(s string) {
 	for i := 0; i < len(s); i++ {
 		k.in <- s[i]

@@ -418,6 +418,9 @@ type Interactive struct {
 	// with edView; i.fileSuggest itself is owned by the Run goroutine.
 	fileSuggestView *fileSuggester
 	rend            *tui.Renderer
+	// kittyGraphics is set once the terminal answers the graphics query.
+	// Written under mu by the Run goroutine.
+	kittyGraphics bool
 
 	mu sync.Mutex
 	// Turn state below (busy, autoCompacting, goalStatus, cumUsage,
@@ -700,7 +703,7 @@ func NewInteractive(cfg InteractiveConfig) *Interactive {
 		themeWatchEvents:  make(chan themeWatchEvent, 8),
 		view: &tui.View{
 			Theme:                 cfg.Theme,
-			ImageProto:            effectiveImageProtocol(cfg.InlineImagesEnabled),
+			ImageProto:            effectiveImageProtocol(cfg.InlineImagesEnabled, false),
 			CompactUser:           cfg.CompactUser,
 			StartupAgentName:      startupAgentName,
 			StartupContextPaths:   startupContextPaths,
@@ -860,7 +863,14 @@ func (i *Interactive) Run(ctx context.Context) error {
 	// enter the alternate-screen buffer (CSI ?1049h). The renderer emits
 	// chat as normal terminal flow/scrollback and redraws only the live
 	// input/status block on normal typing.
-	_, _ = term.Write([]byte(tui.SeqBracketedPasteOn + tui.SeqEnhancedKeyboardOn + tui.SeqResetScrollRegion + tui.SeqDeleteKittyImages + tui.SeqClearScreenNoHome + tui.SeqClearScrollback + tui.MoveTo(1, 1)))
+	// The graphics query goes before the screen clear, which wipes it on
+	// terminals that print APC strings. The reply waits in the input buffer.
+	probeImages := tui.ImageProbeUseful()
+	graphicsQuery := ""
+	if probeImages {
+		graphicsQuery = tui.SeqQueryKittyGraphics
+	}
+	_, _ = term.Write([]byte(tui.SeqBracketedPasteOn + tui.SeqEnhancedKeyboardOn + tui.SeqResetScrollRegion + tui.SeqDeleteKittyImages + graphicsQuery + tui.SeqClearScreenNoHome + tui.SeqClearScrollback + tui.MoveTo(1, 1)))
 	// Tell the terminal our working directory (OSC 7) so "new tab /
 	// split here" opens in the launch cwd instead of inheriting a stale
 	// directory from an extension subprocess (see issue #38). Harmless
@@ -948,6 +958,10 @@ func (i *Interactive) Run(ctx context.Context) error {
 	appearanceParser := &tui.AppearanceParser{}
 	appearanceParser.SetPendingColors(true)
 	appearanceParser.SetPendingScheme(true)
+	// Ask even when the setting disables images: /settings reports support.
+	if probeImages {
+		appearanceParser.ExpectGraphicsReply()
+	}
 	inputDone := make(chan struct{})
 	go func() {
 		defer close(inputDone)
@@ -1061,6 +1075,9 @@ func (i *Interactive) Run(ctx context.Context) error {
 	profileDirty := false
 	appearanceDeadline := time.Now().Add(500 * time.Millisecond)
 	lastAppearancePoll := time.Now()
+	// Long enough for a slow remote link, without delaying Esc for the whole
+	// session on terminals that never answer.
+	graphicsDeadline := time.Now().Add(5 * time.Second)
 	modeEnableRequested := false
 	notificationsSupported := false
 
@@ -1136,6 +1153,10 @@ func (i *Interactive) Run(ctx context.Context) error {
 			i.invalidate()
 		case event := <-appearanceEvents:
 			switch {
+			case event.Graphics != nil:
+				if event.Graphics.OK {
+					i.confirmKittyGraphics()
+				}
 			case event.Color != nil:
 				switch event.Color.Kind {
 				case 10:
@@ -1249,6 +1270,9 @@ func (i *Interactive) Run(ctx context.Context) error {
 				appearanceParser.SetPendingColors(false)
 				appearanceParser.SetPendingScheme(false)
 				appearanceDeadline = time.Time{}
+			}
+			if !now.Before(graphicsDeadline) {
+				appearanceParser.EndGraphicsLookahead()
 			}
 			if profileDirty {
 				i.applyTerminalProfile(profileCandidate)

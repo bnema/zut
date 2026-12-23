@@ -16,6 +16,23 @@ const (
 	SeqDisableMode2031  = "\x1b[?2031l"
 )
 
+// SeqQueryKittyGraphics is the standard Kitty graphics support query: a 1x1
+// image that is checked but not stored. A supporting terminal replies
+// "ESC _ G i=31;OK ESC \\", or another message after ";" on error. Many other
+// terminals reply nothing.
+const SeqQueryKittyGraphics = "\x1b_Gi=" + kittyQueryID + ",s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\"
+
+const (
+	kittyQueryID = "31"
+	// kittyReplyPrefix follows ESC in a reply to SeqQueryKittyGraphics.
+	kittyReplyPrefix = "_Gi=" + kittyQueryID
+	kittyReplyLimit  = 512
+	replyLookahead   = 50 * time.Millisecond
+	// kittyReplyLookahead applies once "ESC _ G" was read, which typing is
+	// unlikely to produce: a reply split by a slow link is still recognised.
+	kittyReplyLookahead = time.Second
+)
+
 // AppearanceQuery returns the complete profile query used at startup and on a
 // replacement generation. The ANSI palette is requested in one OSC 4 batch.
 func AppearanceQuery() string {
@@ -54,13 +71,17 @@ type ModeReportEvent struct {
 	Status int
 }
 
+// GraphicsEvent is the reply to SeqQueryKittyGraphics.
+type GraphicsEvent struct{ OK bool }
+
 // InputEvent is emitted by the appearance-aware input path. Exactly one field
 // is set. Key bytes that do not form an accepted protocol reply remain keys.
 type InputEvent struct {
-	Key    *Key
-	Scheme *SchemeEvent
-	Color  *ColorEvent
-	Mode   *ModeReportEvent
+	Key      *Key
+	Scheme   *SchemeEvent
+	Color    *ColorEvent
+	Mode     *ModeReportEvent
+	Graphics *GraphicsEvent
 }
 
 // AppearanceParser controls which terminal replies may be consumed. Keeping
@@ -72,6 +93,45 @@ type AppearanceParser struct {
 	pendingColors bool
 	pendingScheme bool
 	notifications bool
+	// pendingGraphics stays set until the reply arrives, however late.
+	// graphicsLookahead only covers the period in which it is likely.
+	pendingGraphics   bool
+	graphicsLookahead bool
+}
+
+// ExpectGraphicsReply permits one reply to SeqQueryKittyGraphics.
+func (p *AppearanceParser) ExpectGraphicsReply() {
+	p.mu.Lock()
+	p.pendingGraphics = true
+	p.graphicsLookahead = true
+	p.mu.Unlock()
+}
+
+// EndGraphicsLookahead stops waiting longer after ESC for the graphics reply.
+// A reply that arrives later is still consumed.
+func (p *AppearanceParser) EndGraphicsLookahead() {
+	p.mu.Lock()
+	p.graphicsLookahead = false
+	p.mu.Unlock()
+}
+
+func (p *AppearanceParser) acceptsGraphics() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.pendingGraphics
+}
+
+func (p *AppearanceParser) awaitsGraphics() bool {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.graphicsLookahead
+}
+
+func (p *AppearanceParser) consumeGraphics() {
+	p.mu.Lock()
+	p.pendingGraphics = false
+	p.graphicsLookahead = false
+	p.mu.Unlock()
 }
 
 func (p *AppearanceParser) SetPendingColors(pending bool) {
@@ -189,7 +249,10 @@ type AppearanceSource struct {
 	parser *AppearanceParser
 	emit   func(InputEvent)
 
-	pending   []byte
+	pending []byte
+	// replay holds bytes given back to be parsed again, from an ESC that may
+	// start a reply. It is read after pending and before the terminal.
+	replay    []byte
 	inPaste   bool
 	pasteTail []byte
 }
@@ -205,19 +268,32 @@ func (s *AppearanceSource) ReadByte() (byte, error) {
 		return b, nil
 	}
 	for {
-		b, err := s.read()
+		b, err := s.readRaw()
 		if err != nil || b != '\x1b' || s.inPaste || s.peek == nil {
 			s.trackPaste(b)
 			return b, err
 		}
 		lookahead := time.Millisecond
-		if s.parser != nil && (s.parser.acceptsColors() || s.parser.acceptsNotifications()) {
-			lookahead = 50 * time.Millisecond
+		if s.parser != nil && (s.parser.acceptsColors() || s.parser.acceptsNotifications() || s.parser.awaitsGraphics()) {
+			lookahead = replyLookahead
 		}
-		next, ok, err := s.peek(lookahead)
+		next, ok, err := s.peekRaw(lookahead)
+		if err == nil && ok && next == '_' && s.parser != nil && s.parser.acceptsGraphics() {
+			consumed, err := s.readGraphicsReply()
+			if err != nil {
+				return 0, err
+			}
+			if consumed {
+				if len(s.pending) > 0 {
+					return s.ReadByte()
+				}
+				continue
+			}
+			return b, nil
+		}
 		if err != nil || !ok || (next != ']' && next != '[') {
 			if ok {
-				s.pending = append(s.pending, next)
+				s.giveBack([]byte{next})
 			}
 			return b, err
 		}
@@ -261,10 +337,112 @@ func (s *AppearanceSource) ReadByte() (byte, error) {
 	}
 }
 
+// readGraphicsReply runs after "ESC _", which is also Alt+underscore. Until
+// the reply prefix is complete every byte is awaited with a timeout (short for
+// the first one, so Alt+underscore is not delayed), so a keypress is never held
+// until the next one; a mismatch gives all bytes back.
+// Once it matches, the reply is dropped whatever its outcome. A truncated reply
+// ends at a silence or a control byte, so it cannot swallow later input.
+func (s *AppearanceSource) readGraphicsReply() (consumed bool, err error) {
+	raw := []byte{'_'}
+	// One byte past the prefix: the separator that ends the image id.
+	for len(raw) <= len(kittyReplyPrefix) {
+		timeout := replyLookahead
+		if len(raw) > 1 {
+			timeout = kittyReplyLookahead
+		}
+		b, ok, err := s.peekRaw(timeout)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			s.giveBack(raw)
+			return false, nil
+		}
+		raw = append(raw, b)
+		var match bool
+		if i := len(raw) - 1; i < len(kittyReplyPrefix) {
+			match = b == kittyReplyPrefix[i]
+		} else {
+			match = b == ';' || b == ','
+		}
+		if !match {
+			s.giveBack(raw)
+			return false, nil
+		}
+	}
+	body := raw[len(kittyReplyPrefix):]
+	for len(body) < kittyReplyLimit {
+		b, ok, err := s.peekRaw(kittyReplyLookahead)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			return true, nil
+		}
+		if b != '\x1b' {
+			if b < 0x20 || b == 0x7f {
+				s.replay = append([]byte{b}, s.replay...)
+				return true, nil
+			}
+			body = append(body, b)
+			continue
+		}
+		next, ok, err := s.peekRaw(kittyReplyLookahead)
+		if err != nil {
+			return false, err
+		}
+		if !ok {
+			// Nothing completes the terminator: this ESC is a keypress.
+			s.pending = append(s.pending, b)
+			return true, nil
+		}
+		if next != '\\' {
+			// Truncated reply: what follows is other input.
+			s.replay = append([]byte{b, next}, s.replay...)
+			return true, nil
+		}
+		_, message, _ := bytes.Cut(body, []byte(";"))
+		s.parser.consumeGraphics()
+		s.emit(InputEvent{Graphics: &GraphicsEvent{OK: string(message) == "OK"}})
+		return true, nil
+	}
+	return true, nil
+}
+
+func (s *AppearanceSource) readRaw() (byte, error) {
+	if len(s.replay) > 0 {
+		b := s.replay[0]
+		s.replay = s.replay[1:]
+		return b, nil
+	}
+	return s.read()
+}
+
+func (s *AppearanceSource) peekRaw(timeout time.Duration) (byte, bool, error) {
+	if len(s.replay) > 0 {
+		b, err := s.readRaw()
+		return b, true, err
+	}
+	return s.peek(timeout)
+}
+
+// giveBack returns bytes read ahead of an ESC. They are delivered as keys up
+// to the next ESC, which is parsed again so that a reply following a keypress
+// is still recognised.
+func (s *AppearanceSource) giveBack(raw []byte) {
+	end := bytes.IndexByte(raw, '\x1b')
+	if end < 0 {
+		end = len(raw)
+	}
+	s.pending = append(s.pending, raw[:end]...)
+	s.replay = append(append([]byte(nil), raw[end:]...), s.replay...)
+}
+
 func (s *AppearanceSource) readOSC(raw []byte) ([]byte, error) {
 	const limit = 4096
 	for len(raw) < limit {
-		b, err := s.read()
+		b, err := s.readRaw()
 		if err != nil {
 			return raw, err
 		}
@@ -279,7 +457,7 @@ func (s *AppearanceSource) readOSC(raw []byte) ([]byte, error) {
 func (s *AppearanceSource) readCSI(raw []byte) ([]byte, error) {
 	const limit = 256
 	for len(raw) < limit {
-		b, err := s.read()
+		b, err := s.readRaw()
 		if err != nil {
 			return raw, err
 		}

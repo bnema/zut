@@ -12,8 +12,10 @@ import (
 	"github.com/bnema/zut/packages/tui"
 )
 
-func effectiveImageProtocol(override *bool) tui.ImageProtocol {
-	detected := tui.DetectImageProtocol()
+// effectiveImageProtocol applies the inline-images setting to the terminal's
+// capability. kittyConfirmed is the terminal's answer to the graphics query.
+func effectiveImageProtocol(override *bool, kittyConfirmed bool) tui.ImageProtocol {
+	detected := tui.ResolveImageProtocol(kittyConfirmed)
 	if override == nil {
 		return detected
 	}
@@ -22,6 +24,25 @@ func effectiveImageProtocol(override *bool) tui.ImageProtocol {
 	}
 	return detected
 }
+
+// confirmKittyGraphics records that the terminal answered the graphics query
+// and repaints the transcript if that enables images.
+func (i *Interactive) confirmKittyGraphics() {
+	i.mu.Lock()
+	i.kittyGraphics = true
+	protocol := effectiveImageProtocol(i.cfg.InlineImagesEnabled, i.kittyGraphics)
+	changed := protocol != i.view.ImageProto
+	if changed {
+		i.view.ImageProto = protocol
+		i.view.InvalidateRenderCache()
+	}
+	i.mu.Unlock()
+	if changed {
+		i.requestRendererClear()
+		i.invalidate()
+	}
+}
+
 func imageProtocolName(p tui.ImageProtocol) string {
 	switch p {
 	case tui.ImageProtocolKitty:
@@ -134,7 +155,7 @@ func (i *Interactive) cycleReasoningSetting() {
 	i.applyReasoningSetting(next.value)
 }
 func (i *Interactive) openSettingsDialog() {
-	detected := tui.DetectImageProtocol()
+	detected := tui.ResolveImageProtocol(i.kittyGraphics)
 	imgEnabled := detected != tui.ImageProtocolNone
 	if i.cfg.InlineImagesEnabled != nil {
 		imgEnabled = *i.cfg.InlineImagesEnabled
@@ -629,7 +650,7 @@ func (i *Interactive) applySettingToggle(key string, value bool) {
 			}
 		}
 		i.mu.Lock()
-		i.view.ImageProto = effectiveImageProtocol(i.cfg.InlineImagesEnabled)
+		i.view.ImageProto = effectiveImageProtocol(i.cfg.InlineImagesEnabled, i.kittyGraphics)
 		i.view.InvalidateRenderCache()
 		i.statusOK = "inline image rendering " + onOff(value)
 		i.statusErr = ""
