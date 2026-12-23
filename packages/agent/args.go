@@ -20,6 +20,13 @@ import (
 
 var daemonResumeID = regexp.MustCompile(`^[a-z2-7]{12}$`)
 
+// isSessionID reports whether s is a value --resume takes: a transcript UUID
+// or a daemon session ID.
+func isSessionID(s string) bool {
+	_, err := uuid.Parse(s)
+	return err == nil || daemonResumeID.MatchString(s)
+}
+
 // Mode is the CLI run mode.
 type Mode string
 
@@ -213,14 +220,12 @@ func ParseArgs(in []string) (Args, error) {
 			a.Continue = true
 		case "-r", "--resume":
 			a.Resume = true
-			if i+1 < len(in) {
+			if i+1 < len(in) && isSessionID(in[i+1]) {
+				a.ResumeSessionID = in[i+1]
 				if id, err := uuid.Parse(in[i+1]); err == nil {
 					a.ResumeSessionID = id.String()
-					i++
-				} else if daemonResumeID.MatchString(in[i+1]) {
-					a.ResumeSessionID = in[i+1]
-					i++
 				}
+				i++
 			}
 		case "--no-session":
 			a.NoSess = true

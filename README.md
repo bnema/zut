@@ -38,7 +38,7 @@ zut -p --orchestrate "implement X"   # bounded subagent delegation + final synth
 zut rpc                              # bidirectional NDJSON over stdin/stdout
 
 zut -c                               # resume latest session for cwd
-zut -r [id]                          # pick a session, or resume by daemon ID / UUID
+zut -r [id]                          # pick or resume (daemon ID / UUID); attaches if still live
 zut ls [--json]                      # list live daemon sessions
 zut tree [--json]                    # show daemon sessions and resident subagents
 zut attach [id|title-prefix]         # attach TUI to a running daemon session
@@ -86,7 +86,7 @@ Project instructions are loaded by walking `AGENTS.md` from the filesystem root 
 ## Capabilities
 
 - **Modes**: interactive TUI, print (`-p`), stream (`--stream`), NDJSON (`--json`), JSON-RPC (`zut rpc`), and Telegram bridge (`zut tg` / `/telegram`).
-- **Session daemon**: sessions run in a local AF_UNIX daemon so you can `/detach`, `zut attach`, inspect running work (`zut ls`, `zut tree`), or run scheduled cron prompts (`schedule`).
+- **Session daemon**: sessions run in a local AF_UNIX daemon so you can `/detach`, `zut attach`, inspect running work (`zut ls`, `zut tree`), or run scheduled cron prompts (`schedule`). Closing the terminal leaves the session live; resuming it (`-r`, `-c`, `--session`) attaches to it, taking control from any other client. Launch options such as `--no-yolo` or `--model` cannot be applied to a live session and are refused: use `zut attach <id>`, or `zut kill <id>` first. Headless runs never attach and are refused.
 - **Session search**: `/find` searches every project and shows one row per session, including the branches made by going back in `/session tree`. It opens the branch you last wrote in; text found only in another branch gets its own row, tagged `older version`. Deleting a session from `/find` deletes all its branches, but not copies made with `/fork`.
 - **Built-in tools**: `read`, `write`, `edit`, `grep`, `glob`, `ast` (`ast-grep`), `bash`, `python`, `worktree`, `lsp`, `web_search` / `web_open` / `web_find` / `web_click`, `plan`, `rules`, `update_goal`, `ask_user_question`, `subagent`, `skill`, `schedule`, `sessions`, plus opt-in `codemode` and `advisor`.
 - **Providers**: Anthropic, OpenAI / Codex, Google Gemini / Vertex, GitHub Copilot, Amazon Bedrock, Azure OpenAI, Mistral, DeepSeek, Kimi, xAI, Groq, Cerebras, Together, Hugging Face, OpenRouter, Moonshot, Z.AI, Xiaomi, MiniMax, Fireworks, Vercel AI Gateway, OpenCode, Cloudflare AI, Ollama, llama.cpp, and custom OpenAI/Anthropic-compatible endpoints.

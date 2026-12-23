@@ -139,19 +139,26 @@ func runTUIWithClientLog(ctx context.Context, c *daemonclient.Client, attachID s
 	client := newDaemonSessionClient(c)
 	var preOutput string
 	var launch *session.CreateSpec
+	var resumedLive bool
 	if attachID == "" {
 		launch = spec
 		if spec == nil {
 			fmt.Fprintln(out, "zut: no session to attach or create")
 			return 1
 		}
-		created, err := client.createWithOutput(ctx, *spec)
+		opened, err := openLaunchSession(ctx, client, *spec)
 		if err != nil {
-			fmt.Fprintln(out, "zut: create session:", err)
+			fmt.Fprintln(out, "zut:", err)
 			return 1
 		}
-		attachID, preOutput = session.ID(created.ID), created.PreOutput
-		logPhase("session created", "session", attachID)
+		attachID, preOutput = opened.id, opened.preOutput
+		if opened.live {
+			// Local flags do not describe an existing session.
+			launch, resumedLive = nil, true
+			logPhase("live session found", "session", attachID)
+		} else {
+			logPhase("session created", "session", attachID)
+		}
 	}
 	port, err := client.Attach(ctx, attachID)
 	if err != nil {
@@ -178,10 +185,83 @@ func runTUIWithClientLog(ctx context.Context, c *daemonclient.Client, attachID s
 	cfg.OnFirstFrame = func() { logPhase("first frame", "session", attachID) }
 	ui = modes.NewInteractive(cfg)
 	if err := ui.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		// The live session can close between the listing and the attach.
+		if resumedLive && strings.Contains(err.Error(), daemon.ErrUnknownSession.Error()) {
+			fmt.Fprintf(out, "zut: session %s closed while attaching; run the command again\n", attachID)
+			return 1
+		}
 		fmt.Fprintln(out, err)
 		return 1
 	}
 	return 0
+}
+
+// launchSession is the daemon session a TUI launch runs on.
+type launchSession struct {
+	id        session.ID
+	preOutput string
+	// live marks a session the daemon already had open: the launch spec
+	// was not applied to it.
+	live bool
+}
+
+// openLaunchSession returns the open session on the transcript spec resumes,
+// or creates one. It refuses when attaching would drop part of spec. A session
+// opened or closed after the listing is caught by the daemon: create and
+// attach then fail.
+func openLaunchSession(ctx context.Context, client *daemonSessionClient, spec session.CreateSpec) (launchSession, error) {
+	if spec.ResumePath != "" {
+		list, err := client.List(ctx)
+		if err != nil {
+			return launchSession{}, fmt.Errorf("list sessions: %w", err)
+		}
+		want := daemon.NormalizeSessionPath(spec.ResumePath)
+		for _, info := range list {
+			// A relative path is relative to the daemon, not to this client.
+			if !filepath.IsAbs(info.SessionPath) || daemon.NormalizeSessionPath(info.SessionPath) != want {
+				continue
+			}
+			if !onlySelectsSession(spec, info.CWD) {
+				return launchSession{}, fmt.Errorf("session is already open as %[1]s, and attaching would ignore the launch options: "+
+					"run `zut attach %[1]s`, or `zut kill %[1]s` before resuming with new options", info.ID)
+			}
+			return launchSession{id: session.ID(info.ID), live: true}, nil
+		}
+	}
+	created, err := client.createWithOutput(ctx, spec)
+	if err != nil {
+		return launchSession{}, fmt.Errorf("create session: %w", err)
+	}
+	return launchSession{id: session.ID(created.ID), preOutput: created.PreOutput}, nil
+}
+
+// onlySelectsSession reports whether spec asks for nothing but a session, so
+// that attaching to an open one in cwd drops nothing. It allows the session
+// selection flags, and --cwd naming that directory; anything else is refused.
+func onlySelectsSession(spec session.CreateSpec, cwd string) bool {
+	if spec.Zutfile != nil || spec.Fork != nil || spec.Jail != nil || spec.NoAdvisor || spec.Headless {
+		return false
+	}
+	for i := 0; i < len(spec.Args); i++ {
+		switch spec.Args[i] {
+		case "-c", "--continue":
+		case "-r", "--resume":
+			// Like ParseArgs, take only a session ID as the value.
+			if i+1 < len(spec.Args) && isSessionID(spec.Args[i+1]) {
+				i++
+			}
+		case "--session":
+			i++
+		case "--cwd":
+			i++
+			if i >= len(spec.Args) || daemon.NormalizeSessionPath(spec.Args[i]) != daemon.NormalizeSessionPath(cwd) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // tuiStartupChecks starts the async update check and changelog lookup for

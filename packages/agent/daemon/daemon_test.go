@@ -677,6 +677,46 @@ func TestDaemonCreateRefusesBusySessionFile(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "session file is open in another daemon") {
 		t.Fatalf("create on busy file = %v", err)
 	}
+	if _, err := r.d.create(session.CreateSpec{ResumePath: path}); !errors.Is(err, ErrSessionFileBusy) {
+		t.Fatalf("errors.Is(%v, ErrSessionFileBusy) = false", err)
+	}
+}
+
+func TestDaemonCreateNamesOwnLiveSession(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "s.jsonl")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.jsonl")
+	if err := os.Symlink(path, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	s1, s2 := newTestSession(t, "s1"), newTestSession(t, "s2")
+	for _, s := range []*testSession{s1, s2} {
+		s.set(func(i *session.Info) { i.SessionPath = path })
+	}
+	f := sessionmocks.NewMockFactory(t)
+	f.EXPECT().Create(mock.Anything, mock.Anything).Return(s1.h, nil).Once()
+	// Only the launch without resume_path reaches the factory again: its
+	// transcript is known once the session is built.
+	f.EXPECT().Create(mock.Anything, mock.Anything).Return(s2.h, nil).Once()
+	r := startDaemon(t, f, t.TempDir(), Options{})
+	if _, err := r.d.create(session.CreateSpec{ResumePath: path}); err != nil {
+		t.Fatal(err)
+	}
+	for _, spec := range []session.CreateSpec{{ResumePath: path}, {ResumePath: link}, {Args: []string{"--session", path}}} {
+		_, err := r.d.create(spec)
+		if !errors.Is(err, ErrSessionFileBusy) || err.Error() != "session is already open in this daemon as s1" {
+			t.Fatalf("create %+v = %v", spec, err)
+		}
+	}
+	if reason := recv(t, s2.closes); reason != "session_lock_failed" {
+		t.Fatalf("duplicate close reason = %q", reason)
+	}
+	if got := r.d.List(context.Background()); len(got) != 1 {
+		t.Fatalf("registry = %+v", got)
+	}
 }
 
 func TestDaemonLockPreventsSecondDaemonAndKeepsSocket(t *testing.T) {

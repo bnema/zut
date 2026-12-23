@@ -321,6 +321,11 @@ func (d *Daemon) createHandleLocked(spec session.CreateSpec) (session.Handle, er
 	if err != nil {
 		return nil, err
 	}
+	// Lock files are named after the path as spelled, so sessions of this
+	// daemon are matched by resolved path first.
+	if id := d.sessionOn(spec.ResumePath); id != "" {
+		return nil, sessionOpenError{id}
+	}
 	pre, err := lockSessionFile(spec.ResumePath)
 	if err != nil {
 		return nil, err
@@ -333,7 +338,12 @@ func (d *Daemon) createHandleLocked(spec session.CreateSpec) (session.Handle, er
 	info := h.Info()
 	lock := pre
 	if info.SessionPath != "" && info.SessionPath != spec.ResumePath {
-		l, err := lockSessionFile(info.SessionPath)
+		var l *flock.Lock
+		if id := d.sessionOn(info.SessionPath); id != "" {
+			err = sessionOpenError{id}
+		} else {
+			l, err = lockSessionFile(info.SessionPath)
+		}
 		if err != nil {
 			_ = pre.Close()
 			d.closeHandle(h, "session_lock_failed")
@@ -354,6 +364,21 @@ func (d *Daemon) createHandleLocked(spec session.CreateSpec) (session.Handle, er
 		return nil, err
 	}
 	return h, nil
+}
+
+// sessionOn returns the open session that writes or has locked the transcript
+// at path, or "". Callers hold opMu.
+func (d *Daemon) sessionOn(path string) session.ID {
+	want := normParentPath(path)
+	if want == "" {
+		return ""
+	}
+	for _, e := range d.entries() {
+		if e.parentPath == want || (e.lock != nil && normParentPath(strings.TrimSuffix(e.lock.Path(), ".lock")) == want) {
+			return e.id
+		}
+	}
+	return ""
 }
 
 func (d *Daemon) closeHandle(h session.Handle, reason string) {
@@ -708,6 +733,10 @@ func liveJail(info session.Info, created *bool) *bool {
 	v := *src
 	return &v
 }
+
+// NormalizeSessionPath returns the form in which the daemon compares
+// transcript paths; a relative path is resolved against the process directory.
+func NormalizeSessionPath(p string) string { return normParentPath(p) }
 
 // normParentPath resolves symlinks when the path exists and always cleans it.
 func normParentPath(p string) string {

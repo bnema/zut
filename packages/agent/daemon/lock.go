@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/bnema/zut/packages/agent/internal/flock"
+	"github.com/bnema/zut/packages/agent/session"
 )
 
 // ErrAlreadyRunning reports that another daemon holds $ZUT_HOME/daemon/daemon.lock.
@@ -96,6 +97,16 @@ func openDaemonLockFile(root *os.Root, name string, before os.FileInfo, statErr 
 		return f, nil
 	}
 }
+
+// sessionOpenError refuses a transcript this daemon already has open. It
+// matches ErrSessionFileBusy for callers that only care that it is taken.
+type sessionOpenError struct{ id session.ID }
+
+func (e sessionOpenError) Error() string {
+	return fmt.Sprintf("session is already open in this daemon as %s", e.id)
+}
+
+func (e sessionOpenError) Is(target error) bool { return target == ErrSessionFileBusy }
 
 // lockSessionFile takes `<session>.jsonl.lock` next to a session transcript.
 func lockSessionFile(sessionPath string) (*flock.Lock, error) {
