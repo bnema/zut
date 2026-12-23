@@ -762,6 +762,11 @@ func (i *Interactive) redraw() {
 			hasUserMessage = hasUserMessage || !q.HostEvent
 			label := i.cfg.Theme.FGColor(i.cfg.Theme.Accent, "  sliding in: ")
 			text := queuedMessageSummary(q, mainCols-17)
+			if q.HostEvent {
+				if summary, ok := i.view.SubagentReportSummary(q.Text); ok {
+					text = truncateLine(summary, mainCols-17)
+				}
+			}
 			queue = append(queue, label+i.cfg.Theme.FGColor(i.cfg.Theme.Muted, text))
 		}
 		// Hint row, rendered in the same muted tone as the model

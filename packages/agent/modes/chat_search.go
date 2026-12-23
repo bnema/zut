@@ -137,7 +137,8 @@ func (i *Interactive) openSearchReader(item finderItem, target searchReaderTarge
 	i.mu.Lock()
 	// Image escapes are not text: measuring or clipping them corrupts the
 	// terminal. The preview shows the text fallback.
-	view := &tui.View{Theme: i.view.Theme, CompactUser: i.view.CompactUser, ImageProto: tui.ImageProtocolNone}
+	// It has no ctrl+o, so sub-agent reports are shown in full.
+	view := &tui.View{Theme: i.view.Theme, CompactUser: i.view.CompactUser, ImageProto: tui.ImageProtocolNone, FullReports: true}
 	r := &searchReader{terms: terms, view: view, target: target, item: item, root: i.sessionsRoot(), width: width, building: true}
 	parent := i.runCtx
 	if parent == nil {
@@ -224,7 +225,7 @@ func checkPreviewPath(ctx context.Context, root string, item finderItem) error {
 // returns anchors indexed by display message index, the separator rows,
 // and the display indexes that render no rows.
 func (r *searchReader) buildSearchReaderRows(width int) (rows []string, anchors []tui.MessageAnchor, seps map[int]bool, empty map[int]bool) {
-	arch := renderArchivedRows(r.view.Theme, r.archive, 0, width)
+	arch := renderArchivedRows(tui.View{Theme: r.view.Theme, FullReports: r.view.FullReports}, r.archive, 0, width)
 	rows, anchors, seps, empty = arch.rows, arch.anchors, arch.seps, arch.empty
 	if empty == nil {
 		empty = map[int]bool{}

@@ -40,6 +40,8 @@ type chatArchiveRenderKey struct {
 	rev      uint64
 	themeRev uint64
 	cols     int
+	// expandAll follows ctrl+o, which expands sub-agent reports.
+	expandAll bool
 }
 
 // hasCompactionSummary reports whether msgs carry a compaction summary.
@@ -244,12 +246,13 @@ func (i *Interactive) chatArchiveRowsLocked(cols int) (rows []string, render fun
 	if a.budget <= 0 || len(a.hist.Rows) == 0 {
 		return nil, nil, nil
 	}
-	key := chatArchiveRenderKey{rev: a.rev, themeRev: a.themeRev, cols: cols}
+	key := chatArchiveRenderKey{rev: a.rev, themeRev: a.themeRev, cols: cols, expandAll: i.view.ExpandAll}
 	if a.renderedOK && a.renderedKey == key {
 		return append([]string(nil), a.rendered...), nil, nil
 	}
-	hist, budget, th := a.hist, a.budget, i.cfg.Theme
-	render = func() []string { return renderChatArchive(th, hist, budget, cols) }
+	hist, budget := a.hist, a.budget
+	base := tui.View{Theme: i.cfg.Theme, ExpandAll: key.expandAll}
+	render = func() []string { return renderChatArchive(base, hist, budget, cols) }
 	store = func(out []string) {
 		if a.rev != key.rev || a.themeRev != key.themeRev {
 			return
@@ -272,7 +275,7 @@ func (i *Interactive) invalidateChatArchiveRenderLocked() {
 // separator at each inner compaction boundary and an "older messages" line
 // when earlier rows exist. The latest boundary (at the end) is left to the
 // live compaction summary.
-func renderChatArchive(th tui.Theme, hist core.ArchivedHistory, budget, cols int) []string {
+func renderChatArchive(base tui.View, hist core.ArchivedHistory, budget, cols int) []string {
 	if budget <= 0 || len(hist.Rows) == 0 || cols <= 0 {
 		return nil
 	}
@@ -285,7 +288,7 @@ func renderChatArchive(th tui.Theme, hist core.ArchivedHistory, budget, cols int
 		}
 		out = append(out, tui.Dim(truncateLine(fmt.Sprintf("  %d older %s · ctrl+f to search", older, noun), cols)))
 	}
-	return append(out, renderArchivedRows(th, hist, start, cols).rows...)
+	return append(out, renderArchivedRows(base, hist, start, cols).rows...)
 }
 
 // archivedRows is the dimmed rendering of archived rows.
@@ -299,9 +302,11 @@ type archivedRows struct {
 
 // renderArchivedRows renders hist.Rows[start:] dimmed, split at the inner
 // compaction marks with a dimmed separator at each. The latest mark (at the
-// end) is left to the live compaction summary.
-func renderArchivedRows(th tui.Theme, hist core.ArchivedHistory, start, width int) archivedRows {
+// end) is left to the live compaction summary. base supplies the theme and
+// display options of the view each segment is rendered with.
+func renderArchivedRows(base tui.View, hist core.ArchivedHistory, start, width int) archivedRows {
 	var out archivedRows
+	th := base.Theme
 	segment := func(from, to int) {
 		if from >= to {
 			return
@@ -310,7 +315,8 @@ func renderArchivedRows(th tui.Theme, hist core.ArchivedHistory, start, width in
 		for _, r := range hist.Rows[from:to] {
 			msgs = append(msgs, r.Message)
 		}
-		v := &tui.View{Theme: th, Messages: msgs, ImageProto: tui.ImageProtocolNone}
+		v := base // base has never rendered, so no cache is shared
+		v.Messages, v.ImageProto = msgs, tui.ImageProtocolNone
 		segRows, segAnchors := v.BuildWithAnchors(width)
 		for k := range to - from {
 			if anchorRows(segAnchors, len(segRows), k) == 0 {

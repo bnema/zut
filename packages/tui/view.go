@@ -139,6 +139,10 @@ type View struct {
 	// "... (N more lines, M total, ctrl+o to expand)" footer.
 	ExpandAll bool
 
+	// FullReports shows sub-agent completion reports in full, without the
+	// ctrl+o hint, for read-only views that cannot toggle ExpandAll.
+	FullReports bool
+
 	// renderCache holds the per-message rendered line slices so Build
 	// doesn't re-markdown every message on every frame. Keyed by a
 	// struct of (content hash, width, expandAll) — any of those
@@ -160,6 +164,9 @@ type View struct {
 	messageCachePrefix   uint64
 	messageCachePrefixOK bool
 	toolPathRevision     uint64
+	// subagentSpawns labels completion reports. Rebuilt with toolPaths and
+	// never modified afterwards, so snapshots may share it.
+	subagentSpawns map[string]subagentSpawnRef
 
 	// TailLimit caps how many messages from the END of Messages are
 	// rendered. Messages older than the limit emit a zero-row slice
@@ -175,6 +182,7 @@ type View struct {
 type msgVisualKey struct {
 	width       int
 	expandAll   bool
+	fullReports bool
 	turnOpen    bool
 	compactUser bool
 	imageProto  ImageProtocol
@@ -197,6 +205,9 @@ type messageRenderCacheEntry struct {
 	visual msgVisualKey
 	lines  []string
 	valid  bool
+	// reportIDs and reportKey track the spawn data a sub-agent report used.
+	reportIDs []string
+	reportKey uint64
 }
 
 type liveToolCacheKey struct {
@@ -343,6 +354,7 @@ func (v *View) AdoptRenderCacheFrom(snapshot *View) {
 	v.toolCallLabels = snapshot.toolCallLabels
 	v.toolCallNames = snapshot.toolCallNames
 	v.toolCallArgs = snapshot.toolCallArgs
+	v.subagentSpawns = snapshot.subagentSpawns
 	v.PlanUpdates = snapshot.PlanUpdates
 	v.PlanRevision = snapshot.PlanRevision
 	v.toolPathRevision = snapshot.toolPathRevision
@@ -560,10 +572,7 @@ func (v *View) BuildWithAnchors(width int) ([]string, []MessageAnchor) {
 		v.messageCacheRevision = v.MessagesRevision
 		v.messageCacheLen = len(v.Messages)
 	}
-	if v.MessagesRevision == 0 || v.toolPathRevision != v.MessagesRevision {
-		v.refreshToolPaths()
-		v.toolPathRevision = v.MessagesRevision
-	}
+	v.refreshStaleToolPaths()
 	if v.renderCache == nil {
 		v.renderCache = make(map[msgCacheKey][]string)
 	}
@@ -718,6 +727,15 @@ func (v *View) prepareLiveToolState() {
 	}
 }
 
+// refreshStaleToolPaths runs refreshToolPaths unless it already ran for this
+// transcript revision. Without a revision it always runs.
+func (v *View) refreshStaleToolPaths() {
+	if v.MessagesRevision == 0 || v.toolPathRevision != v.MessagesRevision {
+		v.refreshToolPaths()
+		v.toolPathRevision = v.MessagesRevision
+	}
+}
+
 // refreshToolPaths rebuilds the tool_use_id -> path map from the
 // current transcript. Called once per Build() so tool result blocks
 // (which may be cached) can look up their syntax language when they
@@ -729,8 +747,12 @@ func (v *View) refreshToolPaths() {
 	v.toolCallLabels = map[string]string{}
 	v.toolCallNames = map[string]string{}
 	v.toolCallArgs = map[string]json.RawMessage{}
+	v.subagentSpawns = map[string]subagentSpawnRef{}
 	for _, m := range v.Messages {
 		for _, c := range m.Content {
+			if tr, ok := c.(provider.ToolResultBlock); ok && isSubagentToolName(v.toolCallNames[tr.CallID]) {
+				recordSubagentSpawn(v.subagentSpawns, v.toolCallArgs[tr.CallID], tr)
+			}
 			if tc, ok := c.(provider.ToolCallBlock); ok {
 				v.toolCallNames[tc.ID] = tc.Name
 				v.toolCallArgs[tc.ID] = tc.Arguments
@@ -793,6 +815,7 @@ func (v *View) renderMessageCached(idx int, m provider.Message, width int, turnO
 	visual := msgVisualKey{
 		width:       width,
 		expandAll:   v.ExpandAll,
+		fullReports: v.FullReports,
 		turnOpen:    turnOpen,
 		compactUser: v.CompactUser,
 		imageProto:  v.ImageProto,
@@ -803,7 +826,8 @@ func (v *View) renderMessageCached(idx int, m provider.Message, width int, turnO
 		cacheIdx := idx - v.messageCacheStart
 		if cacheIdx >= 0 && cacheIdx < len(v.messageCache) {
 			entry := v.messageCache[cacheIdx]
-			if entry.valid && entry.visual == visual {
+			if entry.valid && entry.visual == visual &&
+				(entry.reportIDs == nil || v.subagentReportKey(entry.reportIDs) == entry.reportKey) {
 				return entry.lines
 			}
 		}
@@ -814,7 +838,11 @@ func (v *View) renderMessageCached(idx int, m provider.Message, width int, turnO
 		if cacheIdx >= len(v.messageCache) {
 			v.messageCache = append(v.messageCache, make([]messageRenderCacheEntry, cacheIdx-len(v.messageCache)+1)...)
 		}
-		v.messageCache[cacheIdx] = messageRenderCacheEntry{visual: visual, lines: lines, valid: true}
+		entry := messageRenderCacheEntry{visual: visual, lines: lines, valid: true}
+		if ids := subagentReportIDs(m); ids != nil {
+			entry.reportIDs, entry.reportKey = ids, v.subagentReportKey(ids)
+		}
+		v.messageCache[cacheIdx] = entry
 		return lines
 	}
 	key := msgCacheKey{hash: v.hashMessageWithCalls(m), visual: visual}
@@ -874,6 +902,9 @@ func hashMessagePrefix(messages []provider.Message, end int) uint64 {
 // result blocks are unchanged. refreshToolPaths must have run.
 func (v *View) hashMessageWithCalls(m provider.Message) uint64 {
 	h := hashMessage(m)
+	if ids := subagentReportIDs(m); ids != nil {
+		return fnv64aWriteUint64(h, v.subagentReportKey(ids))
+	}
 	if m.Role != provider.RoleTool {
 		return h
 	}
@@ -1009,6 +1040,10 @@ func (v *View) renderMessage(m provider.Message, width int, turnOpen bool) []str
 
 	if m.Meta[core.WatcherNoteMetaKey] == "true" {
 		return v.renderAdvisorNote(m, width)
+	}
+
+	if block, ok := v.renderSubagentReport(m, width); ok {
+		return block
 	}
 
 	switch m.Role {

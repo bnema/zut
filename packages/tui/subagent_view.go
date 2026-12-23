@@ -710,7 +710,7 @@ func (v *View) subagentStateGlyph(state string) (string, bool) {
 		return v.Theme.FGColor(v.Theme.Accent, "◌"), true
 	case "idle":
 		return v.Theme.FGColor(v.Theme.Muted, "□"), true
-	case "stopped", "interrupted":
+	case "stopped", "interrupted", "dropped", "budget_exhausted":
 		return v.Theme.FGColor(v.Theme.Warning, "⊘"), true
 	default:
 		return "", false

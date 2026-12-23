@@ -299,13 +299,13 @@ func TestRenderChatArchiveInnerMarksOnly(t *testing.T) {
 		Rows:  []core.ArchivedRow{row("first"), row("second"), row("third")},
 		Marks: []core.ArchivedMark{{Index: 1, TokensBefore: 5000}, {Index: 3, TokensBefore: 9000}},
 	}
-	chat := stripANSIBytes(strings.Join(renderChatArchive(tui.Dark, hist, 10, 80), "\n"))
+	chat := stripANSIBytes(strings.Join(renderChatArchive(tui.View{Theme: tui.Dark}, hist, 10, 80), "\n"))
 	require.Equal(t, 1, strings.Count(chat, "compacted"), chat)
 	require.Contains(t, chat, "~5k tokens")
 	require.Less(t, strings.Index(chat, "first"), strings.Index(chat, "~5k"))
 	require.Greater(t, strings.Index(chat, "second"), strings.Index(chat, "~5k"))
 	// The inner mark falls before the shown window: no separator.
-	chat = stripANSIBytes(strings.Join(renderChatArchive(tui.Dark, hist, 2, 80), "\n"))
+	chat = stripANSIBytes(strings.Join(renderChatArchive(tui.View{Theme: tui.Dark}, hist, 2, 80), "\n"))
 	require.NotContains(t, chat, "compacted")
 	require.Contains(t, chat, "1 older message · ctrl+f to search")
 }
