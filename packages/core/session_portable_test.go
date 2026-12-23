@@ -982,15 +982,15 @@ func TestShortIDLookupPrefiltersUnrelatedBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Invalid JSON would make the metadata scanner fail. The byte prefilter
-	// must reject this entire large body before invoking that scanner.
+	// Invalid JSON would make the metadata scanner fail. The prefilter must
+	// reject this entire large body before invoking that scanner.
 	if _, err := f.WriteString(strings.Repeat("not JSON at all\n", 100000)); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if sessionContainsID(context.Background(), unrelated.Path, alias) {
+	if sessionMetaNamesDaemonID(context.Background(), unrelated.Path, alias) {
 		t.Fatal("unrelated body passed prefilter")
 	}
 	found, err := FindManagedSessionByID(context.Background(), root, alias)
@@ -1036,19 +1036,120 @@ func TestShortIDLookupEscapedAlias(t *testing.T) {
 	}
 }
 
-func TestSessionContainsIDAcrossChunkBoundary(t *testing.T) {
+func TestShortIDLookupIgnoresEscapesOutsideDaemonIDs(t *testing.T) {
+	root, cwd := t.TempDir(), t.TempDir()
+	const alias = "abcdefghijkl"
+	s, err := NewSession(root, cwd, "p", "m", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The control character is stored as a Unicode escape, both in the message
+	// body and in the title carried by the later meta row.
+	text := "\x1b[31m " + alias + " " + strings.Repeat("x", 3*sessionPrefilterBufferSize)
+	if err := s.AppendMessage(provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: text}}}); err != nil {
+		t.Fatal(err)
+	}
+	s.Meta.Title = "\x1b title"
+	if err := s.AddDaemonID("zyxwvutsrqpo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if sessionMetaNamesDaemonID(context.Background(), s.Path, alias) {
+		t.Fatal("unrelated transcript passed prefilter")
+	}
+}
+
+func TestShortIDLookupFindsAliasAfterLargeRow(t *testing.T) {
+	root, cwd := t.TempDir(), t.TempDir()
+	const alias = "abcdefghijkl"
+	s, err := NewSession(root, cwd, "p", "m", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Repeat("x", 3*sessionPrefilterBufferSize)
+	if err := s.AppendMessage(provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: text}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddDaemonID(alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	found, err := FindManagedSessionByID(context.Background(), root, alias)
+	if err != nil || found != s.Path {
+		t.Fatalf("lookup = %q, %v; want %q", found, err, s.Path)
+	}
+}
+
+func TestSessionMetaNamesDaemonIDHonorsCancellation(t *testing.T) {
 	const id = "abcdefghijkl"
-	// The first read fills 32KiB + len(id). Split either the literal ID or
-	// the conservative Unicode-escape marker across that exact boundary.
-	for _, target := range []string{id, `\u0061bcdefghijkl`} {
-		t.Run(target, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "chunks.jsonl")
-			data := strings.Repeat("x", 32*1024+len(id)-1) + target
-			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+	path := filepath.Join(t.TempDir(), "rows.jsonl")
+	if err := os.WriteFile(path, []byte(`{"type":"meta","meta":{"daemon_ids":["`+id+`"]}}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if sessionMetaNamesDaemonID(ctx, path, id) {
+		t.Fatal("canceled prefilter reported a match")
+	}
+}
+
+// Skipped rows are never buffered or decoded, so only rows that plainly declare
+// another type may be skipped.
+func TestStartsOtherSessionRow(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		start string
+		want  bool
+	}{
+		{"message", `{"type":"message","message":{`, true},
+		{"compaction", `{"type":"compaction","messages":[`, true},
+		{"meta", `{"type":"meta","meta":{`, false},
+		{"escaped type", `{"type":"m\u0065ta","meta":{`, false},
+		{"unterminated type", `{"type":"mess`, false},
+		{"leading whitespace", ` {"type":"message"`, false},
+		{"other first key", `{"meta":{},"type":"meta"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := startsOtherSessionRow([]byte(tc.start)); got != tc.want {
+				t.Fatalf("skip = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSessionMetaNamesDaemonIDRowForms(t *testing.T) {
+	const id = "abcdefghijkl"
+	const escaped = `\u0061bcdefghijkl`
+	// In the large meta rows, the reader buffer boundary falls inside the ID.
+	const head = `{"type":"meta","meta":{"title":"`
+	const middle = `","daemon_ids":["`
+	padding := strings.Repeat("x", sessionPrefilterBufferSize-len(head)-len(middle)-3)
+	for _, tc := range []struct {
+		name string
+		row  string
+		want bool
+	}{
+		{"large meta row", head + padding + middle + id + `"]}}`, true},
+		{"large meta row with escaped alias", head + padding + middle + escaped + `"]}}`, true},
+		{"different key order", `{"meta":{"daemon_ids":["` + id + `"]},"type":"meta"}`, true},
+		{"large row with different key order", `{"meta":{"title":"` + padding + `","daemon_ids":["` + id + `"]},"type":"meta"}`, true},
+		{"leading whitespace", ` {"type":"meta","meta":{"daemon_ids":["` + id + `"]}}`, true},
+		{"escaped type", `{"type":"m\u0065ta","meta":{"daemon_ids":["` + id + `"]}}`, true},
+		{"other type with different key order", `{"meta":{"daemon_ids":["` + id + `"]},"type":"message"}`, false},
+		{"alias only in meta title", `{"type":"meta","meta":{"title":"` + id + `"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "rows.jsonl")
+			// The last row has no newline, as after an interrupted write.
+			if err := os.WriteFile(path, []byte(tc.row), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if !sessionContainsID(context.Background(), path, id) {
-				t.Fatal("prefilter lost split ID or escape")
+			if got := sessionMetaNamesDaemonID(context.Background(), path, id); got != tc.want {
+				t.Fatalf("prefilter = %v, want %v", got, tc.want)
 			}
 		})
 	}

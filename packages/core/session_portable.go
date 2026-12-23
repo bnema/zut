@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -22,6 +23,10 @@ import (
 // A ".zutsession" is just a zut JSONL session file with the meta
 // header rewritten so the importing user gets fresh ownership.
 const PortableExt = ".zutsession"
+
+// sessionPrefilterBufferSize bounds how much of a skipped row is held at once
+// while searching transcripts for a daemon ID.
+const sessionPrefilterBufferSize = 32 * 1024
 
 // ExportSession writes the session at srcPath to dstPath as a
 // portable .zutsession file. If dstPath is an existing directory the
@@ -1250,7 +1255,7 @@ func FindManagedSessionByID(ctx context.Context, root, id string) (string, error
 		match := meta.ID == id
 		// UUID lookup remains header-only and tolerant of corrupt bodies.
 		// Runtime aliases can be appended by later daemon lifetimes.
-		if len(id) == 12 && sessionContainsID(ctx, path, id) {
+		if len(id) == 12 && sessionMetaNamesDaemonID(ctx, path, id) {
 			if latest, err := scanSessionMetaContext(ctx, path); err == nil {
 				for _, alias := range latest.DaemonIDs {
 					if alias == id {
@@ -1360,37 +1365,73 @@ func walkManagedStoreHeaders(ctx context.Context, root string, visit func(string
 	return nil
 }
 
-// sessionContainsID is a streaming byte prefilter, not a JSON parser. Most
-// transcripts cannot contain the requested runtime alias; avoid decoding their
-// body rows at all. Read in fixed-size chunks with overlap for split IDs.
-func sessionContainsID(ctx context.Context, path, id string) bool {
+// sessionMetaNamesDaemonID reports whether any meta row in the transcript lists
+// id in daemon_ids. It only prefilters candidates: the caller decides ownership
+// from the latest metadata. Every row is read, but rows that open with another
+// type are discarded unbuffered and undecoded, however large their bodies are.
+// Rows with any other opening may be meta rows written differently, so they get
+// the same check as meta rows. Unreadable files and cancellation report false.
+func sessionMetaNamesDaemonID(ctx context.Context, path, id string) bool {
 	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
-	buf := make([]byte, 32*1024+len(id))
-	carry := 0
-	for {
-		if ctx.Err() != nil {
+	r := bufio.NewReaderSize(f, sessionPrefilterBufferSize)
+	var row []byte
+	for ctx.Err() == nil {
+		chunk, err := r.ReadSlice('\n')
+		skip := startsOtherSessionRow(chunk)
+		row = row[:0]
+		for {
+			if !skip {
+				row = append(row, chunk...)
+			}
+			if !errors.Is(err, bufio.ErrBufferFull) || ctx.Err() != nil {
+				break
+			}
+			chunk, err = r.ReadSlice('\n')
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
 			return false
 		}
-		n, err := f.Read(buf[carry:])
-		data := buf[:carry+n]
-		// Escaped JSON may encode an alias without its literal bytes. Any
-		// Unicode escape conservatively admits the file to metadata parsing.
-		if bytes.Contains(data, []byte(id)) || bytes.Contains(data, []byte(`\u`)) {
+		if !skip && metaRowNamesDaemonID(row, id) {
 			return true
 		}
 		if err != nil {
 			return false
 		}
-		carry = len(id) - 1
-		if carry > len(data) {
-			carry = len(data)
-		}
-		copy(buf, data[len(data)-carry:])
 	}
+	return false
+}
+
+// startsOtherSessionRow reports whether the row beginning plainly declares a
+// type other than meta. An escaped or unterminated type is not plain.
+func startsOtherSessionRow(start []byte) bool {
+	rest, ok := bytes.CutPrefix(start, []byte(`{"type":"`))
+	if !ok {
+		return false
+	}
+	name, _, ok := bytes.Cut(rest, []byte(`"`))
+	return ok && string(name) != "meta" && bytes.IndexByte(name, '\\') < 0
+}
+
+// metaRowNamesDaemonID decodes row only if it could spell id, either literally
+// or through Unicode escapes.
+func metaRowNamesDaemonID(row []byte, id string) bool {
+	if !bytes.Contains(row, []byte(id)) && !bytes.Contains(row, []byte(`\u`)) {
+		return false
+	}
+	var decoded struct {
+		Type string `json:"type"`
+		Meta *struct {
+			DaemonIDs []string `json:"daemon_ids"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(row, &decoded); err != nil || decoded.Type != "meta" || decoded.Meta == nil {
+		return false
+	}
+	return slices.Contains(decoded.Meta.DaemonIDs, id)
 }
 
 func isSessionBucketName(name string) bool {
