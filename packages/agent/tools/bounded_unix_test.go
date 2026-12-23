@@ -95,7 +95,12 @@ func detachedChild(t *testing.T, dir string) string {
 
 func programEnv(t *testing.T, dir, name, body string) []string {
 	t.Helper()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o755))
+	// A process forked by a parallel test while the script is open for writing
+	// would keep it open, and running it would fail with "text file busy".
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o755)
+	syscall.ForkLock.RUnlock()
+	require.NoError(t, err)
 	return []string{"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH")}
 }
 
