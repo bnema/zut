@@ -132,6 +132,9 @@ func (f *sessionFactory) build(ctx context.Context, spec session.CreateSpec, opt
 	deps.Profiles = f.profiles
 	deps.ActiveProfile = f.profiles.ActiveDefault()
 	var extra []core.Tool
+	// The sessions tool is built before the controller that answers its
+	// questions, so the asker is published once the controller exists.
+	sessionsAsker := new(atomic.Pointer[tools.QuestionAsker])
 	if f.engine != nil {
 		deps.Scheduler = sessionSchedule{engine: f.engine, id: string(opts.ID)}
 		if daemonToolAllowed(spec.Args, tools.ScheduleToolName) {
@@ -139,7 +142,12 @@ func (f *sessionFactory) build(ctx context.Context, spec session.CreateSpec, opt
 		}
 	}
 	if f.dir != nil && daemonToolAllowed(spec.Args, tools.SessionsToolName) {
-		extra = append(extra, &tools.SessionsTool{Directory: sessionDirectory{dir: f.dir, from: opts.ID}})
+		extra = append(extra, &tools.SessionsTool{Directory: sessionDirectory{dir: f.dir, from: opts.ID}, Asker: func() tools.QuestionAsker {
+			if asker := sessionsAsker.Load(); asker != nil {
+				return *asker
+			}
+			return nil
+		}})
 	}
 	if len(extra) > 0 {
 		builder := extraToolsAgentBuilder{AgentBuilder: deps.AgentBuilder, tools: extra, last: new(atomic.Pointer[core.Agent])}
@@ -152,6 +160,7 @@ func (f *sessionFactory) build(ctx context.Context, spec session.CreateSpec, opt
 		h.reconciled, h.requested = store.a.reloadDone, store.a.requested
 	}
 	confirmer, asker := ctrl.HookBindings()
+	sessionsAsker.Store(&asker)
 	err = BindSessionHooks(deps, ctrl.ExtensionHooks(), confirmer, asker)
 	if err == nil {
 		err = BindToolRefresh(deps, ctrl.RequestToolRefresh)
@@ -382,8 +391,14 @@ type sessionDirectory struct {
 func (d sessionDirectory) List(ctx context.Context) ([]tools.SessionEntry, error) {
 	infos := d.dir.List(ctx)
 	out := make([]tools.SessionEntry, 0, len(infos))
+	now := time.Now()
 	for _, info := range infos {
-		out = append(out, tools.SessionEntry{ID: info.ID, Title: info.Title, CWD: info.CWD, Attach: string(info.Attach), Run: string(info.Run), Activity: info.Activity.Kind, Model: info.Model})
+		// Zero without any turn or input: creation says nothing about activity.
+		last := info.LastUserInputAt
+		if info.LastTurnEndedAt.After(last) {
+			last = info.LastTurnEndedAt
+		}
+		out = append(out, tools.SessionEntry{ID: info.ID, Title: info.Title, CWD: info.CWD, Attach: string(info.Attach), Run: string(info.Run), Activity: info.Activity.Kind, Model: info.Model, InProgress: info.InProgress(now), LastActivity: last})
 	}
 	return out, nil
 }
@@ -392,13 +407,15 @@ func (d sessionDirectory) Tree(ctx context.Context) (string, error) {
 	return renderSessionTree(d.dir.Tree(ctx), d.from), nil
 }
 
-func (d sessionDirectory) Send(ctx context.Context, to, text string) error {
-	err := d.dir.Send(ctx, d.from, session.ID(to), text)
+func (d sessionDirectory) Send(ctx context.Context, to, text string, wake bool) error {
+	err := d.dir.Send(ctx, d.from, session.ID(to), text, wake)
 	switch {
 	case errors.Is(err, session.ErrNotAttached):
 		return tools.ErrSenderDetached
-	case errors.Is(err, session.ErrLoopGuard):
-		return tools.ErrSenderLoop
+	case errors.Is(err, session.ErrMessageBudget):
+		return tools.ErrMessageBudget
+	case errors.Is(err, session.ErrTargetInactive):
+		return tools.ErrTargetInactive
 	}
 	return err
 }

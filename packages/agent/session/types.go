@@ -59,7 +59,9 @@ type Info struct {
 	CreatedAt       time.Time         `json:"created_at"`
 	UpdatedAt       time.Time         `json:"updated_at"`
 	LastUserInputAt time.Time         `json:"last_user_input_at"`
-	SessionPath     string            `json:"session_path"`
+	// LastTurnEndedAt is zero until a turn ends in this live session.
+	LastTurnEndedAt time.Time `json:"last_turn_ended_at,omitzero"`
+	SessionPath     string    `json:"session_path"`
 	// Jailed is the live sandbox lock state; nil means unknown.
 	Jailed           *bool  `json:"jailed,omitempty"`
 	NoYolo           bool   `json:"no_yolo,omitempty"`
@@ -160,6 +162,21 @@ type AdvisorChange struct {
 
 // ActivityKindWaitingResidents denotes an idle main turn awaiting running residents.
 const ActivityKindWaitingResidents = "waiting_residents"
+
+// inProgressWindow keeps a session in progress between two turns.
+const inProgressWindow = 10 * time.Minute
+
+// InProgress reports whether the session works now or ended a turn recently.
+// Any other session is inactive: only the user may have it woken up.
+func (i Info) InProgress(now time.Time) bool {
+	switch i.Run {
+	case RunStateRunning, RunStateCompacting:
+		return true
+	case RunStateClosing, RunStateClosed:
+		return false
+	}
+	return !i.LastTurnEndedAt.IsZero() && now.Sub(i.LastTurnEndedAt) < inProgressWindow
+}
 
 // Activity is a terminal-free session contract payload.
 type Activity struct {
@@ -271,9 +288,12 @@ type Input struct {
 	// asEvidence, on a sub-agent report, is its wording for a turn that
 	// something else started. Text is the wording for its own turn.
 	asEvidence string
-	// reportDelivered marks the retry of a report-started turn: the report is
-	// already in the transcript or held, so the turn only continues.
-	reportDelivered bool
+	// accepted is when a host update arrived; zero for other input.
+	accepted time.Time
+	// updateDelivered marks the retry of a turn that a sub-agent report or a
+	// session message started: it is already in the transcript or held, so the
+	// turn only continues.
+	updateDelivered bool
 	// steerQueued makes the turn started for this input absorb queued input
 	// that would steer it (see Controller.startTurnSteeringQueued).
 	steerQueued bool

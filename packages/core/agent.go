@@ -39,6 +39,9 @@ type QueuedMessage struct {
 	// Origin is an optional host label for the source of a waiting message.
 	// It is not copied to the transcript.
 	Origin string `json:"-"`
+	// Accepted is when the message was first accepted. Zero means now. Draining
+	// fills it, so a message queued again keeps its time.
+	Accepted time.Time `json:"-"`
 	// Meta is copied to the appended transcript message, so hosts can tag
 	// host messages (for example advisor notes) for rendering and replay.
 	Meta map[string]string
@@ -429,7 +432,11 @@ func (a *Agent) QueuePrompt(prompt QueuedMessage) bool {
 	}
 	message := cloneQueuedMessage(prompt)
 	a.mu.Lock()
-	a.queued = append(a.queued, queuedMessage{message: message, accepted: time.Now()})
+	accepted := message.Accepted
+	if accepted.IsZero() {
+		accepted = time.Now()
+	}
+	a.queued = append(a.queued, queuedMessage{message: message, accepted: accepted})
 	a.mu.Unlock()
 	return true
 }
@@ -495,12 +502,13 @@ func (a *Agent) DrainQueuedMessages() []QueuedMessage {
 	out := make([]QueuedMessage, len(queued))
 	for i, message := range queued {
 		out[i] = cloneQueuedMessage(message.message)
+		out[i].Accepted = message.accepted
 	}
 	return out
 }
 
 func cloneQueuedMessage(message QueuedMessage) QueuedMessage {
-	clone := QueuedMessage{Text: message.Text, HostEvent: message.HostEvent, Origin: message.Origin, SubmissionSequence: message.SubmissionSequence}
+	clone := QueuedMessage{Text: message.Text, HostEvent: message.HostEvent, Origin: message.Origin, SubmissionSequence: message.SubmissionSequence, Accepted: message.Accepted}
 	if len(message.Meta) > 0 {
 		clone.Meta = make(map[string]string, len(message.Meta))
 		for k, v := range message.Meta {

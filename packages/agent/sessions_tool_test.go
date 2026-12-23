@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/agent/tools"
+	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -28,14 +30,15 @@ func TestSessionsDirectoryAdapterMapsGuardErrors(t *testing.T) {
 		in, want error
 	}{
 		{session.ErrNotAttached, tools.ErrSenderDetached},
-		{session.ErrLoopGuard, tools.ErrSenderLoop},
+		{session.ErrMessageBudget, tools.ErrMessageBudget},
+		{session.ErrTargetInactive, tools.ErrTargetInactive},
 		{session.ErrBusy, session.ErrBusy},
 		{nil, nil},
 	}
 	for _, tc := range cases {
 		dir := sessionmocks.NewMockDirectory(t)
-		dir.EXPECT().Send(mock.Anything, session.ID("me"), session.ID("you"), "hi").Return(tc.in).Once()
-		err := sessionDirectory{dir: dir, from: "me"}.Send(context.Background(), "you", "hi")
+		dir.EXPECT().Send(mock.Anything, session.ID("me"), session.ID("you"), "hi", true).Return(tc.in).Once()
+		err := sessionDirectory{dir: dir, from: "me"}.Send(context.Background(), "you", "hi", true)
 		if tc.want == nil {
 			require.NoError(t, err)
 			continue
@@ -43,11 +46,12 @@ func TestSessionsDirectoryAdapterMapsGuardErrors(t *testing.T) {
 		require.True(t, errors.Is(err, tc.want), "%v -> %v", tc.in, err)
 	}
 	require.EqualError(t, tools.ErrSenderDetached, "sending requires an attached session (the user must be present)")
-	require.EqualError(t, tools.ErrSenderLoop, "cannot send from a turn started by another session's message")
 }
 
 func TestSessionsDirectoryAdapterListAndTree(t *testing.T) {
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	info := session.Info{ID: "s1", Title: "work", CWD: "/r/a", RepoRoot: "/r", Model: "gpt-5", Attach: session.AttachStateAttached, Run: session.RunStateRunning, Activity: session.Activity{Kind: "tool"},
+		CreatedAt: created, LastUserInputAt: created.Add(2 * time.Hour), LastTurnEndedAt: created.Add(time.Hour),
 		Goal: &session.GoalSummary{Objective: "ship", Status: "active"}, PlanStep: &session.PlanStepSummary{Index: 2, Total: 3, Text: "test"}}
 	other := session.Info{ID: "s2", CWD: "/r/b", RepoRoot: "/r", Attach: session.AttachStateDetached, Run: session.RunStateIdle, Activity: session.Activity{Kind: "idle"}}
 	dir := sessionmocks.NewMockDirectory(t)
@@ -60,7 +64,12 @@ func TestSessionsDirectoryAdapterListAndTree(t *testing.T) {
 	adapter := sessionDirectory{dir: dir, from: "s1"}
 	entries, err := adapter.List(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, []tools.SessionEntry{{ID: "s1", Title: "work", CWD: "/r/a", Attach: "attached", Run: "running", Activity: "tool", Model: "gpt-5"}}, entries)
+	fresh := sessionmocks.NewMockDirectory(t)
+	fresh.EXPECT().List(mock.Anything).Return([]session.Info{{ID: "new", CreatedAt: created}}).Once()
+	unused, err := sessionDirectory{dir: fresh}.List(context.Background())
+	require.NoError(t, err)
+	require.Zero(t, unused[0].LastActivity, "creation is not activity")
+	require.Equal(t, []tools.SessionEntry{{ID: "s1", Title: "work", CWD: "/r/a", Attach: "attached", Run: "running", Activity: "tool", Model: "gpt-5", InProgress: true, LastActivity: created.Add(2 * time.Hour)}}, entries)
 	tree, err := adapter.Tree(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, "/r\n"+
@@ -157,10 +166,32 @@ func transcriptContains(ctx context.Context, c *daemonclient.Client, id session.
 	return false
 }
 
+// answerWake waits for the wake question of id's sessions call and answers it.
+func answerWake(t *testing.T, ctx context.Context, c *daemonclient.Client, id session.ID, answer string) {
+	t.Helper()
+	port := c.Port(id, true)
+	var request string
+	require.Eventually(t, func() bool {
+		snap, err := port.Snapshot(ctx)
+		if err != nil {
+			return false
+		}
+		for _, p := range snap.Pending {
+			if p.Kind == "question" && len(p.Questions) == 1 && strings.HasPrefix(p.Questions[0].Question, "Wake up ") {
+				request = p.ID
+				return true
+			}
+		}
+		return false
+	}, 10*time.Second, 20*time.Millisecond)
+	require.NoError(t, port.AnswerQuestion(ctx, request, []tools.QuestionAnswer{{Selected: []string{answer}}}))
+}
+
 // TestDaemonFactorySessionsToolSend drives the sessions tool through the real
-// daemon factory: an attached session messages another one, a detached session
-// is refused. --no-yolo checks the confirmation-gate exemption: a gated call
-// would wait for (attached) or be denied (detached) a confirmation instead.
+// daemon factory: an attached session asks the user before waking an inactive
+// one, a detached session is refused. --no-yolo checks the confirmation-gate
+// exemption: a gated call would wait for (attached) or be denied (detached) a
+// confirmation instead.
 func TestDaemonFactorySessionsToolSend(t *testing.T) {
 	home := sessionAssemblyEnv(t)
 	td := startFactoryDaemon(t, home, daemonTestSocket(t))
@@ -179,7 +210,8 @@ func TestDaemonFactorySessionsToolSend(t *testing.T) {
 	idA := session.ID(a.ID)
 	_, err = c.Attach(ctx, idA, 0, true)
 	require.NoError(t, err)
-	submitAndWait(t, ctx, c, idA)
+	require.NoError(t, c.Port(idA, true).Submit(ctx, session.Input{Text: "hello", Origin: session.InputOriginUser}))
+	answerWake(t, ctx, c, idA, "Yes")
 	out, isErr := waitSessionsToolResult(t, ctx, c, idA)
 	require.False(t, isErr, out)
 	require.Equal(t, "message sent to session "+b.ID, out)
@@ -202,11 +234,10 @@ func TestDaemonFactorySessionsToolSend(t *testing.T) {
 	require.Equal(t, tools.ErrSenderDetached.Error(), out)
 }
 
-// TestDaemonFactorySessionsToolLoopGuard: B, attached, runs a turn started by
-// A's message and tries to answer through the sessions tool; the loop guard
-// refuses it, which also shows Info.CurrentOrigin is inter_session while that
-// turn's tools run.
-func TestDaemonFactorySessionsToolLoopGuard(t *testing.T) {
+// TestDaemonFactorySessionsToolReply: B, attached, runs a turn started by A's
+// message and answers through the sessions tool. A just ended a turn or still
+// runs one, so no question is asked for the reply.
+func TestDaemonFactorySessionsToolReply(t *testing.T) {
 	home := sessionAssemblyEnv(t)
 	td := startFactoryDaemon(t, home, daemonTestSocket(t))
 	c := dialTestDaemon(t, td.socket)
@@ -228,14 +259,94 @@ func TestDaemonFactorySessionsToolLoopGuard(t *testing.T) {
 	_, err = c.Attach(ctx, idA, 0, true)
 	require.NoError(t, err)
 	require.NoError(t, c.Port(idA, true).Submit(ctx, session.Input{Text: "hello", Origin: session.InputOriginUser}))
+	answerWake(t, ctx, c, idA, "Yes")
+
+	out, isErr := waitSessionsToolResult(t, ctx, c, idB)
+	require.False(t, isErr, out)
+	require.Equal(t, "message sent to session "+a.ID, out)
+	require.Eventually(t, func() bool { return transcriptContains(ctx, c, idA, "pong") }, 20*time.Second, 20*time.Millisecond)
+}
+
+// TestDaemonFactorySessionMessageJoinsRunningTurn: A messages B while B's turn
+// waits for its first model reply. B's second model call of that same turn
+// carries the message, and A is not asked to wake a running session.
+func TestDaemonFactorySessionMessageJoinsRunningTurn(t *testing.T) {
+	home := sessionAssemblyEnv(t)
+	td := startFactoryDaemon(t, home, daemonTestSocket(t))
+	c := dialTestDaemon(t, td.socket)
+	ctx := factoryTestCtx(t)
+
+	started, release := make(chan struct{}), make(chan struct{})
+	var startOnce, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	inner := sessionsCallProvider(t, staticArgs([]byte(`{"action":"list"}`)))
+	secondCall := make(chan string, 1)
+	blocking := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if bytes.Contains(body, []byte(`"name":"sessions"`)) {
+			if bytes.Contains(body, []byte(`"role":"tool"`)) {
+				select {
+				case secondCall <- string(body):
+				default:
+				}
+			} else {
+				startOnce.Do(func() { close(started) })
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+			}
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		inner.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(blocking.Close)
+	t.Cleanup(unblock)
+
+	b, err := c.Create(ctx, session.CreateSpec{CWD: t.TempDir(), Env: []string{}, Args: sessionAssemblyArgs(blocking)})
+	require.NoError(t, err)
+	sendArgs, _ := json.Marshal(map[string]string{"action": "send", "to": b.ID, "text": "ping from A"})
+	a, err := c.Create(ctx, session.CreateSpec{CWD: t.TempDir(), Env: []string{}, Args: sessionAssemblyArgs(sessionsCallProvider(t, staticArgs(sendArgs)))})
+	require.NoError(t, err)
+	idA, idB := session.ID(a.ID), session.ID(b.ID)
+
+	require.NoError(t, c.Port(idB, false).Submit(ctx, session.Input{Text: "work", Origin: session.InputOriginUser}))
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("B never called its model")
+	}
+	_, err = c.Attach(ctx, idA, 0, true)
+	require.NoError(t, err)
+	require.NoError(t, c.Port(idA, true).Submit(ctx, session.Input{Text: "hello", Origin: session.InputOriginUser}))
 	out, isErr := waitSessionsToolResult(t, ctx, c, idA)
 	require.False(t, isErr, out)
 
-	out, isErr = waitSessionsToolResult(t, ctx, c, idB)
+	require.Eventually(t, func() bool {
+		snap, err := c.Port(idB, false).Snapshot(ctx)
+		return err == nil && len(snap.Queue) == 1 && snap.Queue[0].Input.From != nil && snap.Queue[0].Input.From.SessionID == idA
+	}, 10*time.Second, 20*time.Millisecond, "the waiting message must be visible with its sender")
+	unblock()
+
+	select {
+	case body := <-secondCall:
+		require.Contains(t, body, "ping from A")
+	case <-ctx.Done():
+		t.Fatal("B never made its second model call")
+	}
+	require.Eventually(t, func() bool {
+		info, err := c.Port(idB, false).Snapshot(ctx)
+		return err == nil && info.Info.Run == session.RunStateIdle
+	}, 10*time.Second, 20*time.Millisecond)
 	snap, err := c.Port(idB, false).Snapshot(ctx)
 	require.NoError(t, err)
-	require.Equal(t, session.AttachStateAttached, snap.Info.Attach)
-	require.True(t, isErr, out)
-	require.Equal(t, tools.ErrSenderLoop.Error(), out)
-	require.False(t, transcriptContains(ctx, c, idA, "pong"))
+	delivered := 0
+	for _, m := range snap.Messages {
+		if from, ok := core.SessionMessageSenderFromMeta(m.Meta); ok {
+			require.Equal(t, a.ID, from.ID)
+			delivered++
+		}
+	}
+	require.Equal(t, 1, delivered)
 }

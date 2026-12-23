@@ -109,16 +109,16 @@ func (_c *mockSessionDirectory_List_Call) RunAndReturn(run func(ctx context.Cont
 }
 
 // Send provides a mock function for the type mockSessionDirectory
-func (_mock *mockSessionDirectory) Send(ctx context.Context, to string, text string) error {
-	ret := _mock.Called(ctx, to, text)
+func (_mock *mockSessionDirectory) Send(ctx context.Context, to string, text string, wake bool) error {
+	ret := _mock.Called(ctx, to, text, wake)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Send")
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string) error); ok {
-		r0 = returnFunc(ctx, to, text)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string, bool) error); ok {
+		r0 = returnFunc(ctx, to, text, wake)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -134,11 +134,12 @@ type mockSessionDirectory_Send_Call struct {
 //   - ctx context.Context
 //   - to string
 //   - text string
-func (_e *mockSessionDirectory_Expecter) Send(ctx any, to any, text any) *mockSessionDirectory_Send_Call {
-	return &mockSessionDirectory_Send_Call{Call: _e.mock.On("Send", ctx, to, text)}
+//   - wake bool
+func (_e *mockSessionDirectory_Expecter) Send(ctx any, to any, text any, wake any) *mockSessionDirectory_Send_Call {
+	return &mockSessionDirectory_Send_Call{Call: _e.mock.On("Send", ctx, to, text, wake)}
 }
 
-func (_c *mockSessionDirectory_Send_Call) Run(run func(ctx context.Context, to string, text string)) *mockSessionDirectory_Send_Call {
+func (_c *mockSessionDirectory_Send_Call) Run(run func(ctx context.Context, to string, text string, wake bool)) *mockSessionDirectory_Send_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -152,10 +153,15 @@ func (_c *mockSessionDirectory_Send_Call) Run(run func(ctx context.Context, to s
 		if args[2] != nil {
 			arg2 = args[2].(string)
 		}
+		var arg3 bool
+		if args[3] != nil {
+			arg3 = args[3].(bool)
+		}
 		run(
 			arg0,
 			arg1,
 			arg2,
+			arg3,
 		)
 	})
 	return _c
@@ -166,7 +172,7 @@ func (_c *mockSessionDirectory_Send_Call) Return(err error) *mockSessionDirector
 	return _c
 }
 
-func (_c *mockSessionDirectory_Send_Call) RunAndReturn(run func(ctx context.Context, to string, text string) error) *mockSessionDirectory_Send_Call {
+func (_c *mockSessionDirectory_Send_Call) RunAndReturn(run func(ctx context.Context, to string, text string, wake bool) error) *mockSessionDirectory_Send_Call {
 	_c.Call.Return(run)
 	return _c
 }

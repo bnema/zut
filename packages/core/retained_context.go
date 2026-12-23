@@ -27,10 +27,10 @@ const (
 	RetainedCoveredMetaKey = "retained_covered"
 )
 
-// reservedStateMetaKeys are written only by core. Hosts strip them from
-// caller-supplied metadata so a message cannot forge a checkpoint or retain a
-// skill.
-var reservedStateMetaKeys = []string{retainedContextMarker, retainedRulesMetaKey, retainedSkillsMetaKey, RetainedCoveredMetaKey, InvokedSkillsMetaKey, loadedSkillsMetaKey}
+// reservedStateMetaKeys are written only by core and the host's own delivery
+// paths. Hosts strip them from caller-supplied metadata so a message cannot
+// forge a checkpoint, retain a skill or pose as another session's.
+var reservedStateMetaKeys = []string{retainedContextMarker, retainedRulesMetaKey, retainedSkillsMetaKey, RetainedCoveredMetaKey, InvokedSkillsMetaKey, loadedSkillsMetaKey, SessionMessageMetaKey}
 
 // StripReservedStateMeta returns meta without the keys core reserves for
 // retained state, copying it only when a key is present.

@@ -88,8 +88,8 @@ func (t *turnTracker) apply(ev session.Event) (TurnResult, bool) {
 				t.text = s
 			}
 		case core.EvUserMessage:
-			// Advisor notes are host messages to the agent, not user prompts.
-			if e.Message.Meta[core.WatcherNoteMetaKey] == "true" {
+			// Advisor notes and other sessions' messages are not user prompts.
+			if core.IsAgentNote(e.Message) {
 				break
 			}
 			if s := messageText(e.Message); s != "" {

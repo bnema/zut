@@ -872,7 +872,7 @@ func writeBranchSession(root, cwd, version string, parent SessionMeta, messages 
 
 func lastUserText(msgs []provider.Message) string {
 	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role != provider.RoleUser || msgs[i].Meta[WatcherNoteMetaKey] == "true" {
+		if msgs[i].Role != provider.RoleUser || IsAgentNote(msgs[i]) {
 			continue
 		}
 		if text := strings.TrimSpace(firstTextFromMessage(msgs[i])); text != "" {

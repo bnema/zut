@@ -453,8 +453,6 @@ func DecodeEvent(n EventNotification) (session.Event, error) {
 		p = &session.CompactionEvent{}
 	case session.EvMessagesReplaced:
 		p = &session.MessagesReplacedEvent{}
-	case session.EvInterSession:
-		p = &session.InterSessionEvent{}
 	case session.EvAttach:
 		p = &session.AttachEvent{}
 	case session.EvClosed:

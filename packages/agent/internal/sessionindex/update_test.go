@@ -548,7 +548,7 @@ func TestBuildForkAtCompactionSummary(t *testing.T) {
 	}
 }
 
-func TestBuildLastUserAtFiltersSkippedAndWatcherNotes(t *testing.T) {
+func TestBuildLastUserAtFiltersSkippedAndAgentNotes(t *testing.T) {
 	root := t.TempDir()
 	atMessage := func(text string, seconds int64) provider.Message {
 		m := msg(provider.RoleUser, text)
@@ -559,12 +559,15 @@ func TestBuildLastUserAtFiltersSkippedAndWatcherNotes(t *testing.T) {
 	watcher.Meta = map[string]string{core.WatcherNoteMetaKey: "true"}
 	summary := atMessage("summary", 5)
 	summary.Meta = map[string]string{"compaction": "true"}
+	peer := atMessage("peer", 6)
+	peer.Meta = core.SessionMessageMeta(core.SessionMessageSender{ID: "0123abcd"})
 	path := newRootSession(t, root, "/proj/a",
 		atMessage("first", 1),
 		atMessage("last", 2),
 		atMessage("skipped", 3),
 		watcher,
 		summary,
+		peer,
 	)
 	got := buildDoc(context.Background(), scanJob{path: path}, Options{Skip: func(m provider.Message) bool {
 		return len(m.Content) > 0 && m.Content[0].(provider.TextBlock).Text == "skipped"

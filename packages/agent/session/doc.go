@@ -7,8 +7,7 @@
 // EvExtAlert/ExtAlertEvent, EvExtDisplay/ExtDisplayEvent,
 // EvExtInsert/ExtInsertEvent, EvPlan/PlanEvent, EvGoal/GoalEvent,
 // EvTitle/TitleEvent, EvCompaction/CompactionEvent,
-// EvMessagesReplaced/MessagesReplacedEvent, EvInterSession/InterSessionEvent,
-// EvAttach/AttachEvent and EvClosed/ClosedEvent. EvAgent uses Event.Agent.
+// EvMessagesReplaced/MessagesReplacedEvent, EvAttach/AttachEvent and EvClosed/ClosedEvent. EvAgent uses Event.Agent.
 //
 // Info.ID is a string as specified by the Info contract; routing uses ID.
 // Sessions never inherit process cwd or mutate process environment.

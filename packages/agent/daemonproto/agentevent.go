@@ -35,6 +35,9 @@ func eventProjection(ev core.AgentEvent) map[string]any {
 		if e.Message.Meta[core.WatcherNoteMetaKey] == "true" {
 			m["advisor_note"] = true
 		}
+		if from, ok := core.SessionMessageSenderFromMeta(e.Message.Meta); ok {
+			m["session_message"] = from
+		}
 	case core.EvAssistantMessage:
 		m["content"] = contentProjection(e.Message.Content)
 		m["time"] = e.Message.Time

@@ -197,7 +197,7 @@ func buildDoc(ctx context.Context, job scanJob, opts Options) docBuild {
 		if retained {
 			return nil
 		}
-		if row.Role == provider.RoleUser && !compaction && row.Message.Meta[core.WatcherNoteMetaKey] != "true" &&
+		if row.Role == provider.RoleUser && !compaction && !core.IsAgentNote(row.Message) &&
 			!skip && row.Time.After(lastUserAt) {
 			lastUserAt = row.Time
 		}

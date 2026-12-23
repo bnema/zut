@@ -441,6 +441,7 @@ func (d *Daemon) forget(e *entry, reason string) {
 	}
 	delete(d.reg, e.id)
 	delete(d.controller, e.id)
+	d.dropBudgetsLocked(e.id)
 	d.mu.Unlock()
 	d.generation.Add(1)
 	_ = e.lock.Close()
@@ -545,6 +546,7 @@ func (d *Daemon) closeLocked(id session.ID, reason string, successor session.ID)
 	}
 	delete(d.reg, id)
 	delete(d.controller, id)
+	d.dropBudgetsLocked(id)
 	d.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), d.stopTimeout())
 	err := e.h.Close(ctx, reason)

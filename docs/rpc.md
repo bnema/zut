@@ -54,7 +54,7 @@ One JSON object per line (`\n`-delimited).
 | `request_started` | `provider`, `model`, `scope`, `attempt`, `max_attempts` | Provider or agent request attempt started |
 | `retry_scheduled` | `scope`, `attempt`, `max_attempts`, `delay_ms`, optional `reason` | Retry scheduled |
 | `cache_diagnostics` | `eligible`, `mode`, `transport`, `continuation` | Sanitized cache-routing state |
-| `user_message` | `content`, `time`, optional `advisor_note` | Prompt added to transcript |
+| `user_message` | `content`, `time`, optional `advisor_note`, optional `session_message` (`id`, `title`, `cwd` of the sending session) | Prompt, advisor note or message from another session added to transcript |
 | `assistant_start` | — | Provider stream opened |
 | `text_delta` | `delta` | Partial assistant text |
 | `tool_use_start` / `tool_use_args` / `tool_use_end` | `id`, `name` / `delta` | Streaming tool-call arguments |

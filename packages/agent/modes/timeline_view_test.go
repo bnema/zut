@@ -358,6 +358,36 @@ func TestTimelineSnapshotHidesHostInternalMessages(t *testing.T) {
 	}
 }
 
+func TestTimelineLabelsSessionMessages(t *testing.T) {
+	from := core.SessionMessageSender{ID: "0123abcd", Title: "Other work", CWD: "/w/project"}
+	entries := buildTimelineEntries(timelineData{Messages: []provider.Message{{Role: provider.RoleUser, Meta: core.SessionMessageMeta(from),
+		Content: []provider.Content{provider.TextBlock{Text: core.SessionMessageText(from, "merged in main")}}}}})
+	for _, e := range entries {
+		if e.Label == "SESSION" {
+			if e.Summary != "⇄ Other work: merged in main" {
+				t.Fatalf("summary = %q", e.Summary)
+			}
+			return
+		}
+	}
+	t.Fatalf("no SESSION entry: %+v", entries)
+}
+
+func TestTimelineDurationIgnoresOlderWaitingMessage(t *testing.T) {
+	at := time.Date(2020, 1, 2, 12, 0, 0, 0, time.UTC)
+	message := func(role provider.Role, text string, when time.Time) provider.Message {
+		return provider.Message{Role: role, Time: when, Content: []provider.Content{provider.TextBlock{Text: text}}}
+	}
+	entries := buildTimelineEntries(timelineData{Messages: []provider.Message{
+		message(provider.RoleUser, "prompt", at),
+		message(provider.RoleUser, "waited", at.Add(-3*time.Hour)),
+		message(provider.RoleAssistant, "reply", at.Add(5*time.Second)),
+	}})
+	if got := entries[len(entries)-1]; got.Summary != "reply" || got.Duration != "5s" {
+		t.Fatalf("reply = %+v", got)
+	}
+}
+
 func TestTimelineCacheRebuildsOnlyWhenTranscriptChanges(t *testing.T) {
 	i := newHistoryPortInteractive(t, []provider.Message{{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "one"}}}}, InteractiveConfig{})
 	i.mu.Lock()

@@ -13,8 +13,12 @@ var (
 	ErrBusy = errors.New("session busy")
 	// ErrUnknownRequest reports unknown request.
 	ErrUnknownRequest = errors.New("unknown request")
-	// ErrLoopGuard reports inter-session message loop denied.
-	ErrLoopGuard = errors.New("inter-session message loop denied")
+	// ErrMessageBudget reports a pair of sessions that exchanged too many
+	// messages since the user last typed in either one.
+	ErrMessageBudget = errors.New("inter-session message budget exhausted")
+	// ErrTargetInactive reports a message to a session that is not in progress
+	// and that the user has not agreed to wake up.
+	ErrTargetInactive = errors.New("target session is inactive")
 	// ErrInvalidFork reports incompatible or unavailable fork inputs.
 	ErrInvalidFork = errors.New("invalid fork request")
 	// ErrForkParentNotFound reports a fork whose parent transcript is not

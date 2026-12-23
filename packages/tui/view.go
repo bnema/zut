@@ -919,12 +919,15 @@ func (v *View) hashMessageWithCalls(m provider.Message) uint64 {
 	return h
 }
 
-// hashMessage returns a 64-bit FNV-1a over the role + content blocks
-// of m. Serialising each block to its salient bytes is enough: two
-// messages with the same role and same content render identically.
+// hashMessage returns a 64-bit FNV-1a over the role, content blocks and
+// session sender of m. Serialising each block to its salient bytes is enough:
+// two messages with equal values for these render identically.
 func hashMessage(m provider.Message) uint64 {
 	h := fnv64aInit
 	h = fnv64aWrite(h, []byte(m.Role))
+	h = fnv64aWriteByte(h, 0)
+	// Identical text renders differently with and without a sender.
+	h = fnv64aWrite(h, []byte(m.Meta[core.SessionMessageMetaKey]))
 	h = fnv64aWriteByte(h, 0)
 	for _, c := range m.Content {
 		switch b := c.(type) {
@@ -1040,6 +1043,10 @@ func (v *View) renderMessage(m provider.Message, width int, turnOpen bool) []str
 
 	if m.Meta[core.WatcherNoteMetaKey] == "true" {
 		return v.renderAdvisorNote(m, width)
+	}
+
+	if block, ok := v.renderSessionMessage(m, width); ok {
+		return block
 	}
 
 	if block, ok := v.renderSubagentReport(m, width); ok {

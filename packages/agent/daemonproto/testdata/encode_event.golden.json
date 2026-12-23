@@ -999,20 +999,6 @@
     "type": "event",
     "session": "s",
     "seq": 42,
-    "kind": "inter_session",
-    "data": {
-      "from": {
-        "cwd": "",
-        "session_id": "",
-        "title": ""
-      },
-      "text": ""
-    }
-  },
-  {
-    "type": "event",
-    "session": "s",
-    "seq": 42,
     "kind": "attach",
     "data": {
       "reason": "",

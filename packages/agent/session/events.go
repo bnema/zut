@@ -46,8 +46,6 @@ const (
 	EvCompaction EventKind = "compaction"
 	// EvMessagesReplaced carries MessagesReplacedEvent in Event.Data.
 	EvMessagesReplaced EventKind = "messages_replaced"
-	// EvInterSession carries InterSessionEvent in Event.Data.
-	EvInterSession EventKind = "inter_session"
 	// EvAttach carries AttachEvent in Event.Data.
 	EvAttach EventKind = "attach"
 	// EvClosed carries ClosedEvent in Event.Data.
@@ -166,12 +164,6 @@ type CompactionEvent struct {
 
 // MessagesReplacedEvent instructs clients to fetch a fresh snapshot.
 type MessagesReplacedEvent struct{}
-
-// InterSessionEvent is a terminal-free session contract payload.
-type InterSessionEvent struct {
-	From Sender `json:"from"`
-	Text string `json:"text"`
-}
 
 // AttachEvent is a terminal-free session contract payload.
 type AttachEvent struct {

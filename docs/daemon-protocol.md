@@ -88,6 +88,7 @@ Error results return `{"id":"...","type":"result","ok":false,"error":"..."}`.
 
 Notes:
 - `submit` with `mode: "auto"` while busy steers human (`user`/`telegram`) input at the next safe boundary; `mode: "queue"` waits for the next turn.
+- A message from another session (`inter_session`) joins the running turn at the next model call, or starts a turn when idle. An inactive target (no turn in the last 10 minutes, or none since it was opened) is woken only after the user agrees. If the turn is aborted or fails before taking it, it waits for the next turn. Waiting messages are kept in memory only and are lost if the session closes.
 - `run_shell` executes `!command` in the daemon under the session's cwd, env, and bash/jail policy (600s timeout, 64 KiB output cap). Send `{"type":"cancel_request","request_id":"..."}` to cancel.
 - Replies exceeding the 32 MiB frame limit fail with `result too large` without closing the connection.
 
@@ -118,7 +119,6 @@ Event `kind` values:
 | `title` | `title` (empty clears) |
 | `compaction` | `phase` (`start\|done\|failed`), `summary` |
 | `messages_replaced` | refetch `snapshot` |
-| `inter_session` | `from`, `text` |
 | `attach` | `state` (`attached\|detached`), `reason` |
 | `closed` | `reason`, optional `successor` |
 

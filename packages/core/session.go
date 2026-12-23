@@ -1128,7 +1128,7 @@ func firstUserTextFromMessagesAfter(msgs []provider.Message, start int) string {
 		start = 0
 	}
 	for idx, msg := range msgs {
-		if idx < start || msg.Role != provider.RoleUser || msg.Meta[WatcherNoteMetaKey] == "true" {
+		if idx < start || msg.Role != provider.RoleUser || IsAgentNote(msg) {
 			continue
 		}
 		if text := firstTextFromMessage(msg); text != "" {

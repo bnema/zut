@@ -31,9 +31,10 @@ type turnSeam interface {
 	// it before retrying or draining. It reports a user abort of the rescue,
 	// after which no retry may start.
 	endRescue() (aborted bool)
-	// holdReports keeps queued sub-agent reports for the next turn something
-	// else starts; call it when the user stopped the work they were queued on.
-	holdReports()
+	// holdUpdates keeps queued sub-agent reports and session messages for the
+	// next turn something else starts; call it when the user stopped the work
+	// they were queued on.
+	holdUpdates()
 	// rescueFailed reports the original failed turn end to the goal cluster
 	// when no retry runs; a started retry reports its own end instead.
 	rescueFailed()
@@ -84,4 +85,3 @@ type compactSeam interface {
 	rescueTurn(cause error, retry Input)
 }
 type settingsSeam interface{ replaceAgent(*core.Agent) }
-type interSeam interface{ deliverInterSession(Sender, string) error }

@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 )
@@ -23,9 +25,12 @@ type turnState struct {
 	cancel context.CancelFunc
 	live   LiveTurn
 	queue  []QueuedInput
-	// held keeps sub-agent reports that outlived their turn or agent. They are
-	// not runnable work: the next turn that starts takes them.
-	held       []core.QueuedMessage
+	// held keeps host updates (see hostUpdate) that outlived their turn or
+	// agent. They are not runnable work: the next turn that starts takes them.
+	held []core.QueuedMessage
+	// announced holds the submission sequence of each session message already
+	// reported as held.
+	announced  map[uint64]bool
 	next       uint64
 	projection turnInfoProjection
 	end        core.EvTurnEnd
@@ -56,6 +61,27 @@ func residentReport(hostEvent bool, origin InputOrigin) bool {
 	return hostEvent && origin == InputOriginResident
 }
 
+// sessionMessage reports whether an input is a message from another session.
+func sessionMessage(hostEvent bool, origin InputOrigin) bool {
+	return hostEvent && origin == InputOriginInterSession
+}
+
+// hostUpdate reports whether an input is host evidence that the model must
+// receive: it joins work in progress and survives a turn that did not take it.
+func hostUpdate(hostEvent bool, origin InputOrigin) bool {
+	return residentReport(hostEvent, origin) || sessionMessage(hostEvent, origin)
+}
+
+// queuedFrom is the core queue entry for in, worded as text. A session message
+// carries its sender into the transcript.
+func queuedFrom(in Input, text string) core.QueuedMessage {
+	message := core.QueuedMessage{Text: text, Images: in.Images, HostEvent: in.HostEvent, Origin: string(in.Origin), Accepted: in.accepted}
+	if sessionMessage(in.HostEvent, in.Origin) && in.From != nil {
+		message.Meta = core.SessionMessageMeta(core.SessionMessageSender{ID: string(in.From.SessionID), Title: in.From.Title, CWD: in.From.CWD})
+	}
+	return message
+}
+
 // joiningText is the wording of in when it joins a turn it did not start.
 func joiningText(in Input) string {
 	if in.asEvidence != "" {
@@ -64,34 +90,95 @@ func joiningText(in Input) string {
 	return in.Text
 }
 
-// holdReports moves queued sub-agent reports out of the runnable queue. They
-// join the next turn that starts.
-func (c *Controller) holdReports() {
+// holdUpdates moves queued host updates out of the runnable queues. They join
+// the next turn that starts. A running turn keeps its own queue.
+func (c *Controller) holdUpdates() {
+	moved := false
+	// The agent queue holds the older updates, so it goes first.
+	if !c.turn.busy && c.turn.agent != nil {
+		for _, message := range c.turn.agent.DrainQueuedMessages() {
+			if hostUpdate(message.HostEvent, InputOrigin(message.Origin)) {
+				c.hold(message)
+				moved = true
+				continue
+			}
+			c.turn.agent.QueuePrompt(message)
+		}
+	}
 	kept := c.turn.queue[:0:0]
 	for _, q := range c.turn.queue {
-		if !residentReport(q.Input.HostEvent, q.Input.Origin) {
+		if !hostUpdate(q.Input.HostEvent, q.Input.Origin) {
 			kept = append(kept, q)
 			continue
 		}
-		c.holdReport(q.Input)
+		c.holdUpdate(q.Input)
 	}
-	if len(kept) != len(c.turn.queue) {
+	if moved || len(kept) != len(c.turn.queue) {
 		c.turn.queue = kept
 		c.publishQueue()
 	}
 }
 
-func (c *Controller) holdReport(in Input) {
-	if in.reportDelivered {
+// holdUpdate holds an update that never reached the agent queue.
+func (c *Controller) holdUpdate(in Input) {
+	if in.updateDelivered {
 		return
 	}
-	c.turn.held = append(c.turn.held, core.QueuedMessage{Text: joiningText(in), Images: in.Images, HostEvent: true, Origin: string(in.Origin)})
+	c.stampUpdate(&in)
+	c.hold(queuedFrom(in, joiningText(in)))
 }
 
-// discardReports drops waiting reports that belong to a replaced conversation.
+// stampUpdate records when a host update arrived, so the model never takes one
+// that waited for a new one.
+func (c *Controller) stampUpdate(in *Input) {
+	if in.accepted.IsZero() && hostUpdate(in.HostEvent, in.Origin) {
+		in.accepted = c.deps.Clock()
+	}
+}
+
+// hold keeps message for the next turn. A held session message leaves the
+// published queue, so it is announced, once however often it is held again. A
+// warning leaves the status line alone, which may say why the turn stopped.
+func (c *Controller) hold(message core.QueuedMessage) {
+	if sessionMessage(message.HostEvent, InputOrigin(message.Origin)) {
+		// The sequence follows the message from queue to queue.
+		if message.SubmissionSequence == 0 {
+			c.turn.next++
+			message.SubmissionSequence = c.turn.next
+		}
+		if !c.turn.announced[message.SubmissionSequence] {
+			if c.turn.announced == nil {
+				c.turn.announced = map[uint64]bool{}
+			}
+			c.turn.announced[message.SubmissionSequence] = true
+			c.publish(EvNote, NoteEvent{Note: Note{Level: "warn", Text: heldNotice(message)}})
+		}
+	}
+	c.turn.held = append(c.turn.held, message)
+}
+
+func heldNotice(message core.QueuedMessage) string {
+	from, _ := core.SessionMessageSenderFromMeta(message.Meta)
+	name := tools.SanitizeSessionText(from.Title)
+	if strings.TrimSpace(name) == "" {
+		name = tools.SanitizeSessionText(from.ID)
+	}
+	return `message from "` + name + `" kept for the next turn`
+}
+
+// discardReports drops waiting sub-agent reports that belong to a replaced
+// conversation. Session messages are addressed to the session and stay.
 func (c *Controller) discardReports() {
-	c.holdReports()
-	c.turn.held = nil
+	c.turn.held = slices.DeleteFunc(c.turn.held, func(m core.QueuedMessage) bool {
+		return residentReport(m.HostEvent, InputOrigin(m.Origin))
+	})
+	waiting := len(c.turn.queue)
+	c.turn.queue = slices.DeleteFunc(c.turn.queue, func(q QueuedInput) bool {
+		return residentReport(q.Input.HostEvent, q.Input.Origin)
+	})
+	if len(c.turn.queue) != waiting {
+		c.publishQueue()
+	}
 }
 
 // pendingInputs projects both waiting queues for chips and draft recall. Core
@@ -100,17 +187,20 @@ func (s *turnState) pendingInputs() []QueuedInput {
 	out := append([]QueuedInput(nil), s.queue...)
 	if s.agent != nil {
 		for _, message := range s.agent.PendingQueuedMessages() {
-			// Sub-agent reports waiting here reach the running or next turn.
+			// Host updates waiting here reach the running or next turn.
 			// Other host evidence may be retained after errors without being
 			// runnable: publishing it would make headless completion wait forever.
-			origin := InputOriginUser
+			in := Input{Text: message.Text, Images: message.Images, HostEvent: message.HostEvent, Origin: InputOriginUser}
 			if message.HostEvent {
-				if !residentReport(true, InputOrigin(message.Origin)) {
+				in.Origin = InputOrigin(message.Origin)
+				if !hostUpdate(true, in.Origin) {
 					continue
 				}
-				origin = InputOriginResident
+				if from, ok := core.SessionMessageSenderFromMeta(message.Meta); ok && in.Origin == InputOriginInterSession {
+					in.From = &Sender{SessionID: ID(from.ID), Title: from.Title, CWD: from.CWD}
+				}
 			}
-			out = append(out, QueuedInput{Input: Input{Text: message.Text, Images: message.Images, HostEvent: message.HostEvent, Origin: origin}})
+			out = append(out, QueuedInput{Input: in})
 		}
 	}
 	return out
@@ -163,7 +253,8 @@ func (c *Controller) Submit(ctx context.Context, in Input) error {
 		if in.Origin == "" {
 			in.Origin = InputOrigin("user")
 		}
-		if in.Origin == "user" {
+		c.stampUpdate(&in)
+		if in.Origin == InputOriginUser || in.Origin == InputOriginTelegram {
 			c.turn.projection.LastUserInputAt = c.deps.Clock()
 		}
 		if c.isBusy() {
@@ -180,6 +271,13 @@ func (c *Controller) Submit(ctx context.Context, in Input) error {
 			c.drainQueued()
 		} else {
 			result = c.startTurn(in)
+			// A failed start queued nothing. Nobody can resend a session
+			// message, so it waits for the next turn.
+			if result != nil && sessionMessage(in.HostEvent, in.Origin) {
+				c.holdUpdate(in)
+				c.publishError(result.Error())
+				result = nil
+			}
 		}
 	})
 	if err != nil {
@@ -328,7 +426,10 @@ func (c *Controller) steerable(in Input) bool {
 // steer hands in to the agent steering queue for the next safe boundary. It
 // reports false when the agent rejects empty input.
 func (c *Controller) steer(ag *core.Agent, in Input, sequence uint64) bool {
-	return ag.QueuePrompt(core.QueuedMessage{Text: joiningText(in), Images: in.Images, HostEvent: in.HostEvent, Origin: string(in.Origin), SubmissionSequence: sequence, Meta: core.WithInvokedSkills(nil, c.inputInvokedSkills(in))})
+	message := queuedFrom(in, joiningText(in))
+	message.SubmissionSequence = sequence
+	message.Meta = core.WithInvokedSkills(message.Meta, c.inputInvokedSkills(in))
+	return ag.QueuePrompt(message)
 }
 
 // startTurnSteeringQueued starts in after compaction or a rescue. Input that
@@ -343,13 +444,14 @@ func (c *Controller) startTurnSteeringQueued(in Input) error {
 
 // injectsMidTurn reports whether in joins a running turn at its next safe
 // boundary without being steered by a user. Headless --orchestrate keeps its
-// one-turn-per-report continuation.
+// one-turn-per-report continuation, which does not concern session messages.
 func (c *Controller) injectsMidTurn(in Input) bool {
-	return residentReport(in.HostEvent, in.Origin) && !c.deps.HeadlessOrchestrate
+	return sessionMessage(in.HostEvent, in.Origin) ||
+		(residentReport(in.HostEvent, in.Origin) && !c.deps.HeadlessOrchestrate)
 }
 
 // steerQueuedInto moves queued input that would steer a running turn, and any
-// waiting sub-agent report, to the steering queue of ag, keeping their order.
+// waiting update that joins one, to the steering queue of ag, keeping order.
 // Actor only; called after the trigger has consumed armed skill pins.
 func (c *Controller) steerQueuedInto(ag *core.Agent) {
 	c.moveQueuedInto(ag, func(in Input) bool { return c.injectsMidTurn(in) || c.steerable(in) })
@@ -411,7 +513,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 		}
 	}
 	ag := c.turn.agent
-	// The turn now always starts. Held reports are the oldest waiting work.
+	// The turn now always starts. Held updates are the oldest waiting work.
 	for _, message := range c.turn.held {
 		ag.QueuePrompt(message)
 	}
@@ -430,12 +532,12 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 			}
 			in.invokedSkills = appendInvokedSkills(in.invokedSkills, pinned...)
 		}
-		if in.HostEvent && !in.reportDelivered {
-			// Queue the report before any steered input so it keeps its place.
-			ag.QueuePrompt(core.QueuedMessage{Text: in.Text, Images: in.Images, HostEvent: true, Origin: string(in.Origin)})
+		if in.HostEvent && !in.updateDelivered {
+			// Queue the host input before any steered input so it keeps its place.
+			ag.QueuePrompt(queuedFrom(in, in.Text))
 		}
 	}
-	// Hand waiting reports, and after compaction or a rescue the queued
+	// Hand waiting updates, and after compaction or a rescue the queued
 	// steerable input, to the turn. Reports joining a turn that a report
 	// started keep their standalone wording.
 	if residentReport(in.HostEvent, in.Origin) {
@@ -452,7 +554,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 	// A retry on a rescue model only continues. After a partial reply the
 	// request would end on the assistant, which some models reject. The partial
 	// is already saved, so it stays and a hidden message follows it.
-	if in.reportDelivered && ag.QueuedMessageCount() == 0 {
+	if in.updateDelivered && ag.QueuedMessageCount() == 0 {
 		if m := ag.Messages(); len(m) > 0 && m[len(m)-1].Role == provider.RoleAssistant {
 			ag.AppendUserContext(rescueContinuePrompt, map[string]string{AutoCompactContinueMetaKey: "true"})
 		}
@@ -497,7 +599,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 		if continuing {
 			err = ag.Continue(ctx, sink)
 		} else if in.HostEvent {
-			// runTurn queued the report on the actor.
+			// runTurn queued the host input on the actor.
 			err = ag.Continue(ctx, sink)
 		} else {
 			var meta map[string]string
@@ -535,7 +637,8 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 	c.turn.live = LiveTurn{}
 	c.turn.busy = false
 	c.turn.cancel = nil
-	c.turn.projection.Activity = Activity{Kind: "idle", Since: c.deps.Clock()}
+	c.turn.projection.LastTurnEndedAt = c.deps.Clock()
+	c.turn.projection.Activity = Activity{Kind: "idle", Since: c.turn.projection.LastTurnEndedAt}
 	if c.deps.SessionStore != nil {
 		c.deps.SessionStore.FlushSession()
 	}
@@ -544,8 +647,8 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 	// Match interactive_turn: repetition stops autonomous work but preserves
 	// explicit prompts; ordinary errors preserve host evidence without running
 	// it immediately; cancellation discards both. Scheduled work is separate.
-	// Sub-agent reports are always held for the next turn: their results cannot
-	// be asked for again.
+	// Host updates are always held for the next turn: sub-agent results and
+	// session messages cannot be asked for again.
 	repetitive := errors.Is(err, core.ErrRepetitiveLoop)
 	if repetitive || ctx.Err() != nil || err != nil {
 		pending := c.turn.agent.DrainQueuedMessages()
@@ -553,8 +656,8 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 		c.turn.queue = nil
 		var explicit []core.QueuedMessage
 		for _, message := range pending {
-			if residentReport(message.HostEvent, InputOrigin(message.Origin)) {
-				c.turn.held = append(c.turn.held, message)
+			if hostUpdate(message.HostEvent, InputOrigin(message.Origin)) {
+				c.hold(message)
 			} else if repetitive && !message.HostEvent {
 				explicit = append(explicit, message)
 			} else if ctx.Err() == nil && message.HostEvent {
@@ -563,8 +666,8 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 		}
 		for _, q := range host {
 			switch {
-			case residentReport(q.Input.HostEvent, q.Input.Origin):
-				c.holdReport(q.Input)
+			case hostUpdate(q.Input.HostEvent, q.Input.Origin):
+				c.holdUpdate(q.Input)
 			case q.Input.Origin == "scheduler":
 				if !repetitive {
 					c.turn.queue = append(c.turn.queue, q)
@@ -598,8 +701,8 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 		c.turn.rescueEnd.Err = err
 		// Clients see the session busy while the rescue holds the queue.
 		c.publishTurnInfo()
-		// A report-started turn already injected its report, or holds it.
-		failed.reportDelivered = residentReport(failed.HostEvent, failed.Origin)
+		// A turn started by an update already injected it, or holds it.
+		failed.updateDelivered = hostUpdate(failed.HostEvent, failed.Origin)
 		c.compactSeam.rescueTurn(err, *failed)
 		return
 	}
@@ -709,6 +812,7 @@ func (c *Controller) enqueueFront(in Input) {
 }
 func (c *Controller) enqueue(in Input) {
 	c.cancelPrediction()
+	c.stampUpdate(&in)
 	c.turn.next++
 	if c.turn.busy && c.turn.agent != nil && c.injectsMidTurn(in) && c.steer(c.turn.agent, in, c.turn.next) {
 		c.publishQueue()
@@ -851,7 +955,7 @@ func (c *Controller) endRescue() (aborted bool) {
 	aborted = c.turn.rescueAborted
 	c.turn.rescuing, c.turn.rescueAborted = false, false
 	if aborted {
-		c.holdReports()
+		c.holdUpdates()
 	}
 	return aborted
 }
@@ -885,6 +989,7 @@ type turnInfoProjection struct {
 	Usage                   provider.Usage
 	ContextUsed, ContextMax int
 	LastUserInputAt         time.Time
+	LastTurnEndedAt         time.Time
 	// Limits is the latest account allowance snapshot; zero when none.
 	Limits provider.SubscriptionLimits
 }
@@ -942,8 +1047,8 @@ func (c *Controller) setAgent(ag *core.Agent) error {
 	if old != nil && old != ag {
 		held := len(c.turn.held)
 		for _, message := range old.DrainQueuedMessages() {
-			if residentReport(message.HostEvent, InputOrigin(message.Origin)) {
-				c.turn.held = append(c.turn.held, message)
+			if hostUpdate(message.HostEvent, InputOrigin(message.Origin)) {
+				c.hold(message)
 			}
 		}
 		if len(c.turn.held) != held {

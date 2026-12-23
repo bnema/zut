@@ -36,6 +36,23 @@ func TestAdvisorNoteUserMessageRoundTrip(t *testing.T) {
 	}
 }
 
+func TestSessionMessageProjection(t *testing.T) {
+	from := core.SessionMessageSender{ID: "0123abcd", Title: "Other work", CWD: "/w/project"}
+	_, raw, err := daemonproto.EncodeAgentEvent(core.EvUserMessage{Message: provider.Message{Role: provider.RoleUser, Meta: core.SessionMessageMeta(from)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Sender core.SessionMessageSender `json:"session_message"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire.Sender != from {
+		t.Fatalf("projection session_message = %#v", wire.Sender)
+	}
+}
+
 func TestLegacyAdvisorReviewIsUnknown(t *testing.T) {
 	ev, err := daemonproto.DecodeAgentEvent("advisor_review", json.RawMessage(`{"type":"advisor_review","value":{"Kind":"change","Phase":"start"}}`))
 	if err != nil {

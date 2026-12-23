@@ -67,7 +67,10 @@ type Port interface {
 type Directory interface {
 	List(context.Context) []Info
 	Tree(context.Context) Tree
-	Send(ctx context.Context, from, to ID, text string) error
+	// Send delivers text to another session. wake states that the user agreed
+	// to wake an inactive target; without it, such a send is refused with
+	// ErrTargetInactive.
+	Send(ctx context.Context, from, to ID, text string, wake bool) error
 }
 
 // Factory constructs daemon session handles.

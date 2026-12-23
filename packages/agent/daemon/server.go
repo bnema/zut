@@ -568,9 +568,13 @@ func (c *client) port(ctx context.Context, req daemonproto.PortRequest) (any, er
 	switch req.Method {
 	case "submit":
 		// Clients always submit as the user; inter_session origin and a
-		// sender are reserved for Directory.Send (D10 loop guard).
+		// sender are reserved for Directory.Send (D10). Hidden messages lose
+		// reserved metadata, which would let them pose as such a message.
 		in := p.In
 		in.Origin, in.From = session.InputOriginUser, nil
+		for i := range in.Hidden {
+			in.Hidden[i].Meta = core.StripReservedStateMeta(in.Hidden[i].Meta)
+		}
 		return nil, h.Submit(ctx, in)
 	case "abort":
 		return nil, h.Abort(ctx)

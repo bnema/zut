@@ -56,7 +56,7 @@ func TestAbortCompactionFailsWithoutReplacingMessages(t *testing.T) {
 		before := ag.Messages()
 		turn.EXPECT().currentAgent().Return(ag).Maybe()
 		// No pending prompt: abort only drains what was already queued.
-		turn.EXPECT().holdReports().Return().Once()
+		turn.EXPECT().holdUpdates().Return().Once()
 		turn.EXPECT().drainQueued().Return().Once()
 		events, err := c.Subscribe(ctx, 0)
 		require.NoError(t, err)
@@ -96,7 +96,7 @@ func TestCompactBusyWhileCompacting(t *testing.T) {
 		c, ctx := newSyncTestController(t)
 		turn := lane9Turn(t, c, ctx)
 		turn.EXPECT().currentAgent().Return(blockingAgent(t, nil)).Maybe()
-		turn.EXPECT().holdReports().Return().Once()
+		turn.EXPECT().holdUpdates().Return().Once()
 		turn.EXPECT().drainQueued().Return().Once()
 		require.NoError(t, c.Compact(ctx))
 		synctest.Wait()
@@ -128,7 +128,7 @@ func TestAbortCompactionRequeuesPromptAndDrains(t *testing.T) {
 		// GO-008: the prompt rejoins the FRONT of the queue, then the queue drains.
 		var requeued bool
 		turn.EXPECT().enqueueFront(next).RunAndReturn(func(Input) { requeued = true }).Once()
-		turn.EXPECT().holdReports().Return().Once()
+		turn.EXPECT().holdUpdates().Return().Once()
 		turn.EXPECT().drainQueued().RunAndReturn(func() {
 			require.True(t, requeued, "drained before re-queueing the prompt")
 		}).Once()

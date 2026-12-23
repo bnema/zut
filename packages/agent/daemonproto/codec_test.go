@@ -100,7 +100,6 @@ func sessionPayloadCases() []struct {
 		{session.EvTitle, session.TitleEvent{}},
 		{session.EvCompaction, session.CompactionEvent{}},
 		{session.EvMessagesReplaced, session.MessagesReplacedEvent{}},
-		{session.EvInterSession, session.InterSessionEvent{}},
 		{session.EvAttach, session.AttachEvent{}},
 		{session.EvClosed, session.ClosedEvent{}},
 	}

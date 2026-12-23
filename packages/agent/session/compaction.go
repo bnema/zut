@@ -154,10 +154,10 @@ func (c *Controller) beginCompact(next *Input) error {
 			} else {
 				defer c.publishTurnInfo()
 			}
-			// A report alone never starts a turn once the user stopped the
+			// An update alone never starts a turn once the user stopped the
 			// compaction; it waits for input.
-			reportTrigger := next != nil && residentReport(next.HostEvent, next.Origin)
-			// stopped requeues the trigger and holds reports after the user
+			updateTrigger := next != nil && hostUpdate(next.HostEvent, next.Origin)
+			// stopped requeues the trigger and holds updates after the user
 			// stopped the compaction or declined its rescue.
 			stopped := func(drain bool) {
 				// The user stopped compaction, not the prompt: it runs first
@@ -166,13 +166,13 @@ func (c *Controller) beginCompact(next *Input) error {
 					c.compact.skipOnce = true
 					c.turnSeam.enqueueFront(*next)
 				}
-				c.turnSeam.holdReports()
+				c.turnSeam.holdUpdates()
 				c.endGoalWait()
 				if drain {
 					c.turnSeam.drainQueued()
 				}
 				// Nothing started: the one-shot bypass must not linger.
-				if reportTrigger && !c.turnSeam.isBusy() {
+				if updateTrigger && !c.turnSeam.isBusy() {
 					c.compact.skipOnce = false
 				}
 			}
@@ -210,11 +210,11 @@ func (c *Controller) beginCompact(next *Input) error {
 				c.publish(EvMessagesReplaced, MessagesReplacedEvent{})
 			}
 			if declined {
-				if reportTrigger {
+				if updateTrigger {
 					stopped(true)
 					return
 				}
-				c.turnSeam.holdReports()
+				c.turnSeam.holdUpdates()
 				c.endGoalWait()
 			}
 			// The triggering prompt survives success and failure alike. Input
@@ -267,7 +267,7 @@ func (c *Controller) rescueTurn(cause error, retry Input) {
 				if !errors.Is(err, tools.ErrQuestionsDeclined) {
 					c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: "rescue failed: " + err.Error()}})
 				} else {
-					c.turnSeam.holdReports()
+					c.turnSeam.holdUpdates()
 				}
 				// A failed rescue must not strand input queued behind the failed
 				// turn; a started queued turn reports its own end instead.

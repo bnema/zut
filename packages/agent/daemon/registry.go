@@ -79,6 +79,8 @@ type Daemon struct {
 	ctx        context.Context // lifecycle context, set by Run
 	stop       context.CancelFunc
 	deliverers map[session.ID]chan session.Input
+	// budgets holds the inter-session message budgets (directory.go).
+	budgets map[sessionPair]messageBudget
 	// bot holds hosted bot services and bridges (bot.go).
 	bot *botState
 }
@@ -105,6 +107,7 @@ func New(factory session.Factory) *Daemon {
 		controller: make(map[session.ID]*client),
 		clients:    make(map[uint64]*client),
 		deliverers: make(map[session.ID]chan session.Input),
+		budgets:    make(map[sessionPair]messageBudget),
 		log:        discardLogger(),
 		bot:        newBotState(),
 		peerUID:    os.Getuid(),

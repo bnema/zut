@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/bnema/zut/packages/agent/tools"
@@ -243,10 +244,13 @@ func (c *Controller) resumeWaitingGoal() {
 
 // endGoalWait runs when the user stops the work in progress, so that stopping
 // never starts the goal later. It gives up a wait that is already over, and one
-// whose turn would take held reports to the model; call it after holdReports.
-// A wait for running sub-agents with nothing held stays.
+// whose turn would take held reports to the model; call it after holdUpdates.
+// A wait for running sub-agents with no report held stays.
 func (c *Controller) endGoalWait() {
-	if len(c.turn.held) > 0 || !c.residentSeam.residentsRunning() {
+	reportHeld := slices.ContainsFunc(c.turn.held, func(m core.QueuedMessage) bool {
+		return residentReport(m.HostEvent, InputOrigin(m.Origin))
+	})
+	if reportHeld || !c.residentSeam.residentsRunning() {
 		c.goal.waitingResidents = false
 	}
 }

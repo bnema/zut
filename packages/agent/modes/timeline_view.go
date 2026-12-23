@@ -11,6 +11,7 @@ import (
 
 	"github.com/mattn/go-runewidth"
 
+	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 )
@@ -408,11 +409,16 @@ func buildTimelineEntries(data timelineData) []timelineEntry {
 				Summary: firstTimelineLine(strings.Join(textParts, "\n")), Time: message.Time,
 				Payload: prettyTimelineValue(timelineMessagePayload(message)),
 			}
+			if from, ok := core.SessionMessageSenderFromMeta(message.Meta); ok {
+				entry.Label = "SESSION"
+				entry.Summary = tui.SessionMessageSummary(from, strings.Join(textParts, "\n"), 120)
+			}
 			if !previousTime.IsZero() && !message.Time.IsZero() && message.Time.After(previousTime) {
 				entry.Duration = message.Time.Sub(previousTime).Round(time.Millisecond).String()
 			}
 			entries = append(entries, entry)
-			if !message.Time.IsZero() {
+			// A message that waited for its turn is older than the one before.
+			if message.Time.After(previousTime) {
 				previousTime = message.Time
 			}
 		}

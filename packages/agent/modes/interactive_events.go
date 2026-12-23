@@ -809,13 +809,6 @@ func (i *Interactive) applySessionViewEventLocked(ev session.Event) {
 		case "failed":
 			i.statusErr, i.statusOK = "compaction failed", ""
 		}
-	case session.InterSessionEvent:
-		label := "[message from " + string(d.From.SessionID)
-		if d.From.Title != "" {
-			label += " (" + d.From.Title + ")"
-		}
-		label += "] "
-		i.extNotes = append(i.extNotes, "  "+i.cfg.Theme.FGColor(i.cfg.Theme.Accent, label)+i.cfg.Theme.FGColor(i.cfg.Theme.Muted, d.Text))
 	}
 }
 

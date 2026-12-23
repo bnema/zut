@@ -102,4 +102,9 @@ func TestEventToJSONMarksAdvisorEvents(t *testing.T) {
 	if got := EventToJSON(core.EvUserMessage{Message: provider.Message{Role: provider.RoleUser}}); got["advisor_note"] != nil {
 		t.Fatalf("plain user event = %#v", got)
 	}
+	from := core.SessionMessageSender{ID: "0123abcd", Title: "Other work", CWD: "/w/project"}
+	message := core.EvUserMessage{Message: provider.Message{Role: provider.RoleUser, Meta: core.SessionMessageMeta(from)}}
+	if got := EventToJSON(message); got["session_message"] != from {
+		t.Fatalf("session message event = %#v", got)
+	}
 }

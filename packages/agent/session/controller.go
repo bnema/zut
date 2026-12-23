@@ -103,7 +103,6 @@ type Controller struct {
 	compact       compactState
 	predict       predictState
 	settings      settingsState
-	inter         interState
 	pins          skillPinsState
 	turnSeam      turnSeam
 	confirmSeam   confirmSeam
@@ -112,7 +111,6 @@ type Controller struct {
 	residentSeam  residentSeam
 	compactSeam   compactSeam
 	settingsSeam  settingsSeam
-	interSeam     interSeam
 	// waitingResidentsSince tracks the start of the current resident-only wait.
 	waitingResidentsSince time.Time
 	// actorBase is the parent of every actor context handed out by Do; it
@@ -168,7 +166,6 @@ func NewControllerWithOptions(ctx context.Context, deps Deps, opts Options) *Con
 	c.residentSeam = c
 	c.compactSeam = c
 	c.settingsSeam = c
-	c.interSeam = c
 	c.initGoal()
 	c.residentSeam.residentsInit()
 	c.initConfirm()
@@ -329,6 +326,7 @@ func (c *Controller) updateInfo() {
 		info.ContextUsed = projection.ContextUsed
 		info.ContextMax = projection.ContextMax
 		info.LastUserInputAt = projection.LastUserInputAt
+		info.LastTurnEndedAt = projection.LastTurnEndedAt
 		if limits := projection.Limits; limits.Provider != "" {
 			info.Limits = &limits
 		}
@@ -424,7 +422,6 @@ func (c *Controller) Snapshot(ctx context.Context) (Snapshot, error) {
 		c.res.snapshotInto(&out)
 		c.compact.snapshotInto(&out)
 		c.settings.snapshotInto(&out)
-		c.inter.snapshotInto(&out)
 		if buildErr != nil {
 			out.Notes = append(out.Notes, Note{Level: "error", Text: "session history unavailable: " + buildErr.Error()})
 		}

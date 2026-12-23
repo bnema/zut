@@ -274,6 +274,9 @@ func (c *Controller) recordDeferred(req PendingRequest) {
 	if req.Confirm != nil {
 		d.Tool = req.Confirm.Name
 		d.Summary = req.Confirm.Summary
+	} else if len(req.Questions) > 0 {
+		// The review dialog shows one line per action.
+		d.Summary = tools.SanitizeSessionText(req.Questions[0].Question)
 	}
 	if c.deps.DeferredStore != nil {
 		if err := c.deps.DeferredStore.Append(d); err != nil {

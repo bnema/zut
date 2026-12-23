@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	sessionpkg "github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -777,20 +778,23 @@ func (i *Interactive) redraw() {
 	// in flight. Shown directly above the status bar so they're close
 	// to the editor but don't push the chat around.
 	var queue []string
-	var queued []core.QueuedMessage
-	for _, q := range i.portQueue {
-		queued = append(queued, core.QueuedMessage{Text: q.Input.Text, Images: q.Input.Images, HostEvent: q.Input.HostEvent})
-	}
-	if len(queued) > 0 {
+	if len(i.portQueue) > 0 {
 		queue = append(queue, "")
 		hasUserMessage := false
-		for _, q := range queued {
-			hasUserMessage = hasUserMessage || !q.HostEvent
+		for _, q := range i.portQueue {
+			in := q.Input
 			label := i.cfg.Theme.FGColor(i.cfg.Theme.Accent, "  sliding in: ")
-			text := queuedMessageSummary(q, mainCols-17)
-			if q.HostEvent {
-				if summary, ok := i.view.SubagentReportSummary(q.Text); ok {
-					text = truncateLine(summary, mainCols-17)
+			var text string
+			if in.Origin == sessionpkg.InputOriginInterSession && in.From != nil {
+				from := core.SessionMessageSender{ID: string(in.From.SessionID), Title: in.From.Title, CWD: in.From.CWD}
+				text = tui.SessionMessageSummary(from, in.Text, mainCols-17)
+			} else {
+				hasUserMessage = hasUserMessage || !in.HostEvent
+				text = queuedMessageSummary(core.QueuedMessage{Text: in.Text, Images: in.Images}, mainCols-17)
+				if in.HostEvent {
+					if summary, ok := i.view.SubagentReportSummary(in.Text); ok {
+						text = truncateLine(summary, mainCols-17)
+					}
 				}
 			}
 			queue = append(queue, label+i.cfg.Theme.FGColor(i.cfg.Theme.Muted, text))
