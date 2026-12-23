@@ -242,7 +242,13 @@ func (c *Controller) call(ctx context.Context, fn func()) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-c.done:
-		return ErrClosed
+		// fn may have run just before the loop stopped, or stopped it itself.
+		select {
+		case <-complete:
+			return nil
+		default:
+			return ErrClosed
+		}
 	}
 }
 

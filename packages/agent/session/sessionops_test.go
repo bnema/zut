@@ -211,6 +211,18 @@ func TestCloseDuringCompactionWaitsForIt(t *testing.T) {
 	nextEvent(t, ctx, events, EvClosed)
 }
 
+// Go picks at random between ready channels, so only repetition reliably shows
+// a completed call reported as closed.
+func TestCallThatClosesTheSessionSucceeds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for range 1000 {
+			c := NewController(t.Context(), Deps{})
+			require.NoError(t, c.call(t.Context(), func() { c.requestClose("user_exit") }))
+			<-c.Done()
+		}
+	})
+}
+
 func TestCloseReasonReliableWithoutEvents(t *testing.T) {
 	for _, mode := range []string{"explicit", "actor", "context"} {
 		t.Run(mode, func(t *testing.T) {
