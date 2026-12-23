@@ -112,33 +112,82 @@ func (p *RemotePort) Snapshot(ctx context.Context) (session.Snapshot, error) {
 // local capacity first. Intentional detach, session closure and refused attaches
 // remain terminal.
 func (p *RemotePort) Subscribe(ctx context.Context, afterSeq uint64) (<-chan session.Event, error) {
-	s := &subscription{port: p, last: afterSeq, out: make(chan session.Event, SubscriberBuffer+1), stop: make(chan struct{}), resub: make(chan struct{}, 1)}
+	s := &subscription{port: p, last: afterSeq, out: make(chan session.Event, SubscriberBuffer+1), stop: make(chan struct{}), resub: make(chan struct{}, 1), ended: make(chan struct{})}
 	c := p.c
 	conn, err := c.conn(ctx)
 	if err != nil {
 		return nil, err
 	}
+	// requests is aborted detachTimeout after the stream finishes, so that an
+	// unanswered attach cannot hold back the stream that replaced it.
+	requests, abort := context.WithCancel(ctx)
+	s.abort = abort
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
+		abort()
 		return nil, daemonproto.ErrClosed
 	}
-	if old := c.subs[p.id]; old != nil {
-		defer old.finish(nil)
-	}
+	prev := c.tails[p.id]
 	c.subs[p.id] = s
+	c.tails[p.id] = s
 	c.routines.Add(1)
 	c.mu.Unlock()
-	if err := s.attach(ctx, conn); err != nil {
+	if prev != nil {
+		prev.finish(nil)
+		// A detach that arrives after our attach would end this stream in the
+		// daemon, so attach only once every earlier stream has ended.
+		select {
+		case <-prev.ended:
+		case <-ctx.Done():
+		}
+	}
+	err = ctx.Err()
+	if err == nil {
+		err = s.attach(requests, conn)
+		if errors.Is(err, context.Canceled) && ctx.Err() == nil {
+			err = nil // replaced and aborted: return the finished stream
+		}
+	}
+	if err != nil {
 		s.finish(nil)
-		c.routines.Done()
+		c.end(s, prev)
 		return nil, err
 	}
 	go func() {
-		defer c.routines.Done()
-		s.supervise(ctx, conn)
+		defer c.end(s, prev)
+		s.supervise(ctx, requests, conn)
 	}()
 	return s.out, nil
+}
+
+// end marks s, which sends and awaits no more requests, as ended once prev has
+// ended too: a successor of s must not overtake a request of an earlier stream.
+// It then releases s's share of c.routines. A daemon that takes longer than
+// detachTimeout can still apply an abandoned request after the next attach.
+func (c *Client) end(s, prev *subscription) {
+	s.abort()
+	done := func() {
+		c.mu.Lock()
+		if c.tails[s.port.id] == s {
+			delete(c.tails, s.port.id)
+		}
+		c.mu.Unlock()
+		close(s.ended)
+		c.routines.Done()
+	}
+	if prev != nil {
+		select {
+		case <-prev.ended:
+		default: // Subscribe gave up waiting; do not block its caller
+			go func() {
+				<-prev.ended
+				done()
+			}()
+			return
+		}
+	}
+	done()
 }
 
 func (c *Client) dropSub(s *subscription) {
@@ -191,6 +240,10 @@ type subscription struct {
 	// resub asks supervise to re-attach after the daemon dropped this
 	// subscriber as a slow consumer.
 	resub chan struct{}
+	// ended closes once neither this stream nor an earlier one of the session
+	// sends or awaits any more requests to the daemon.
+	ended chan struct{}
+	abort context.CancelFunc // cancels the stream's requests; set once
 }
 
 // deliver forwards ev unless already delivered or recovery is pending. A
@@ -355,6 +408,9 @@ func (s *subscription) finish(final *session.Event) {
 	}
 	close(s.out)
 	close(s.stop)
+	if s.abort != nil {
+		time.AfterFunc(detachTimeout, s.abort)
+	}
 	s.mu.Unlock()
 	s.port.c.dropSub(s)
 	if log := s.port.c.opts.Logger; log != nil {
@@ -446,18 +502,26 @@ func transient(err error) bool {
 // supervise ends the stream on ctx, reconnects after transport loss and
 // re-attaches after a daemon-side slow_consumer drop. Any non-transport
 // failure (the daemon answered and refused) is terminal.
-func (s *subscription) supervise(ctx context.Context, conn *daemonproto.Conn) {
-	defer s.finish(nil)
+//
+// ctx is the caller's; requests bounds what is sent to the daemon. However the
+// loop exits, a canceled ctx releases control: it may be noticed only after a
+// replacement finished the stream, whose attach can still fail or only observe.
+func (s *subscription) supervise(ctx, requests context.Context, conn *daemonproto.Conn) {
+	defer func() {
+		if ctx.Err() != nil {
+			s.detachOnCancel()
+		}
+		s.finish(nil)
+	}()
 	for {
 		var err error
 		select {
 		case <-ctx.Done():
-			s.detachOnCancel()
 			return
 		case <-s.stop:
 			return
 		case <-s.resub:
-			if err = s.reattach(ctx, conn); err == nil {
+			if err = s.reattach(requests, conn); err == nil {
 				continue
 			}
 		case <-conn.Done():
@@ -473,9 +537,9 @@ func (s *subscription) supervise(ctx context.Context, conn *daemonproto.Conn) {
 		for {
 			if err == nil || transient(err) {
 				var next *daemonproto.Conn
-				next, err = s.port.c.conn(ctx)
+				next, err = s.port.c.conn(requests)
 				if err == nil {
-					err = s.reattach(ctx, next)
+					err = s.reattach(requests, next)
 					if err == nil {
 						conn = next
 						break
@@ -483,7 +547,6 @@ func (s *subscription) supervise(ctx context.Context, conn *daemonproto.Conn) {
 				}
 			}
 			if ctx.Err() != nil {
-				s.detachOnCancel()
 				return
 			}
 			if s.port.c.isClosed() {
@@ -497,7 +560,6 @@ func (s *subscription) supervise(ctx context.Context, conn *daemonproto.Conn) {
 			select {
 			case <-ctx.Done():
 				t.Stop()
-				s.detachOnCancel()
 				return
 			case <-s.stop:
 				t.Stop()

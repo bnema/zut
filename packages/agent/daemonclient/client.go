@@ -56,12 +56,15 @@ type Client struct {
 	path string
 	opts Options
 
-	dialMu   sync.Mutex // serializes connects; never held by the read loop
-	mu       sync.Mutex // guards the fields below; never held across I/O
-	cur      *daemonproto.Conn
-	hello    daemonproto.HelloData
-	warned   bool
-	subs     map[session.ID]*subscription
+	dialMu sync.Mutex // serializes connects; never held by the read loop
+	mu     sync.Mutex // guards the fields below; never held across I/O
+	cur    *daemonproto.Conn
+	hello  daemonproto.HelloData
+	warned bool
+	subs   map[session.ID]*subscription
+	// tails holds, per session, the newest stream that has not ended. Unlike
+	// subs it keeps finished streams that may still send requests.
+	tails    map[session.ID]*subscription
 	closed   bool
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -82,7 +85,7 @@ func Dial(ctx context.Context, socketPath string, opts Options) (*Client, error)
 	if opts.Warnings == nil {
 		opts.Warnings = io.Discard
 	}
-	c := &Client{path: socketPath, opts: opts, subs: make(map[session.ID]*subscription)}
+	c := &Client{path: socketPath, opts: opts, subs: make(map[session.ID]*subscription), tails: make(map[session.ID]*subscription)}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	if _, err := c.conn(ctx); err != nil {
 		c.cancel()

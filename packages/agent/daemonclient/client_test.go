@@ -304,6 +304,31 @@ func TestSubscribeCancelDetachesControllingPort(t *testing.T) {
 	require.Equal(t, 1, d.count("detach"))
 }
 
+// A detach sent for a canceled stream must reach the daemon before the attach
+// of the stream that replaces it, or it would end the new stream.
+func TestSubscribeAfterCancelIsNotDetached(t *testing.T) {
+	d, path := newDaemon(t, "v", daemonproto.ProtocolVersion)
+	c := dial(t, path, Options{ClientVersion: "v"})
+	port := c.Port("s1", true)
+	for range 200 {
+		ctx, cancel := context.WithCancel(testCtx(t))
+		_, err := port.Subscribe(ctx, 0)
+		require.NoError(t, err)
+		c.mu.Lock()
+		canceled := c.subs["s1"]
+		c.mu.Unlock()
+		cancel()
+		_, err = port.Subscribe(testCtx(t), 0)
+		require.NoError(t, err)
+		<-canceled.ended
+
+		d.mu.Lock()
+		last := d.types[len(d.types)-1]
+		d.mu.Unlock()
+		require.Equal(t, "attach", last)
+	}
+}
+
 func TestSubscribeAfterDisconnectFails(t *testing.T) {
 	_, path := newDaemon(t, "v", daemonproto.ProtocolVersion)
 	c := dial(t, path, Options{ClientVersion: "v"})

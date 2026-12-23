@@ -38,8 +38,10 @@ type miniDaemon struct {
 	attaches  []daemonproto.AttachRequest
 	onAttach  chan struct{} // optional; signaled after each successful attach
 	onDetach  chan struct{} // optional; signaled after each detach request
-	closeOnce sync.Once
-	wg        sync.WaitGroup
+	// optional; while open, the next attach and every detach stay unanswered
+	holdAttach, holdDetach chan struct{}
+	closeOnce              sync.Once
+	wg                     sync.WaitGroup
 }
 
 func startMiniDaemon(path, version string, protocol int) (*miniDaemon, error) {
@@ -63,23 +65,27 @@ func (d *miniDaemon) accept() {
 		if err != nil {
 			return
 		}
-		var conn *daemonproto.Conn
-		conn = daemonproto.NewConn(nc, daemonproto.Options{OnRequest: func(ctx context.Context, r daemonproto.Request) (any, error) {
-			return d.handle(conn, r)
-		}})
-		d.mu.Lock()
-		d.conns[conn] = true
-		d.mu.Unlock()
-		d.wg.Add(1)
-		go func() {
-			defer d.wg.Done()
-			_ = conn.Serve(context.Background())
-			d.mu.Lock()
-			delete(d.conns, conn)
-			delete(d.attached, conn)
-			d.mu.Unlock()
-		}()
+		d.serve(nc)
 	}
+}
+
+func (d *miniDaemon) serve(nc net.Conn) {
+	var conn *daemonproto.Conn
+	conn = daemonproto.NewConn(nc, daemonproto.Options{OnRequest: func(ctx context.Context, r daemonproto.Request) (any, error) {
+		return d.handle(conn, r)
+	}})
+	d.mu.Lock()
+	d.conns[conn] = true
+	d.mu.Unlock()
+	d.wg.Add(1)
+	go func() {
+		defer d.wg.Done()
+		_ = conn.Serve(context.Background())
+		d.mu.Lock()
+		delete(d.conns, conn)
+		delete(d.attached, conn)
+		d.mu.Unlock()
+	}()
 }
 
 func (d *miniDaemon) handle(conn *daemonproto.Conn, r daemonproto.Request) (any, error) {
@@ -93,6 +99,13 @@ func (d *miniDaemon) handle(conn *daemonproto.Conn, r daemonproto.Request) (any,
 		var a daemonproto.AttachRequest
 		if err := json.Unmarshal(r.Raw, &a); err != nil {
 			return nil, err
+		}
+		d.mu.Lock()
+		hold := d.holdAttach
+		d.holdAttach = nil
+		d.mu.Unlock()
+		if hold != nil {
+			<-hold
 		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
@@ -168,7 +181,7 @@ func (d *miniDaemon) handle(conn *daemonproto.Conn, r daemonproto.Request) (any,
 		return session.Info{ID: "s2"}, nil
 	case "detach":
 		d.mu.Lock()
-		onDetach := d.onDetach
+		onDetach, hold := d.onDetach, d.holdDetach
 		d.mu.Unlock()
 		if onDetach != nil {
 			select { // coalesced: never blocks the handler
@@ -176,6 +189,12 @@ func (d *miniDaemon) handle(conn *daemonproto.Conn, r daemonproto.Request) (any,
 			default:
 			}
 		}
+		if hold != nil {
+			<-hold
+		}
+		d.mu.Lock()
+		delete(d.attached, conn)
+		d.mu.Unlock()
 		return nil, nil
 	case "close":
 		return nil, nil

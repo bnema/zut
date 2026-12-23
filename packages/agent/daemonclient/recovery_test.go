@@ -59,7 +59,7 @@ func TestPausedRecoveryTerminates(t *testing.T) {
 				conn := daemonproto.NewConn(left, daemonproto.Options{})
 				defer conn.Close()
 				exited := make(chan struct{})
-				go func() { defer close(exited); s.supervise(ctx, conn) }()
+				go func() { defer close(exited); s.supervise(ctx, ctx, conn) }()
 				synctest.Wait()
 				// supervise is now waiting for local capacity, not reading its outer select.
 				if name == "cancel" {
