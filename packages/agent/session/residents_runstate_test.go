@@ -200,3 +200,36 @@ func TestResidentRunStateUntilCompletionQueued(t *testing.T) {
 		c.turnSeam = c
 	}))
 }
+
+// Acceptance and completion may reach the actor in one batch. The Info that the
+// acceptance publishes must not claim idle while the completion still waits.
+func TestResidentRunStateWithinOneBatch(t *testing.T) {
+	manager := newMockResidentHostLocal(t)
+	manager.EXPECT().Revision().Return(0).Maybe()
+	var accepted func(subagents.ResidentChildSpec, string, string)
+	var completion func(subagents.ResidentCompletion) bool
+	manager.EXPECT().SetAcceptedObserver(mock.Anything).Run(func(f func(subagents.ResidentChildSpec, string, string)) { accepted = f })
+	manager.EXPECT().SetCompletionObserver(mock.Anything).Run(func(f func(subagents.ResidentCompletion) bool) { completion = f })
+	manager.EXPECT().SetUpdateObserver(mock.Anything).Return()
+	manager.EXPECT().Snapshot().Return([]subagents.ResidentSnapshot{{ID: "child", State: subagents.ResidentIdle}}).Maybe()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	c := NewController(ctx, Deps{ResidentManager: manager})
+	defer func() { cancel(); <-c.Done() }()
+
+	turn := newMockturnSeam(t)
+	turn.EXPECT().isBusy().Return(false)
+	turn.EXPECT().turnOrigin().Return("")
+	turn.EXPECT().turnInfo().Return(turnInfoProjection{})
+	turn.EXPECT().drainQueued().Return().Once()
+	var published RunState
+	turn.EXPECT().enqueue(mock.Anything).Run(func(Input) { published = c.Info().Run }).Once()
+
+	require.NoError(t, c.call(ctx, func() {
+		c.turnSeam = turn
+		accepted(subagents.ResidentChildSpec{ID: "child"}, "turn", "task")
+		require.True(t, completion(subagents.ResidentCompletion{ChildID: "child", TurnID: "turn", Task: "task"}))
+		c.res.runPending()
+		c.turnSeam = c
+	}))
+	require.Equal(t, RunStateRunning, published, "idle was published before the report was queued")
+}

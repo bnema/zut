@@ -184,27 +184,37 @@ func (s *residentState) wakeLocked() {
 // runPending runs on the actor. Work stays queued until the actor takes it, so
 // an abandoned post never loses accepted completions. Delivered updates are
 // only enqueued; an idle manager has no turn end to drain them, so runPending
-// starts the queue itself unless the session is shutting down.
+// starts the queue itself unless the session is shutting down. Items leave the
+// inbox one at a time: each may publish Info, which must not claim idle while a
+// later one holds a completion (see residentsUndelivered).
 func (s *residentState) runPending() {
+	ran := false
 	for {
 		s.inboxMu.Lock()
-		items, closed := s.inbox, s.closed
-		dirty := s.dirty && (s.activityReady || closed)
+		closed := s.closed
+		if len(s.inbox) > 0 {
+			fn := s.inbox[0]
+			s.inbox[0] = nil
+			s.inbox = s.inbox[1:]
+			s.inboxMu.Unlock()
+			fn()
+			ran = true
+			continue
+		}
 		s.inbox = nil
+		dirty := s.dirty && (s.activityReady || closed)
 		if dirty {
 			s.dirty, s.activityReady = false, false
 			s.activityTimer = nil
 		}
 		s.inboxMu.Unlock()
-		if len(items) == 0 && !dirty {
+		if !ran && !dirty {
 			return
 		}
-		for _, fn := range items {
-			fn()
-		}
-		if len(items) > 0 && !closed {
+		if ran && !closed {
 			s.controller.turnSeam.drainQueued()
 		}
+		ran = false
 		if dirty {
 			s.controller.publish(EvInfo, InfoEvent{Info: s.controller.residentInfo()})
 		}
