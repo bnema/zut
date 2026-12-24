@@ -173,6 +173,7 @@ func TestSessionLogsSubagentLifecycle(t *testing.T) {
 	m.EXPECT().SetAcceptedObserver(mock.Anything).Run(func(f func(subagents.ResidentChildSpec, string, string)) { accepted = f })
 	m.EXPECT().SetCompletionObserver(mock.Anything).Run(func(f func(subagents.ResidentCompletion) bool) { completed = f })
 	m.EXPECT().SetUpdateObserver(mock.Anything)
+	m.EXPECT().SetWriteObserver(mock.Anything)
 	m.EXPECT().Snapshot().Return(nil).Maybe()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	c := NewController(ctx, Deps{Logger: logger, ResidentManager: m})

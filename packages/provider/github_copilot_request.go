@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -24,8 +25,15 @@ func (c *copilotClient) SetModelMetadata(model Model) { c.router.SetModelMetadat
 
 func (c *copilotClient) Stream(ctx context.Context, req Request) (<-chan Event, error) {
 	metadata := copilotRequestMetadata{initiator: "user"}
-	if len(req.Messages) > 0 && req.Messages[len(req.Messages)-1].Role != RoleUser {
-		metadata.initiator = "agent"
+	// Host context may follow the prompt; it does not start the request.
+	for _, message := range slices.Backward(req.Messages) {
+		if message.Role == RoleDeveloper {
+			continue
+		}
+		if message.Role != RoleUser {
+			metadata.initiator = "agent"
+		}
+		break
 	}
 	for _, message := range req.Messages {
 		if message.Role == RoleUser || message.Role == RoleTool {

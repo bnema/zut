@@ -41,7 +41,7 @@ func TestSessionsToolMetadata(t *testing.T) {
 	require.Equal(t, SessionsToolName, tool.Name())
 	require.True(t, json.Valid(tool.Schema()))
 	desc := tool.Description()
-	for _, want := range []string{"attached", "inactive", "10 messages", "never valid in another", "workspace", "sub-agents", "plan step", "goal", "unique ID prefix", "exact title"} {
+	for _, want := range []string{"attached", "inactive", "10 messages", "never valid in another", "by project", "[Parallel work]", "sub-agents", "plan step", "goal", "unique ID prefix", "exact title"} {
 		require.Contains(t, desc, want)
 	}
 	var _ core.Tool = tool

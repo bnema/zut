@@ -198,6 +198,7 @@ func TestStoppedTurnHoldsSessionMessage(t *testing.T) {
 			streaming := make(chan struct{})
 			release := make(chan struct{})
 			client := providermocks.NewMockClient(t)
+			failCurrentWork(client)
 			client.EXPECT().Name().Return("test").Maybe()
 			requests := make(chan provider.Request, 4)
 			calls := 0
@@ -323,6 +324,7 @@ func TestRescueRetryDeliversSessionMessageOnce(t *testing.T) {
 			goal.EXPECT().goalAfterTurn(mock.Anything).Return().Maybe()
 			confirm.EXPECT().awaitPending(mock.Anything, mock.Anything).Return([]tools.QuestionAnswer{{Custom: "openai/new"}}, nil).Once()
 			client := providermocks.NewMockClient(t)
+			failCurrentWork(client)
 			client.EXPECT().Name().Return("openai").Maybe()
 			retried := make(chan provider.Request, 2)
 			client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req provider.Request) (<-chan provider.Event, error) {

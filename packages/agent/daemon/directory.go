@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -14,37 +13,12 @@ import (
 
 var _ session.Directory = (*Daemon)(nil)
 
-// List returns Info for every open session, ordered by ID.
+// List returns Info for every open session, ordered by ID. It never waits for
+// file access: RepoRoot comes from what was last read.
 func (d *Daemon) List(context.Context) []session.Info {
-	es := d.entries()
-	out := make([]session.Info, 0, len(es))
-	for _, e := range es {
-		out = append(out, e.h.Info())
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return out
-}
-
-// Tree groups open sessions by Info.RepoRoot, falling back to CWD.
-func (d *Daemon) Tree(ctx context.Context) session.Tree {
-	groups := map[string][]session.SessionNode{}
-	var roots []string
-	for _, info := range d.List(ctx) {
-		root := info.RepoRoot
-		if root == "" {
-			root = info.CWD
-		}
-		if _, ok := groups[root]; !ok {
-			roots = append(roots, root)
-		}
-		groups[root] = append(groups[root], session.SessionNode{Info: info, Residents: info.Residents})
-	}
-	sort.Strings(roots)
-	tree := session.Tree{Workspaces: make([]session.WorkspaceNode, 0, len(roots))}
-	for _, r := range roots {
-		tree.Workspaces = append(tree.Workspaces, session.WorkspaceNode{RepoRoot: r, Sessions: groups[r]})
-	}
-	return tree
+	infos, cwds := d.sessionInfos()
+	d.fillRepoRoots(infos, cwds)
+	return infos
 }
 
 // maxMessagesPerPair bounds the messages two sessions may exchange, both

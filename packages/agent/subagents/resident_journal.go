@@ -126,6 +126,9 @@ type ResidentChildSpec struct {
 	InheritSkills         *bool         `json:"inherit_skills,omitempty"`
 	Permissions           []string      `json:"permissions,omitempty"`
 	Required              bool          `json:"required,omitempty"`
+	// Title is the short label given at spawn, for display. The child does not
+	// receive it.
+	Title string `json:"title,omitempty"`
 }
 
 type residentRecord struct {

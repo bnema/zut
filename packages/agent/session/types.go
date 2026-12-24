@@ -36,20 +36,22 @@ type ShellResult struct {
 
 // Info is a terminal-free session contract payload.
 type Info struct {
-	ID              string            `json:"id"`
-	Title           string            `json:"title"`
-	CWD             string            `json:"cwd"`
-	RepoRoot        string            `json:"repo_root"`
-	Provider        string            `json:"provider"`
-	Model           string            `json:"model"`
-	Reasoning       string            `json:"reasoning"`
-	FastMode        bool              `json:"fast_mode"`
-	Attach          AttachState       `json:"attach"`
-	Run             RunState          `json:"run"`
-	CurrentOrigin   InputOrigin       `json:"current_origin"`
-	Activity        Activity          `json:"activity"`
-	Goal            *GoalSummary      `json:"goal"`
-	PlanStep        *PlanStepSummary  `json:"plan_step"`
+	ID            string           `json:"id"`
+	Title         string           `json:"title"`
+	CWD           string           `json:"cwd"`
+	RepoRoot      string           `json:"repo_root"`
+	Provider      string           `json:"provider"`
+	Model         string           `json:"model"`
+	Reasoning     string           `json:"reasoning"`
+	FastMode      bool             `json:"fast_mode"`
+	Attach        AttachState      `json:"attach"`
+	Run           RunState         `json:"run"`
+	CurrentOrigin InputOrigin      `json:"current_origin"`
+	Activity      Activity         `json:"activity"`
+	Goal          *GoalSummary     `json:"goal"`
+	PlanStep      *PlanStepSummary `json:"plan_step"`
+	// CurrentWork is one line saying what the session does now; empty when unknown.
+	CurrentWork     string            `json:"current_work,omitempty"`
 	Residents       []ResidentSummary `json:"residents"`
 	Schedules       int               `json:"schedules"`
 	Deferred        int               `json:"deferred"`
@@ -63,10 +65,13 @@ type Info struct {
 	LastTurnEndedAt time.Time `json:"last_turn_ended_at,omitzero"`
 	SessionPath     string    `json:"session_path"`
 	// Jailed is the live sandbox lock state; nil means unknown.
-	Jailed           *bool  `json:"jailed,omitempty"`
-	NoYolo           bool   `json:"no_yolo,omitempty"`
-	SessionsDisabled bool   `json:"sessions_disabled,omitempty"`
-	AuthMethod       string `json:"auth_method,omitempty"` // Credential classification only.
+	Jailed           *bool `json:"jailed,omitempty"`
+	NoYolo           bool  `json:"no_yolo,omitempty"`
+	SessionsDisabled bool  `json:"sessions_disabled,omitempty"`
+	// SideChat marks a side conversation (/btw): a headless fork that other
+	// sessions are not told about. Absent from older daemons.
+	SideChat   bool   `json:"side_chat,omitempty"`
+	AuthMethod string `json:"auth_method,omitempty"` // Credential classification only.
 	// Profiles lists the model profile slots (empty entry = unassigned).
 	Profiles []QuickModelShortcut `json:"profiles,omitempty"`
 	// ActiveProfile is this session's one-based active slot (0 none).
@@ -200,7 +205,9 @@ type PlanStepSummary struct {
 
 // ResidentSummary is a terminal-free session contract payload.
 type ResidentSummary struct {
-	ID        string    `json:"id"`
+	ID string `json:"id"`
+	// Title is the short label given at spawn; empty when none was given.
+	Title     string    `json:"title,omitempty"`
 	Profile   string    `json:"profile"`
 	State     string    `json:"state"`
 	Workspace string    `json:"workspace"`
@@ -290,6 +297,9 @@ type Input struct {
 	asEvidence string
 	// accepted is when a host update arrived; zero for other input.
 	accepted time.Time
+	// workSeq numbers a user message that current work describes; zero for
+	// other input.
+	workSeq uint64
 	// updateDelivered marks the retry of a turn that a sub-agent report or a
 	// session message started: it is already in the transcript or held, so the
 	// turn only continues.
@@ -413,8 +423,15 @@ type Tree struct {
 }
 
 // WorkspaceNode is a terminal-free session contract payload.
+//
+// A workspace is one project: all worktrees of a repository, or a directory
+// outside any repository. A session is listed under the project of its working
+// directory and under each project it or its sub-agents wrote to. A directory
+// outside any repository is listed only for a session without such writes.
 type WorkspaceNode struct {
-	RepoRoot string        `json:"repo_root"`
+	RepoRoot string `json:"repo_root"`
+	// Name is the short project name.
+	Name     string        `json:"name,omitempty"`
 	Sessions []SessionNode `json:"sessions"`
 }
 
@@ -422,6 +439,20 @@ type WorkspaceNode struct {
 type SessionNode struct {
 	Info      Info              `json:"info"`
 	Residents []ResidentSummary `json:"residents"`
+	// Work is what the session itself wrote in this project.
+	Work ProjectWork `json:"work,omitzero"`
+	// ResidentWork is the same per sub-agent ID, only for those that wrote.
+	ResidentWork map[string]ProjectWork `json:"resident_work,omitempty"`
+}
+
+// ProjectWork describes recent writes of one agent in one project.
+type ProjectWork struct {
+	// Branches are the checked-out branches of the worktrees written to, or of
+	// the working directory when nothing was written. Sorted.
+	Branches []string `json:"branches,omitempty"`
+	// Conflicts are repository-relative files the viewer wrote too, even in
+	// another worktree. Sorted.
+	Conflicts []string `json:"conflicts,omitempty"`
 }
 
 // CreateSpec is a terminal-free session contract payload.

@@ -15,6 +15,14 @@ packages:
     interfaces:
       Port:
       Directory:
+        configs:
+          - dir: packages/agent/session/sessionmocks
+            pkgname: sessionmocks
+            filename: Directory_mock.go
+          - dir: packages/agent/session
+            pkgname: session
+            filename: directory_mock_test.go
+            structname: mockDirectoryLocal
       Factory:
       Handle:
       AgentBuilder:
@@ -166,6 +174,12 @@ packages:
           pkgname: daemon
           filename: reconciler_mock_test.go
           structname: mockReconciler
+      gitReader:
+        config:
+          dir: packages/agent/daemon
+          pkgname: daemon
+          filename: gitReader_mock_test.go
+          structname: mockGitReader
       BotFactory:
         config:
           dir: packages/agent/daemon
@@ -187,6 +201,7 @@ packages:
       filename: '{{.InterfaceName}}_mock.go'
     interfaces:
       Client:
+      SidePredictionSupporter:
   github.com/bnema/zut/packages/agent/internal/procgroup:
     interfaces:
       signaler:

@@ -27,6 +27,7 @@ func TestResidentsCompletionDelivery(t *testing.T) {
 			m.EXPECT().SetAcceptedObserver(mock.Anything).Run(func(f func(subagents.ResidentChildSpec, string, string)) { accepted = f })
 			m.EXPECT().SetCompletionObserver(mock.Anything).Run(func(f func(subagents.ResidentCompletion) bool) { completed = f })
 			m.EXPECT().SetUpdateObserver(mock.Anything).Run(func(f func(string)) { update = f })
+			m.EXPECT().SetWriteObserver(mock.Anything)
 			live := subagents.ResidentSnapshot{ID: "child", State: subagents.ResidentRunning, Profile: "worker",
 				TurnStartedAt: time.Now().UTC().Add(-time.Minute), ActivityUpdatedAt: time.Now().UTC(),
 				WaitingForModel: true, Usage: provider.Usage{InputTokens: 123}, ContextUsed: 456, ContextMax: 8192, Subscription: true}
@@ -78,6 +79,7 @@ func TestResidentActions(t *testing.T) {
 	m.EXPECT().SetAcceptedObserver(mock.Anything)
 	m.EXPECT().SetCompletionObserver(mock.Anything)
 	m.EXPECT().SetUpdateObserver(mock.Anything)
+	m.EXPECT().SetWriteObserver(mock.Anything)
 	m.EXPECT().Snapshot().Return(nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	c := NewController(ctx, Deps{ResidentManager: m})
@@ -101,6 +103,7 @@ func TestResidentConcurrentReports(t *testing.T) {
 	m.EXPECT().SetAcceptedObserver(mock.Anything).Run(func(f func(subagents.ResidentChildSpec, string, string)) { accepted = f })
 	m.EXPECT().SetCompletionObserver(mock.Anything).Run(func(f func(subagents.ResidentCompletion) bool) { completed = f })
 	m.EXPECT().SetUpdateObserver(mock.Anything)
+	m.EXPECT().SetWriteObserver(mock.Anything)
 	m.EXPECT().Snapshot().Return(nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	c := NewController(ctx, Deps{ResidentManager: m})
@@ -138,6 +141,7 @@ func TestResidentQueries(t *testing.T) {
 	m.EXPECT().SetAcceptedObserver(mock.Anything)
 	m.EXPECT().SetCompletionObserver(mock.Anything)
 	m.EXPECT().SetUpdateObserver(mock.Anything)
+	m.EXPECT().SetWriteObserver(mock.Anything)
 	m.EXPECT().Snapshot().Return(nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	c := NewController(ctx, Deps{ResidentManager: m})
@@ -175,6 +179,7 @@ func TestResidentListValidatesUntrustedPaging(t *testing.T) {
 	m.EXPECT().SetAcceptedObserver(mock.Anything)
 	m.EXPECT().SetCompletionObserver(mock.Anything)
 	m.EXPECT().SetUpdateObserver(mock.Anything)
+	m.EXPECT().SetWriteObserver(mock.Anything)
 	m.EXPECT().Snapshot().Return(nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	c := NewController(ctx, Deps{ResidentManager: m})

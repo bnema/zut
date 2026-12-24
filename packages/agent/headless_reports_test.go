@@ -35,6 +35,7 @@ func testHeadlessRunEndsWithHeldResidentReport(t *testing.T, orchestrate bool) {
 	m.EXPECT().SetAcceptedObserver(mock.Anything).Run(func(f func(subagents.ResidentChildSpec, string, string)) { accepted = f })
 	m.EXPECT().SetCompletionObserver(mock.Anything).Run(func(f func(subagents.ResidentCompletion) bool) { completed = f })
 	m.EXPECT().SetUpdateObserver(mock.Anything)
+	m.EXPECT().SetWriteObserver(mock.Anything)
 	var finished atomic.Bool
 	// The state change must come with a new revision, or Info keeps the cached
 	// running child and the run never ends.

@@ -59,6 +59,7 @@ func textReply(text string) <-chan provider.Event {
 func scriptedAgent(t *testing.T, c *Controller, ctx context.Context, tools core.Registry, script func(n int) <-chan provider.Event) (*core.Agent, <-chan provider.Request) {
 	t.Helper()
 	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
 	client.EXPECT().Name().Return("test").Maybe()
 	requests := make(chan provider.Request, 8)
 	n := 0

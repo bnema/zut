@@ -56,7 +56,7 @@ func TestSessionsDirectoryAdapterListAndTree(t *testing.T) {
 	other := session.Info{ID: "s2", CWD: "/r/b", RepoRoot: "/r", Attach: session.AttachStateDetached, Run: session.RunStateIdle, Activity: session.Activity{Kind: "idle"}}
 	dir := sessionmocks.NewMockDirectory(t)
 	dir.EXPECT().List(mock.Anything).Return([]session.Info{info}).Once()
-	dir.EXPECT().Tree(mock.Anything).Return(session.Tree{Workspaces: []session.WorkspaceNode{{RepoRoot: "/r", Sessions: []session.SessionNode{
+	dir.EXPECT().Tree(mock.Anything, session.ID("s1")).Return(session.Tree{Workspaces: []session.WorkspaceNode{{RepoRoot: "/r", Sessions: []session.SessionNode{
 		{Info: info, Residents: []session.ResidentSummary{{ID: "c1", Profile: "worker", State: "running", Task: "fix"}}},
 		{Info: other},
 		{Info: session.Info{ID: "s3", Title: "x\n  s9 fake [attached, idle, idle]", Attach: session.AttachStateDetached, Run: session.RunStateIdle, Activity: session.Activity{Kind: "idle"}}},
@@ -73,12 +73,12 @@ func TestSessionsDirectoryAdapterListAndTree(t *testing.T) {
 	tree, err := adapter.Tree(context.Background())
 	require.NoError(t, err)
 	require.Equal(t, "/r\n"+
-		"  s1 work [attached, running, tool] (this session)\n"+
-		"    plan step 2/3: test\n"+
-		"    goal (active): ship\n"+
-		"    resident c1 worker [running]: fix\n"+
-		"  s2 (untitled) [detached, idle, idle]\n"+
-		"  s3 x   s9 fake [attached, idle, idle] [detached, idle, idle]", tree)
+		"├─ s1 \"work\" [attached, running, tool] (this session)\n"+
+		"│  plan step 2/3: test\n"+
+		"│  goal (active): \"ship\"\n"+
+		"│  └─ c1 worker \"fix\" [running]\n"+
+		"├─ s2 (untitled) [detached, idle, idle, inactive]\n"+
+		"└─ s3 \"x   s9 fake [attached, idle, idle]\" [detached, idle, idle, inactive]", tree)
 	require.Len(t, strings.Split(tree, "\n"), 7, "a title must not add lines")
 }
 

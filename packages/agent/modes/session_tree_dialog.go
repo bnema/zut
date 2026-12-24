@@ -844,18 +844,17 @@ func flattenSessionNode(node *core.TreeNode, currentPath string, snapshots map[s
 	var stale []*core.TreeNode
 	for _, child := range node.Children {
 		fork := child.Meta.ForkPoint
-		attach := fork
-		if attach < start {
-			attach = start
-		}
 		childSnapshot, childLoaded := snapshots[child.Summary.Path]
 		// A branch with no post-fork messages still needs its explicit empty
 		// boundary even when the copied historical prefix is no longer
 		// comparable after compaction; there is no suffix whose placement could
 		// be wrong. Non-empty suffixes require the prefix identity check.
 		emptySuffix := childLoaded && fork >= 0 && fork == len(childSnapshot.messages)
-		if fork < 0 || fork > len(msgs) || !childLoaded ||
-			(!emptySuffix && !sessionTreePrefixMatches(msgs, childSnapshot.messages, fork)) {
+		attach, matches := sessionTreeForkIndex(msgs, childSnapshot.messages, fork)
+		if !matches {
+			attach = fork
+		}
+		if fork < 0 || fork > len(msgs) || !childLoaded || (!emptySuffix && !matches) {
 			// Numeric fork points are only placement hints. A parent may have
 			// been compacted and later grown back to the old length, so bounds
 			// alone are insufficient: verify that the child's copied prefix is
@@ -863,6 +862,7 @@ func flattenSessionNode(node *core.TreeNode, currentPath string, snapshots map[s
 			stale = append(stale, child)
 			continue
 		}
+		attach = max(attach, start)
 		childrenAt[attach] = append(childrenAt[attach], child)
 	}
 
@@ -928,6 +928,31 @@ func sessionTreePrefixMatches(parent, child []provider.Message, fork int) bool {
 		return false
 	}
 	return reflect.DeepEqual(parent[:fork], child[:fork])
+}
+
+// sessionTreeForkIndex returns how many parent messages precede a branch that
+// copied the first fork messages of child. A side chat copies no shared block,
+// so those of the parent are skipped when a verbatim comparison fails.
+func sessionTreeForkIndex(parent, child []provider.Message, fork int) (int, bool) {
+	if sessionTreePrefixMatches(parent, child, fork) {
+		return fork, true
+	}
+	if fork <= 0 || fork > len(child) {
+		return 0, false
+	}
+	matched := 0
+	for index, message := range parent {
+		if core.IsSharedContextMessage(message) {
+			continue
+		}
+		if !reflect.DeepEqual(message, child[matched]) {
+			break
+		}
+		if matched++; matched == fork {
+			return index + 1, true
+		}
+	}
+	return 0, false
 }
 
 func treeTurnAtBoundary(msgs []provider.Message, boundary int) int {

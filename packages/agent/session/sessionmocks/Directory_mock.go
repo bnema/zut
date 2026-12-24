@@ -100,6 +100,58 @@ func (_c *MockDirectory_List_Call) RunAndReturn(run func(context1 context.Contex
 	return _c
 }
 
+// RecordWrites provides a mock function for the type MockDirectory
+func (_mock *MockDirectory) RecordWrites(from session.ID, child string, paths []string) {
+	_mock.Called(from, child, paths)
+	return
+}
+
+// MockDirectory_RecordWrites_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RecordWrites'
+type MockDirectory_RecordWrites_Call struct {
+	*mock.Call
+}
+
+// RecordWrites is a helper method to define mock.On call
+//   - from session.ID
+//   - child string
+//   - paths []string
+func (_e *MockDirectory_Expecter) RecordWrites(from any, child any, paths any) *MockDirectory_RecordWrites_Call {
+	return &MockDirectory_RecordWrites_Call{Call: _e.mock.On("RecordWrites", from, child, paths)}
+}
+
+func (_c *MockDirectory_RecordWrites_Call) Run(run func(from session.ID, child string, paths []string)) *MockDirectory_RecordWrites_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 session.ID
+		if args[0] != nil {
+			arg0 = args[0].(session.ID)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 []string
+		if args[2] != nil {
+			arg2 = args[2].([]string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockDirectory_RecordWrites_Call) Return() *MockDirectory_RecordWrites_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *MockDirectory_RecordWrites_Call) RunAndReturn(run func(from session.ID, child string, paths []string)) *MockDirectory_RecordWrites_Call {
+	_c.Run(run)
+	return _c
+}
+
 // Send provides a mock function for the type MockDirectory
 func (_mock *MockDirectory) Send(ctx context.Context, from session.ID, to session.ID, text string, wake bool) error {
 	ret := _mock.Called(ctx, from, to, text, wake)
@@ -176,16 +228,16 @@ func (_c *MockDirectory_Send_Call) RunAndReturn(run func(ctx context.Context, fr
 }
 
 // Tree provides a mock function for the type MockDirectory
-func (_mock *MockDirectory) Tree(context1 context.Context) session.Tree {
-	ret := _mock.Called(context1)
+func (_mock *MockDirectory) Tree(ctx context.Context, viewer session.ID) session.Tree {
+	ret := _mock.Called(ctx, viewer)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Tree")
 	}
 
 	var r0 session.Tree
-	if returnFunc, ok := ret.Get(0).(func(context.Context) session.Tree); ok {
-		r0 = returnFunc(context1)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, session.ID) session.Tree); ok {
+		r0 = returnFunc(ctx, viewer)
 	} else {
 		r0 = ret.Get(0).(session.Tree)
 	}
@@ -198,19 +250,25 @@ type MockDirectory_Tree_Call struct {
 }
 
 // Tree is a helper method to define mock.On call
-//   - context1 context.Context
-func (_e *MockDirectory_Expecter) Tree(context1 any) *MockDirectory_Tree_Call {
-	return &MockDirectory_Tree_Call{Call: _e.mock.On("Tree", context1)}
+//   - ctx context.Context
+//   - viewer session.ID
+func (_e *MockDirectory_Expecter) Tree(ctx any, viewer any) *MockDirectory_Tree_Call {
+	return &MockDirectory_Tree_Call{Call: _e.mock.On("Tree", ctx, viewer)}
 }
 
-func (_c *MockDirectory_Tree_Call) Run(run func(context1 context.Context)) *MockDirectory_Tree_Call {
+func (_c *MockDirectory_Tree_Call) Run(run func(ctx context.Context, viewer session.ID)) *MockDirectory_Tree_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
 			arg0 = args[0].(context.Context)
 		}
+		var arg1 session.ID
+		if args[1] != nil {
+			arg1 = args[1].(session.ID)
+		}
 		run(
 			arg0,
+			arg1,
 		)
 	})
 	return _c
@@ -221,7 +279,7 @@ func (_c *MockDirectory_Tree_Call) Return(tree session.Tree) *MockDirectory_Tree
 	return _c
 }
 
-func (_c *MockDirectory_Tree_Call) RunAndReturn(run func(context1 context.Context) session.Tree) *MockDirectory_Tree_Call {
+func (_c *MockDirectory_Tree_Call) RunAndReturn(run func(ctx context.Context, viewer session.ID) session.Tree) *MockDirectory_Tree_Call {
 	_c.Call.Return(run)
 	return _c
 }

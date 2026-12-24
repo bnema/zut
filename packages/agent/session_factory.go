@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -124,6 +125,7 @@ func (f *sessionFactory) build(ctx context.Context, spec session.CreateSpec, opt
 	deps.EventEncoder = daemonproto.EventEncoder{}
 	deps.DeferredStore = store
 	deps.Directory = f.dir
+	deps.SideChat = sideChat(spec)
 	deps.Logger = f.log.With("session", string(opts.ID))
 	// Hand edits to config.json apply to each new session.
 	if err := f.profiles.Reload(); err != nil {
@@ -151,6 +153,9 @@ func (f *sessionFactory) build(ctx context.Context, spec session.CreateSpec, opt
 	}
 	if len(extra) > 0 {
 		builder := extraToolsAgentBuilder{AgentBuilder: deps.AgentBuilder, tools: extra, last: new(atomic.Pointer[core.Agent])}
+		if f.dir != nil && daemonToolAllowed(spec.Args, tools.SessionsToolName) && !sideChat(spec) {
+			builder.shared = sharedContext(f.dir, opts.ID)
+		}
 		deps.AgentBuilder = builder
 		deps.ToolRefresher = extraToolsRefresher{ToolRefresher: deps.ToolRefresher, builder: builder}
 	}
@@ -326,12 +331,30 @@ func daemonToolAllowed(raw []string, name string) bool {
 	return !args.NoTools && (!args.ToolsSet && len(args.Tools) == 0 || toolListContains(args.Tools, name))
 }
 
+// sideChat reports whether spec is a side conversation (/btw), a headless
+// fork that is not told what runs beside it, nor shown to other sessions'
+// models.
+func sideChat(spec session.CreateSpec) bool { return spec.Headless && spec.Fork != nil }
+
+// sharedContext returns the SharedContext of session id. Tree never waits on a
+// session actor, so an agent may call it from its turn. Every agent of the
+// session shares the function, so what it was given survives a rebuild.
+func sharedContext(dir session.Directory, id session.ID) func(context.Context) (string, string) {
+	view := &parallelWorkView{viewer: id}
+	return func(ctx context.Context) (string, string) {
+		tree := dir.Tree(ctx, id)
+		return view.block(tree, time.Now())
+	}
+}
+
 // extraToolsAgentBuilder installs the daemon-scoped tools (schedule,
 // sessions) on every agent the assembly builds; the daemon owns their
 // backends, not the assembly.
 type extraToolsAgentBuilder struct {
 	session.AgentBuilder
 	tools []core.Tool
+	// shared is the agents' SharedContext, nil for a session without it.
+	shared func(context.Context) (string, string)
 	// last is the most recent agent, re-equipped after tool refreshes.
 	last *atomic.Pointer[core.Agent]
 }
@@ -343,6 +366,11 @@ func (b extraToolsAgentBuilder) install(ag *core.Agent, p, m string, err error) 
 			reg[tool.Name()] = tool
 		}
 		ag.SetTools(reg)
+		// Set once, on a fresh agent: a tool refresh reinstalls on an agent
+		// that may be running.
+		if b.shared != nil && ag.SharedContext == nil {
+			ag.SharedContext = b.shared
+		}
 		b.last.Store(ag)
 	}
 	return ag, p, m, err
@@ -388,11 +416,19 @@ type sessionDirectory struct {
 	from session.ID
 }
 
+// hidden reports a session the calling one is not shown: another's side chat.
+func (d sessionDirectory) hidden(info session.Info) bool {
+	return info.SideChat && session.ID(info.ID) != d.from
+}
+
 func (d sessionDirectory) List(ctx context.Context) ([]tools.SessionEntry, error) {
 	infos := d.dir.List(ctx)
 	out := make([]tools.SessionEntry, 0, len(infos))
 	now := time.Now()
 	for _, info := range infos {
+		if d.hidden(info) {
+			continue
+		}
 		// Zero without any turn or input: creation says nothing about activity.
 		last := info.LastUserInputAt
 		if info.LastTurnEndedAt.After(last) {
@@ -404,7 +440,15 @@ func (d sessionDirectory) List(ctx context.Context) ([]tools.SessionEntry, error
 }
 
 func (d sessionDirectory) Tree(ctx context.Context) (string, error) {
-	return renderSessionTree(d.dir.Tree(ctx), d.from), nil
+	tree := d.dir.Tree(ctx, d.from)
+	var shown session.Tree
+	for _, ws := range tree.Workspaces {
+		ws.Sessions = slices.DeleteFunc(slices.Clone(ws.Sessions), func(n session.SessionNode) bool { return d.hidden(n.Info) })
+		if len(ws.Sessions) > 0 {
+			shown.Workspaces = append(shown.Workspaces, ws)
+		}
+	}
+	return renderSessionTree(shown, d.from, time.Now()), nil
 }
 
 func (d sessionDirectory) Send(ctx context.Context, to, text string, wake bool) error {
@@ -418,37 +462,6 @@ func (d sessionDirectory) Send(ctx context.Context, to, text string, wake bool) 
 		return tools.ErrTargetInactive
 	}
 	return err
-}
-
-// renderSessionTree renders workspace → session → plan step, goal and
-// residents; self marks the calling session.
-func renderSessionTree(tree session.Tree, self session.ID) string {
-	var b strings.Builder
-	for _, ws := range tree.Workspaces {
-		fmt.Fprintf(&b, "%s\n", tools.SanitizeSessionText(ws.RepoRoot))
-		for _, node := range ws.Sessions {
-			info := node.Info
-			title := tools.SanitizeSessionText(info.Title)
-			if title == "" {
-				title = "(untitled)"
-			}
-			mark := ""
-			if session.ID(info.ID) == self {
-				mark = " (this session)"
-			}
-			fmt.Fprintf(&b, "  %s %s [%s, %s, %s]%s\n", info.ID, title, info.Attach, info.Run, tools.SanitizeSessionText(info.Activity.Kind), mark)
-			if info.PlanStep != nil {
-				fmt.Fprintf(&b, "    plan step %d/%d: %s\n", info.PlanStep.Index, info.PlanStep.Total, tools.SanitizeSessionText(info.PlanStep.Text))
-			}
-			if info.Goal != nil {
-				fmt.Fprintf(&b, "    goal (%s): %s\n", tools.SanitizeSessionText(info.Goal.Status), tools.SanitizeSessionText(info.Goal.Objective))
-			}
-			for _, r := range node.Residents {
-				fmt.Fprintf(&b, "    resident %s %s [%s]: %s\n", tools.SanitizeSessionText(r.ID), tools.SanitizeSessionText(r.Profile), tools.SanitizeSessionText(r.State), tools.SanitizeSessionText(r.Task))
-			}
-		}
-	}
-	return strings.TrimRight(b.String(), "\n")
 }
 
 // sessionSchedule is a session.ScheduleHost scoped to one session over the

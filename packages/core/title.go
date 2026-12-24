@@ -61,6 +61,12 @@ func GenerateSessionTitle(ctx context.Context, client provider.Client, model, pr
 // session-title value. It is also used for local fallbacks before a title is
 // sent to a terminal escape sequence.
 func NormalizeSessionTitle(text string) string {
+	return normalizeModelLine(text, SessionTitleMaxChars, "title:", "subject:")
+}
+
+// normalizeModelLine makes text one safe line of at most maxRunes code points,
+// without surrounding quotes or a leading label.
+func normalizeModelLine(text string, maxRunes int, labels ...string) string {
 	text = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || r == 0x7f {
 			return -1
@@ -70,7 +76,7 @@ func NormalizeSessionTitle(text string) string {
 	text = strings.TrimSpace(text)
 	text = strings.Trim(text, "\"'`")
 	text = strings.TrimSpace(text)
-	for _, prefix := range []string{"title:", "subject:"} {
+	for _, prefix := range labels {
 		if len(text) >= len(prefix) && strings.EqualFold(text[:len(prefix)], prefix) {
 			text = strings.TrimSpace(text[len(prefix):])
 			break
@@ -83,11 +89,8 @@ func NormalizeSessionTitle(text string) string {
 		return ""
 	}
 	runes := []rune(text)
-	if len(runes) > SessionTitleMaxChars {
-		if SessionTitleMaxChars == 1 {
-			return string(runes[:1])
-		}
-		return string(runes[:SessionTitleMaxChars-1]) + "…"
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes-1]) + "…"
 	}
 	return text
 }

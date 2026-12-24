@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -109,7 +110,7 @@ func residentSummariesRunning(residents []ResidentSummary) bool {
 
 // residentSummaries includes session-known children and active children only;
 // ResidentList provides paged discovery of recovered terminal children.
-// It uses accepted specifications for workspace and spawn task;
+// It uses accepted specifications for title, workspace and spawn task;
 // recovered children without an accepted specification leave these fields empty.
 // Task previews contain the first line, bounded to 120 Unicode code points.
 func (c *Controller) residentSummaries() []ResidentSummary {
@@ -135,7 +136,7 @@ func (c *Controller) residentSummaries() []ResidentSummary {
 		if !knownSpec && !knownTask && r.State != subagents.ResidentRunning && r.State != subagents.ResidentQueued && !r.WaitingForModel {
 			continue
 		}
-		out = append(out, ResidentSummary{ID: r.ID, Profile: r.Profile, State: string(r.State), Workspace: c.res.specs[r.ID].Workspace, Task: c.res.tasks[r.ID], UpdatedAt: r.UpdatedAt, HistoryRev: r.HistoryRev,
+		out = append(out, ResidentSummary{ID: r.ID, Title: s.specs[r.ID].Title, Profile: r.Profile, State: string(r.State), Workspace: c.res.specs[r.ID].Workspace, Task: c.res.tasks[r.ID], UpdatedAt: r.UpdatedAt, HistoryRev: r.HistoryRev,
 			TurnStartedAt: r.TurnStartedAt, ActivityUpdatedAt: r.ActivityUpdatedAt,
 			WaitingForModel: r.WaitingForModel, Usage: r.Usage, ContextUsed: r.ContextUsed,
 			ContextMax: r.ContextMax, Subscription: r.Subscription})
@@ -282,6 +283,9 @@ func (c *Controller) residentsShutdown() {
 	if already {
 		return
 	}
+	if m := c.deps.ResidentManager; m != nil {
+		m.SetWriteObserver(nil)
+	}
 	s.stopDispatcher()
 	<-s.dispatcherDone
 	s.runPending()
@@ -314,6 +318,40 @@ func (s *residentState) deliver(actions []orchestration.Action) {
 			in.asEvidence, in.Text = in.Text, subagents.FormatCompletionUpdate(a.Completions, summary)
 		}
 		s.controller.turnSeam.enqueue(in)
+	}
+}
+
+// recordWrites tells the directory which files the session, or its sub-agent
+// child, wrote. Relative paths are resolved against base and dropped without
+// one. It reads only immutable controller state, so any goroutine may call it.
+func (c *Controller) recordWrites(child, base string, paths []string) {
+	if c.deps.Directory == nil {
+		return
+	}
+	var absolute []string
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		if !filepath.IsAbs(path) {
+			if base == "" {
+				continue
+			}
+			path = filepath.Join(base, path)
+		}
+		absolute = append(absolute, path)
+	}
+	if len(absolute) > 0 {
+		c.deps.Directory.RecordWrites(c.id, child, absolute)
+	}
+}
+
+// recordToolWrites records the files of a tool result, also of a failed one,
+// which lists what it did write. Nested calls are summed up in their outer
+// result, so their own events are ignored.
+func (c *Controller) recordToolWrites(cwd string, ev core.AgentEvent) {
+	if e, ok := ev.(core.EvToolResult); ok {
+		c.recordWrites("", cwd, e.Result.Context.Mutates)
 	}
 }
 
@@ -420,6 +458,16 @@ func (c *Controller) residentsInit() {
 		defer s.inboxMu.Unlock()
 		s.markActivityLocked()
 
+	})
+	// Child writes go straight to the directory: a child must not wait for the
+	// actor. The manager resolves paths against the child's workspace.
+	m.SetWriteObserver(func(childID string, paths []string) {
+		s.inboxMu.Lock()
+		closed := s.closed
+		s.inboxMu.Unlock()
+		if !closed {
+			c.recordWrites(childID, "", paths)
+		}
 	})
 }
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -32,8 +33,11 @@ func TestAbortDuringRescueBuildKeepsSessionConsistent(t *testing.T) {
 			var fail atomic.Bool
 			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = io.ReadAll(r.Body)
-				requests.Add(1)
+				body, _ := io.ReadAll(r.Body)
+				// The current work side request is not a turn.
+				if !strings.Contains(string(body), "You write the status line") {
+					requests.Add(1)
+				}
 				if fail.Load() {
 					http.Error(w, `{"error":{"message":"invalid key"}}`, http.StatusUnauthorized)
 					return

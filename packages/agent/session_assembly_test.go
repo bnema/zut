@@ -36,7 +36,8 @@ func sessionAssemblyRecordingProvider(t *testing.T, requests chan<- string) *htt
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if requests != nil {
+		// The current work side request is not a turn; leave it unrecorded.
+		if requests != nil && !strings.Contains(string(body), "You write the status line") {
 			select {
 			case requests <- string(body):
 			case <-r.Context().Done():

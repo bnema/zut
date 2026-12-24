@@ -22,6 +22,7 @@ func scriptedClient(t *testing.T, script func(call int) provider.Message) (*prov
 	t.Helper()
 	calls := &atomic.Int32{}
 	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
 	client.EXPECT().Name().Return("scripted").Maybe()
 	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req provider.Request) (<-chan provider.Event, error) {
 		msg := script(int(calls.Add(1)))

@@ -35,6 +35,7 @@ func notesSoFar(t *testing.T, c *Controller, ctx context.Context, events <-chan 
 func TestIdleSessionMessageSurvivesFailedAgentBuild(t *testing.T) {
 	c, ctx, _ := integratedController(t)
 	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
 	client.EXPECT().Name().Return("test").Maybe()
 	requests := make(chan provider.Request, 2)
 	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req provider.Request) (<-chan provider.Event, error) {

@@ -31,7 +31,7 @@ One tool with five `action` values. Gate per action with `--tools subagent:<acti
 
 | Action | Key arguments | Behavior |
 |---|---|---|
-| `spawn` | `task`, optional `title` (short label shown to the user), `agent`, `model`, `provider`, `reasoning`, `fast_mode`, `required`, `wait` (1–300s), `isolation` (`shared` \| `worktree`) | Accepts and starts a child; returns `subagent://<id>`. Asynchronous unless `wait` is set |
+| `spawn` | `task`, optional `title` (short label shown to the user and to other sessions), `agent`, `model`, `provider`, `reasoning`, `fast_mode`, `required`, `wait` (1–300s), `isolation` (`shared` \| `worktree`) | Accepts and starts a child; returns `subagent://<id>`. Asynchronous unless `wait` is set |
 | `status` | optional `agent_id`, `include_result`, `watch` (1–60s) | Lists up to 20 in-scope children or inspects one child's state, live activity, or saved result (`include_result: true`) |
 | `resume` | `agent_id`, `prompt`, optional `mode` (`steer` \| `queue`), `wait` | Sends a follow-up to a live/stopped child (`steer` injects into current turn; `queue` runs after) |
 | `interrupt` | `agent_id` | Cancels the running turn, keeping the child live with its transcript |

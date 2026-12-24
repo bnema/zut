@@ -31,6 +31,7 @@ func rescueController(t *testing.T) (*Controller, context.Context, *mockgoalSeam
 // rateLimitedAgent fails its single stream with a rescue-eligible error.
 func rateLimitedAgent(t *testing.T) *core.Agent {
 	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
 	client.EXPECT().Name().Return("openai").Maybe()
 	client.EXPECT().Stream(mock.Anything, mock.Anything).Return(nil, errors.New("http 429: rate limit")).Once()
 	ag := core.NewAgent(client, "old", "", nil)
@@ -41,6 +42,7 @@ func rateLimitedAgent(t *testing.T) *core.Agent {
 // promptAgent replies to every stream and reports the prompt text.
 func promptAgent(t *testing.T, prompts chan<- string) *core.Agent {
 	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
 	client.EXPECT().Name().Return("openai").Maybe()
 	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, req provider.Request) (<-chan provider.Event, error) {
 		select {
@@ -232,6 +234,7 @@ func TestSubmitAfterAbortedRescueRunsQueueInOrder(t *testing.T) {
 	goal.EXPECT().goalAfterTurn(mock.Anything).Return().Maybe()
 	prompts := make(chan string, 3)
 	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
 	client.EXPECT().Name().Return("openai").Maybe()
 	calls := 0
 	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, req provider.Request) (<-chan provider.Event, error) {
@@ -286,6 +289,7 @@ func TestFailedRescueWithQueuedInputReportsOnce(t *testing.T) {
 	}).Once()
 	prompts := make(chan string, 1)
 	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
 	client.EXPECT().Name().Return("openai").Maybe()
 	calls := 0
 	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, req provider.Request) (<-chan provider.Event, error) {
@@ -319,6 +323,7 @@ func TestDeclinedTurnRescueKeepsOriginalErrorAndDrainsQueue(t *testing.T) {
 	goal.EXPECT().goalAfterTurn(mock.Anything).Run(func(e core.EvTurnEnd) { reported <- e }).Once()
 	prompts := make(chan string, 1)
 	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
 	client.EXPECT().Name().Return("openai").Maybe()
 	calls := 0
 	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, req provider.Request) (<-chan provider.Event, error) {

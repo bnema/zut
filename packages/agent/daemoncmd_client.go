@@ -118,22 +118,8 @@ func runTreeCommand(args []string, stdout, stderr io.Writer) int {
 		if jsonOut {
 			return writeJSON(stdout, tree)
 		}
-		for _, ws := range tree.Workspaces {
-			fmt.Fprintln(stdout, dash(ws.RepoRoot))
-			for _, s := range ws.Sessions {
-				line := fmt.Sprintf("  %s  %s  %s", s.Info.ID, dash(string(s.Info.Attach)), dash(string(s.Info.Run)))
-				if s.Info.Title != "" {
-					line += "  " + s.Info.Title
-				}
-				fmt.Fprintln(stdout, line)
-				for _, r := range s.Residents {
-					rl := fmt.Sprintf("    %s  %s  %s", r.ID, dash(r.Profile), dash(r.State))
-					if r.Task != "" {
-						rl += "  " + r.Task
-					}
-					fmt.Fprintln(stdout, rl)
-				}
-			}
+		if text := renderSessionTree(tree, "", time.Now()); text != "" {
+			fmt.Fprintln(stdout, text)
 		}
 		return nil
 	})

@@ -69,6 +69,10 @@ func SerializeAdvisorMessages(msgs []provider.Message, pendingCallID string) str
 	}
 
 	for _, m := range msgs {
+		// A shared block has no role header and would read as conversation.
+		if isSharedContextMessage(m) {
+			continue
+		}
 		var body strings.Builder
 		for _, c := range m.Content {
 			switch v := c.(type) {

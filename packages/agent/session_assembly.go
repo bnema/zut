@@ -361,7 +361,12 @@ func (a *sessionAssembly) openSession(ctx, life context.Context, spec session.Cr
 			return fmt.Errorf("fork cannot include resume_path: %w", session.ErrInvalidFork)
 		}
 		root := agentSessionsRoot(config.ZutHome(), a.args)
-		path, err := core.BranchSessionChecked(ctx, spec.Fork.ParentPath, root, a.args.CWD, a.version, spec.Fork.UpToMessage, spec.Fork.Hidden, spec.Fork.HistorySegment, spec.Fork.ParentFile)
+		forkCtx := ctx
+		if sideChat(spec) {
+			// Nothing refreshes a side chat's view, so it must not keep one.
+			forkCtx = core.WithoutSharedContext(ctx)
+		}
+		path, err := core.BranchSessionChecked(forkCtx, spec.Fork.ParentPath, root, a.args.CWD, a.version, spec.Fork.UpToMessage, spec.Fork.Hidden, spec.Fork.HistorySegment, spec.Fork.ParentFile)
 		if err != nil {
 			return fmt.Errorf("fork session: %w", err)
 		}

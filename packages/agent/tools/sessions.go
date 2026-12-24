@@ -78,7 +78,7 @@ func (t *SessionsTool) Name() string { return SessionsToolName }
 func (t *SessionsTool) Description() string {
 	return "List, inspect, and message the other open zut sessions of this daemon. One action per call. " +
 		"list shows each session's ID, attach state, run state, activity, model, working directory and title. " +
-		"tree groups sessions by workspace (repository root or working directory) and shows each session's resident sub-agents, current plan step and goal. " +
+		"tree groups sessions by project (all worktrees of a repository) and shows branches, sub-agents, files changed on both sides, plan step and goal; you may receive [Parallel work] by itself, and if you do, call tree only for details. " +
 		"send delivers a tagged message to another session; `to` is a session ID, a unique ID prefix, or an exact title. " +
 		"It needs this session to be attached (the user must be present). A running session gets the message at its next step; an inactive one is woken only after the user agrees, and zut asks by itself. " +
 		"Two sessions may exchange 10 messages until the user types in either one. " +

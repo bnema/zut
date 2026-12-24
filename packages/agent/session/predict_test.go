@@ -15,6 +15,7 @@ import (
 // predictAgentWithoutCalls fails the test on any provider request.
 func predictAgentWithoutCalls(t *testing.T) *core.Agent {
 	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
 	client.EXPECT().Name().Return("openai").Maybe()
 	ag := core.NewAgent(client, "model", "", nil)
 	ag.AppendUserContext("hello", nil)
@@ -99,6 +100,7 @@ func TestPredictNextPromptSkipsIncompleteTurnUntilSuccess(t *testing.T) {
 	})).Return().Once()
 	goal.EXPECT().goalAfterTurn(core.EvTurnEnd{Stop: provider.StopEnd}).Return().Once()
 	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
 	client.EXPECT().Name().Return("openai").Maybe()
 	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, provider.Request) (<-chan provider.Event, error) {
 		ch := make(chan provider.Event, 1)
@@ -162,6 +164,7 @@ func TestPredictNextPromptSkipsExtensionBlockedTurn(t *testing.T) {
 // and blocks until its ctx ends; later Streams answer reply.
 func blockingPredictAgent(t *testing.T, started chan<- struct{}, reply string) (*core.Agent, *providermocks.MockClient) {
 	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
 	client.EXPECT().Name().Return("openai").Maybe()
 	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, _ provider.Request) (<-chan provider.Event, error) {
 		started <- struct{}{}

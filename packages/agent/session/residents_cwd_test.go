@@ -49,6 +49,7 @@ func newCWDFixture(t *testing.T) *cwdFixture {
 	host.EXPECT().SetAcceptedObserver(mock.Anything).Run(func(o func(subagents.ResidentChildSpec, string, string)) { f.accepted = o })
 	host.EXPECT().SetCompletionObserver(mock.Anything).Run(func(o func(subagents.ResidentCompletion) bool) { f.complete = o })
 	host.EXPECT().SetUpdateObserver(mock.Anything)
+	host.EXPECT().SetWriteObserver(mock.Anything)
 	host.EXPECT().Revision().RunAndReturn(func() uint64 {
 		f.mu.Lock()
 		defer f.mu.Unlock()

@@ -148,6 +148,12 @@ type Agent struct {
 	// composed with extension context instead of replacing extension hooks.
 	HostContext func(ctx context.Context) string
 
+	// SharedContext returns what runs beside this agent, as a block for the
+	// model and a key. The block is added to the transcript only when the key
+	// differs from the one of the latest block, so a change the key leaves out
+	// costs nothing. An empty text means there is nothing to show.
+	SharedContext func(ctx context.Context) (text, key string)
+
 	// CommitToolResult, if set, commits extension/tool metadata immediately
 	// after each tool call completes. Returning an error converts the result to
 	// an error before it is appended to the transcript or sent to the provider.
@@ -922,6 +928,7 @@ func (a *Agent) runSteps(ctx context.Context, sink func(AgentEvent), requestCont
 			hostContext = a.HostContext(ctx)
 		}
 		a.appendDynamicContext(hostContext, turnContext)
+		a.appendSharedContext(ctx)
 
 		var (
 			stop         provider.StopReason

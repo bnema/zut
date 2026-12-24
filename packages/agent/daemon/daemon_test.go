@@ -930,8 +930,7 @@ func send(t *testing.T, d *Daemon, from, to *testSession) error {
 
 func TestDirectorySendGuardsAndDelivery(t *testing.T) {
 	sender, target := newTestSession(t, "a"), newTestSession(t, "b")
-	sender.set(func(i *session.Info) { i.Title, i.CWD, i.RepoRoot = "T", "/repo/x", "/repo" })
-	target.set(func(i *session.Info) { i.RepoRoot = "" })
+	sender.set(func(i *session.Info) { i.Title, i.CWD = "T", "/repo/x" })
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	d := directoryDaemon(t, Options{Clock: func() time.Time { return now }}, sender, target)
 	ctx := context.Background()
@@ -985,8 +984,8 @@ func TestDirectorySendGuardsAndDelivery(t *testing.T) {
 		t.Fatalf("delivered = %+v", in)
 	}
 	sender.set(func(i *session.Info) { i.CWD = "/repo/x" })
-	tree := d.Tree(ctx)
-	if len(tree.Workspaces) != 2 || tree.Workspaces[0].RepoRoot != "/repo" || tree.Workspaces[1].RepoRoot != "/w/b" {
+	tree := d.Tree(ctx, "")
+	if len(tree.Workspaces) != 2 || tree.Workspaces[0].RepoRoot != "/repo/x" || tree.Workspaces[1].RepoRoot != "/w/b" {
 		t.Fatalf("tree = %+v", tree)
 	}
 }

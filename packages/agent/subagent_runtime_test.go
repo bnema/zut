@@ -67,9 +67,12 @@ func TestResidentChildSpecSnapshotsCurrentProviderTransportSettings(t *testing.T
 	t.Cleanup(func() { _ = runtime.Close(context.Background()) })
 	runtime.SetProviderSettings("https://current.example/v1", true)
 	runtime.SetModel("gpt-5")
-	spec, err := runtime.buildResidentChildSpec(context.Background(), tools.ResidentSpawnRequest{Task: "review"}, core.Registry{"read": nil})
+	spec, err := runtime.buildResidentChildSpec(context.Background(), tools.ResidentSpawnRequest{Task: "review", Title: "Review the change"}, core.Registry{"read": nil})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if spec.Title != "Review the change" {
+		t.Fatalf("resident spec title = %q", spec.Title)
 	}
 	if spec.BaseURL != "https://current.example/v1" || !spec.InsecureTLS || spec.Model != "gpt-5" {
 		t.Fatalf("resident spec transport/model = %q insecure=%t model=%q", spec.BaseURL, spec.InsecureTLS, spec.Model)

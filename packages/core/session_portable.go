@@ -130,7 +130,8 @@ func ExportSession(srcPath, dstPath string) (string, error) {
 		return "", err
 	}
 
-	// Stream every non-meta row verbatim. Use ReadBytes instead of
+	// Stream every non-meta row verbatim, except for shared blocks: they can
+	// name unrelated projects and sessions. Use ReadBytes instead of
 	// bufio.Scanner: large sessions can contain very long JSONL rows
 	// (image blocks, big tool outputs, compacted history) that exceed
 	// Scanner's token limit and fail with "token too long".
@@ -141,11 +142,17 @@ func ExportSession(srcPath, dstPath string) (string, error) {
 			line = bytes.TrimRight(line, "\r\n")
 			var h sessionLineHead
 			if err := json.Unmarshal(line, &h); err == nil && h.Type != "meta" {
-				if _, werr := bw.Write(line); werr != nil {
-					return "", werr
+				line, keep, serr := withoutSharedRows(h.Type, line)
+				if serr != nil {
+					return "", fmt.Errorf("export: drop shared context: %w", serr)
 				}
-				if werr := bw.WriteByte('\n'); werr != nil {
-					return "", werr
+				if keep {
+					if _, werr := bw.Write(line); werr != nil {
+						return "", werr
+					}
+					if werr := bw.WriteByte('\n'); werr != nil {
+						return "", werr
+					}
 				}
 			}
 		}
@@ -160,6 +167,52 @@ func ExportSession(srcPath, dstPath string) (string, error) {
 		return "", err
 	}
 	return outPath, nil
+}
+
+// withoutSharedRows removes shared blocks from a transcript row. It reports
+// false for a message row that is one, and rewrites a compaction row that
+// holds some; any other row is returned as it is.
+func withoutSharedRows(typeName string, line []byte) ([]byte, bool, error) {
+	shared := func(raw json.RawMessage) bool {
+		var head struct {
+			Role provider.Role     `json:"role"`
+			Meta map[string]string `json:"meta"`
+		}
+		return json.Unmarshal(raw, &head) == nil && isSharedContextMessage(provider.Message{Role: head.Role, Meta: head.Meta})
+	}
+	if typeName != "message" && typeName != "compaction" {
+		return line, true, nil
+	}
+	var row map[string]json.RawMessage
+	if err := json.Unmarshal(line, &row); err != nil {
+		return nil, false, err
+	}
+	if typeName == "message" {
+		return line, !shared(row["message"]), nil
+	}
+	var messages []json.RawMessage
+	if raw, ok := row["messages"]; ok {
+		if err := json.Unmarshal(raw, &messages); err != nil {
+			return nil, false, err
+		}
+	}
+	kept := slices.DeleteFunc(slices.Clone(messages), shared)
+	if len(kept) == len(messages) {
+		return line, true, nil
+	}
+	encoded, err := json.Marshal(kept)
+	if err != nil {
+		return nil, false, err
+	}
+	row["messages"] = encoded
+	// Archive readers know a compaction row by its leading type, which
+	// marshalling a map would sort behind other keys.
+	delete(row, "type")
+	rest, err := json.Marshal(row)
+	if err != nil {
+		return nil, false, err
+	}
+	return append([]byte(`{"type":"compaction",`), rest[1:]...), true, nil
 }
 
 // ImportSession copies the .zutsession file at srcPath into the
@@ -332,7 +385,7 @@ func branchSession(ctx context.Context, parentPath, root, cwd, version string, u
 	}
 	compactHandoff := compactHandoffAtBranch(snapshot.Meta, snapshot.Messages, limit)
 	goal := goalAtBranch(snapshot.Meta, snapshot.Messages, limit)
-	return writeBranchSession(root, cwd, version, snapshot.Meta, snapshot.Messages, snapshot.UsageCheckpoints, limit, hideFromSessions, false, extensionState, compactHandoff, goal)
+	return writeBranchSession(root, cwd, version, snapshot.Meta, snapshot.Messages, snapshot.UsageCheckpoints, limit, hideFromSessions, false, dropsSharedContext(ctx), extensionState, compactHandoff, goal)
 }
 
 // ForkSessionToCWD copies the full effective transcript of a non-live session
@@ -356,7 +409,7 @@ func ForkSessionToCWD(ctx context.Context, parentPath, root, cwd, version string
 	limit := len(snapshot.Messages)
 	compactHandoff := compactHandoffAtBranch(snapshot.Meta, snapshot.Messages, limit)
 	goal := goalAtBranch(snapshot.Meta, snapshot.Messages, limit)
-	return writeBranchSession(root, cwd, version, snapshot.Meta, snapshot.Messages, snapshot.UsageCheckpoints, limit, false, false, snapshot.ExtensionState, compactHandoff, goal)
+	return writeBranchSession(root, cwd, version, snapshot.Meta, snapshot.Messages, snapshot.UsageCheckpoints, limit, false, false, false, snapshot.ExtensionState, compactHandoff, goal)
 }
 
 // BranchSessionHiddenFromHistory creates a hidden tree branch from a
@@ -390,7 +443,7 @@ func branchSessionHiddenFromHistory(ctx context.Context, parentPath, root, cwd, 
 	if err != nil {
 		return "", err
 	}
-	return writeBranchSession(root, cwd, version, snapshot.Meta, segment.Messages, segment.UsageCheckpoints, limit, true, true, extensionState, nil, nil)
+	return writeBranchSession(root, cwd, version, snapshot.Meta, segment.Messages, segment.UsageCheckpoints, limit, true, true, dropsSharedContext(ctx), extensionState, nil, nil)
 }
 
 // readExtensionStateAtFork reconstructs the latest extension snapshot that was
@@ -734,7 +787,7 @@ func applyPlanOperation(steps []PlanStep, op PlanOperation) ([]PlanStep, []int, 
 
 // historical marks messages as an older pre-compaction segment rather than the
 // effective transcript, so parent state newer than that segment is not copied.
-func writeBranchSession(root, cwd, version string, parent SessionMeta, messages []provider.Message, checkpoints []SessionUsageCheckpoint, limit int, hideFromSessions, historical bool, extensionState map[string]json.RawMessage, compactHandoff json.RawMessage, goal *SessionGoal) (string, error) {
+func writeBranchSession(root, cwd, version string, parent SessionMeta, messages []provider.Message, checkpoints []SessionUsageCheckpoint, limit int, hideFromSessions, historical, dropShared bool, extensionState map[string]json.RawMessage, compactHandoff json.RawMessage, goal *SessionGoal) (string, error) {
 	dir := SessionsDir(root, cwd)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -767,6 +820,20 @@ func writeBranchSession(root, cwd, version string, parent SessionMeta, messages 
 	}()
 	bw := bufio.NewWriter(dst)
 
+	// keptBefore is how many of the first n messages the branch copies.
+	keptBefore := func(n int) int {
+		if !dropShared {
+			return n
+		}
+		kept := 0
+		for _, msg := range messages[:n] {
+			if !isSharedContextMessage(msg) {
+				kept++
+			}
+		}
+		return kept
+	}
+
 	branchMeta := SessionMeta{
 		ID:               newID,
 		CWD:              cwd,
@@ -777,7 +844,7 @@ func writeBranchSession(root, cwd, version string, parent SessionMeta, messages 
 		Timezone:         timezone,
 		TimezoneOffset:   timezoneOffset,
 		Parent:           parent.ID,
-		ForkPoint:        limit,
+		ForkPoint:        keptBefore(limit),
 		HideFromSessions: hideFromSessions,
 		CompactHandoff:   append(json.RawMessage(nil), compactHandoff...),
 		Mission:          missionAtBranch(parent, messages, limit),
@@ -800,6 +867,9 @@ func writeBranchSession(root, cwd, version string, parent SessionMeta, messages 
 
 	for idx := 0; idx < limit; idx++ {
 		msg := messages[idx]
+		if dropShared && isSharedContextMessage(msg) {
+			continue
+		}
 		line, err := json.Marshal(sessionLine{Type: "message", Message: &msg})
 		if err != nil {
 			return "", fmt.Errorf("branch: marshal message %d: %w", idx, err)
@@ -1543,6 +1613,25 @@ func BranchSessionChecked(ctx context.Context, parentPath, root, cwd, version st
 		return "", errors.New("branch: historical selection not found")
 	}
 	return branchSessionHiddenFromHistory(ctx, parentPath, root, cwd, version, history.Segments[*historySegment], upTo)
+}
+
+// IsSharedContextMessage reports whether message is a shared block, which a
+// branch made with WithoutSharedContext does not copy.
+func IsSharedContextMessage(message provider.Message) bool {
+	return isSharedContextMessage(message)
+}
+
+type forkWithoutSharedContextKey struct{}
+
+// WithoutSharedContext makes BranchSessionChecked leave shared blocks out of
+// the branch, for a fork that will never receive a current one.
+func WithoutSharedContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, forkWithoutSharedContextKey{}, true)
+}
+
+func dropsSharedContext(ctx context.Context) bool {
+	drop, _ := ctx.Value(forkWithoutSharedContextKey{}).(bool)
+	return drop
 }
 
 type forkParentIdentityKey struct{}

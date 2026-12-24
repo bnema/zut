@@ -138,7 +138,11 @@ func TestTreeText(t *testing.T) {
 	var out, errb bytes.Buffer
 	require.Equal(t, 0, runTreeCommand(nil, &out, &errb), errb.String())
 	idle := string(session.RunStateIdle)
-	require.Equal(t, "/w\n  abc123  detached  "+idle+"  first\n    r1  worker  running  do it\n/x\n  abd456  detached  "+idle+"  second\n", out.String())
+	require.Equal(t, "w /w\n"+
+		"└─ abc123 \"first\" [detached, "+idle+", inactive]\n"+
+		"   └─ r1 worker \"do it\" [running]\n"+
+		"x /x\n"+
+		"└─ abd456 \"second\" [detached, "+idle+", tool:bash, inactive]\n", out.String())
 
 	out.Reset()
 	require.Equal(t, 0, runTreeCommand([]string{"--json"}, &out, &errb), errb.String())

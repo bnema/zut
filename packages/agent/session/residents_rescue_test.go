@@ -86,6 +86,7 @@ func TestAbortWhileRescueAdoptsStartsNoTurn(t *testing.T) {
 			confirm.EXPECT().awaitPending(mock.Anything, mock.Anything).Return([]tools.QuestionAnswer{{Custom: "openai/new"}}, nil).Once()
 			confirm.EXPECT().denyAllPending("turn cancelled").Return().Once()
 			client := providermocks.NewMockClient(t)
+			failCurrentWork(client)
 			client.EXPECT().Name().Return("openai").Maybe()
 			next := core.NewAgent(client, "new", "", nil)
 			building, release := make(chan struct{}), make(chan struct{})

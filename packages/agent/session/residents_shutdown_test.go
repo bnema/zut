@@ -25,6 +25,7 @@ func newGatedResidentController(t *testing.T) (*Controller, context.CancelFunc, 
 	m.EXPECT().SetAcceptedObserver(mock.Anything).Run(func(f func(subagents.ResidentChildSpec, string, string)) { obs.accepted = f })
 	m.EXPECT().SetCompletionObserver(mock.Anything).Run(func(f func(subagents.ResidentCompletion) bool) { obs.completed = f })
 	m.EXPECT().SetUpdateObserver(mock.Anything).Run(func(f func(string)) { obs.update = f })
+	m.EXPECT().SetWriteObserver(mock.Anything)
 	m.EXPECT().Snapshot().Return(nil).Maybe()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	c := NewController(ctx, Deps{ResidentManager: m})

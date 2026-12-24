@@ -133,6 +133,7 @@ func TestCloseMidTurnWaitsForTurnGoroutine(t *testing.T) {
 	proceed := make(chan struct{})
 	returned := make(chan struct{})
 	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
 	client.EXPECT().Name().Return("openai").Maybe()
 	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(sctx context.Context, _ provider.Request) (<-chan provider.Event, error) {
 		close(started)

@@ -103,6 +103,7 @@ type Controller struct {
 	compact       compactState
 	predict       predictState
 	settings      settingsState
+	work          workState
 	pins          skillPinsState
 	turnSeam      turnSeam
 	confirmSeam   confirmSeam
@@ -305,6 +306,7 @@ func (c *Controller) updateInfo() {
 	info := Info{ID: string(c.id), Title: c.settings.title, CWD: c.deps.CWD, Provider: c.deps.Provider, Model: c.deps.Model, Reasoning: c.deps.Reasoning, Attach: c.attach, Run: run, CreatedAt: c.created, UpdatedAt: c.deps.Clock(), Activity: Activity{Kind: "idle"}}
 	info.NoYolo = c.deps.NoYolo
 	info.SessionsDisabled = c.deps.SessionsDisabled
+	info.SideChat = c.deps.SideChat
 	info.AuthMethod = c.authMethod()
 	if c.deps.Sandbox != nil {
 		locked := c.deps.Sandbox.Locked()
@@ -353,6 +355,7 @@ func (c *Controller) updateInfo() {
 		info.SessionPath = c.deps.SessionStore.CurrentSessionPath()
 	}
 	info.Goal, info.PlanStep = c.goalProjection()
+	info.CurrentWork = c.currentWork(info.PlanStep)
 	info.SkillPins = c.pins.view
 	info.ExtensionCommands = c.ext.commands
 	c.info.Store(info)

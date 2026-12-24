@@ -66,7 +66,12 @@ type Port interface {
 // Directory provides daemon-owned discovery and guarded inter-session delivery.
 type Directory interface {
 	List(context.Context) []Info
-	Tree(context.Context) Tree
+	// Tree groups open sessions by project. Conflicts are the files viewer and
+	// another session both wrote; an empty viewer leaves them out.
+	Tree(ctx context.Context, viewer ID) Tree
+	// RecordWrites notes absolute paths written by a session, or by its
+	// sub-agent child when child is not empty.
+	RecordWrites(from ID, child string, paths []string)
 	// Send delivers text to another session. wake states that the user agreed
 	// to wake an inactive target; without it, such a send is refused with
 	// ErrTargetInactive.

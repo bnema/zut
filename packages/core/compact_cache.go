@@ -95,7 +95,7 @@ func (a *Agent) cachedCompactionRequest(fastMode bool, keepTail int, now time.Ti
 	// transcript's backing array.
 	req.Messages = append(req.Messages, provider.Message{
 		Role:    provider.RoleUser,
-		Content: []provider.Content{provider.TextBlock{Text: cachedCompactionPrompt(keepTail)}},
+		Content: []provider.Content{provider.TextBlock{Text: a.cachedCompactionText(keepTail)}},
 	})
 	return req, true
 }
@@ -224,6 +224,21 @@ func acceptCachedSummary(reply summaryReply) (summary string, ok bool) {
 	}
 	return strings.TrimSpace(strings.Join(lines[start:], "\n")), true
 }
+
+// cachedCompactionText is cachedCompactionPrompt for this transcript. The
+// cached prefix cannot be filtered, so it also names the shared blocks to skip.
+func (a *Agent) cachedCompactionText(keepTail int) string {
+	prompt := cachedCompactionPrompt(keepTail)
+	a.mu.Lock()
+	_, shared := latestSharedContextKey(a.messages)
+	a.mu.Unlock()
+	if shared {
+		prompt = sharedContextSummaryNote + "\n\n" + prompt
+	}
+	return prompt
+}
+
+const sharedContextSummaryNote = "zut also added blocks that begin with \"[Parallel work]\", possibly inside system-reminder tags. Leave those blocks out of your summary: zut adds a current one by itself. Messages received from other sessions are not such blocks: keep them."
 
 // cachedCompactionPrompt asks for the same summary as the serialized request.
 // The cached prefix already fixes the system prompt and tools, so the

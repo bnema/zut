@@ -53,6 +53,7 @@ type ResidentManager struct {
 	onUpdate          func(string)
 	onHistoryUpdate   func(string)
 	onActivity        func(bool)
+	onWrites          func(string, []string)
 }
 
 // Revision is a monotonic invalidation token for snapshot projections. It may
@@ -158,6 +159,27 @@ func (m *ResidentManager) SetUpdateObserver(observer func(string)) {
 	m.mu.Lock()
 	m.onUpdate = observer
 	m.mu.Unlock()
+}
+
+// SetWriteObserver receives a child ID and the files one of its tool results
+// wrote, once that result is journaled. Observers run on the child's turn
+// goroutine without manager or child locks and must return promptly.
+func (m *ResidentManager) SetWriteObserver(observer func(childID string, paths []string)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onWrites = observer
+	m.mu.Unlock()
+}
+
+func (m *ResidentManager) notifyWrites(childID string, paths []string) {
+	m.mu.Lock()
+	observer := m.onWrites
+	m.mu.Unlock()
+	if observer != nil {
+		observer(childID, paths)
+	}
 }
 
 // SetHistoryUpdateObserver receives a child ID after a finalized event is
@@ -386,6 +408,7 @@ func (m *ResidentManager) Spawn(ctx context.Context, spec ResidentChildSpec, tas
 	child := newJournaledResidentChildWithWorkspace(spec, journal, workspace, m.scheduledRunner(spec.ID, runner), m.reportCompletion)
 	child.setUpdateObserver(func(historyChanged bool) { m.notifyUpdate(spec.ID, historyChanged) })
 	child.setStateObserver(func(state ResidentState) { m.notifyActivity(spec.ID, state) })
+	child.setWriteObserver(func(paths []string) { m.notifyWrites(spec.ID, paths) })
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -644,6 +667,7 @@ func (m *ResidentManager) resumeWithTurn(ctx context.Context, childID, prompt, t
 		child.historyRev.Store(snapshot.HistoryRev)
 		child.setUpdateObserver(func(historyChanged bool) { m.notifyUpdate(spec.ID, historyChanged) })
 		child.setStateObserver(func(state ResidentState) { m.notifyActivity(spec.ID, state) })
+		child.setWriteObserver(func(paths []string) { m.notifyWrites(spec.ID, paths) })
 		m.mu.Lock()
 		if m.closed {
 			m.mu.Unlock()

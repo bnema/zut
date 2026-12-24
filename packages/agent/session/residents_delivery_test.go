@@ -69,6 +69,7 @@ func TestResidentObserverRetryAndReentry(t *testing.T) {
 			m.EXPECT().SetAcceptedObserver(mock.Anything).Run(func(f func(subagents.ResidentChildSpec, string, string)) { accepted = f })
 			m.EXPECT().SetCompletionObserver(mock.Anything).Run(func(f func(subagents.ResidentCompletion) bool) { completion = f })
 			m.EXPECT().SetUpdateObserver(mock.Anything).Run(func(f func(string)) { update = f })
+			m.EXPECT().SetWriteObserver(mock.Anything)
 			m.EXPECT().Snapshot().Return(nil)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			c := NewController(ctx, Deps{ResidentManager: m})

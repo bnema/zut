@@ -60,6 +60,7 @@ func reply(text string) <-chan provider.Event {
 // or its context ends, then replies to turn prompts and reports their text.
 func compactingClient(t *testing.T, compactStarted chan<- struct{}, release <-chan struct{}, prompts chan<- string) *core.Agent {
 	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
 	client.EXPECT().Name().Return("openai").Maybe()
 	calls := 0
 	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, req provider.Request) (<-chan provider.Event, error) {
@@ -311,6 +312,7 @@ func TestRescueEligibleTurnErrorRetriesOnNewAgent(t *testing.T) {
 		Return([]tools.QuestionAnswer{{Selected: []string{"openai/new"}}}, nil).Once()
 
 	oldClient := providermocks.NewMockClient(t)
+	failCurrentWork(oldClient)
 	oldClient.EXPECT().Name().Return("openai").Maybe()
 	oldClient.EXPECT().Stream(mock.Anything, mock.Anything).Return(nil, errors.New("http 429: rate limit")).Once()
 	old := core.NewAgent(oldClient, "old", "", nil)
@@ -318,6 +320,7 @@ func TestRescueEligibleTurnErrorRetriesOnNewAgent(t *testing.T) {
 
 	prompts := make(chan string, 1)
 	newClient := providermocks.NewMockClient(t)
+	failCurrentWork(newClient)
 	newClient.EXPECT().Name().Return("openai").Maybe()
 	newClient.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, req provider.Request) (<-chan provider.Event, error) {
 		select {

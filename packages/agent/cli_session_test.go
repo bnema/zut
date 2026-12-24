@@ -624,6 +624,24 @@ func TestTrimMessagesForResumeCarriesDeferredToolActivation(t *testing.T) {
 	}
 }
 
+// Carried activations skip internal context, which does not last.
+func TestTrimMessagesForResumeCarriesActivationPastInternalContext(t *testing.T) {
+	text := []provider.Content{provider.TextBlock{Text: "x"}}
+	msgs := []provider.Message{{Role: provider.RoleUser, Content: text, AddedToolNames: []string{"lazy"}}}
+	msgs = append(msgs, provider.Message{Role: provider.RoleDeveloper, Content: text, Meta: map[string]string{"internal_context": "true"}})
+	for range 99 {
+		msgs = append(msgs, provider.Message{Role: provider.RoleUser, Content: text})
+	}
+
+	trimmed := trimMessagesForResume(msgs, 100)
+	if !core.IsInternalContextMessage(trimmed[0]) || len(trimmed[0].AddedToolNames) != 0 {
+		t.Fatalf("first message = %#v, want internal context without activations", trimmed[0])
+	}
+	if got := trimmed[1].AddedToolNames; len(got) != 1 || got[0] != "lazy" {
+		t.Fatalf("activations = %v, want [lazy]", got)
+	}
+}
+
 func TestTrimMessagesForResumeKeepsCompactionSummaryAtTailBoundary(t *testing.T) {
 	for _, total := range []int{100, 101, 102} {
 		t.Run(fmt.Sprintf("%d messages", total), func(t *testing.T) {

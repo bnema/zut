@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"time"
 
 	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
@@ -367,16 +366,12 @@ func (c *Controller) maybeGenerateTitle(in Input) {
 	c.settings.titleStarted = true
 	epoch := c.settings.titleEpoch
 	client, model := ag.Client, ag.Model
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		go func() {
-			select {
-			case <-c.done:
-				cancel()
-			case <-ctx.Done():
-			}
-		}()
+	// The title is also the first line of the message's current work.
+	seq := in.workSeq
+	if seq != 0 && seq == c.work.seq {
+		c.work.source = seq
+	}
+	c.sideRequest(func(ctx context.Context) {
 		title, err := core.GenerateSessionTitle(ctx, client, model, in.Text)
 		if err != nil {
 			title = core.NormalizeSessionTitle(in.Text)
@@ -387,6 +382,10 @@ func (c *Controller) maybeGenerateTitle(in Input) {
 					c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: e.Error()}})
 				}
 			}
+			// A line written for a newer message stands.
+			if c.settings.titleEpoch == epoch && c.work.lineSeq < seq && title != "" {
+				c.setCurrentWork(seq, title)
+			}
 		})
-	}()
+	})
 }

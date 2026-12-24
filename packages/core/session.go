@@ -166,10 +166,11 @@ type SessionMeta struct {
 	// upward and sibling files (same cwd dir, same parent ID)
 	// laterally to render the branch topology.
 	Parent string `json:"parent,omitempty"`
-	// ForkPoint is the 0-indexed message position within the parent
-	// transcript where this branch diverges. Messages 0..ForkPoint-1
-	// are copied from the parent verbatim; the user's next turn on
-	// the child session continues from there.
+	// ForkPoint is the number of leading messages this session copied from
+	// its parent, verbatim; the next turn continues after them. It is also
+	// the position in the parent where the branch diverges, unless the copy
+	// left shared blocks out (see WithoutSharedContext): then that position
+	// is further on by the number of blocks left out.
 	ForkPoint int `json:"fork_point,omitempty"`
 	// HideFromSessions keeps internal tree-navigation branches out of flat
 	// session lists while leaving them available to /session tree and /find.

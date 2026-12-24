@@ -142,8 +142,8 @@ func trimMessagesForResume(msgs []provider.Message, keepTail int) []provider.Mes
 		}
 	}
 	// Activation markers in the discarded prefix still affect the retained
-	// provider request. Carry them onto its first message rather than dropping
-	// deferred-tool availability when the resume tail is shortened.
+	// provider request. Carry them onto its first message that lasts rather than
+	// dropping deferred-tool availability when the resume tail is shortened.
 	for _, msg := range msgs[:start] {
 		addToolNames(msg.AddedToolNames)
 	}
@@ -169,12 +169,12 @@ func trimMessagesForResume(msgs []provider.Message, keepTail int) []provider.Mes
 	}
 	out = append(out, msgs[start:]...)
 	if len(carriedToolNames) > 0 && len(out) > 0 {
-		first := out[0]
-		for _, name := range first.AddedToolNames {
-			addToolNames([]string{name})
-		}
+		// Internal context is dropped by compaction, forks and exports.
+		index := max(0, slices.IndexFunc(out, func(m provider.Message) bool { return !core.IsInternalContextMessage(m) }))
+		first := out[index]
+		addToolNames(first.AddedToolNames)
 		first.AddedToolNames = append([]string(nil), carriedToolNames...)
-		out[0] = first
+		out[index] = first
 	}
 	return provider.RepairOrphanedToolResults(out)
 }

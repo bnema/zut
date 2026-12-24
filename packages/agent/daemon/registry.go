@@ -81,6 +81,8 @@ type Daemon struct {
 	deliverers map[session.ID]chan session.Input
 	// budgets holds the inter-session message budgets (directory.go).
 	budgets map[sessionPair]messageBudget
+	// work records the files sessions wrote (project_work.go).
+	work projectWork
 	// bot holds hosted bot services and bridges (bot.go).
 	bot *botState
 }
@@ -110,6 +112,7 @@ func New(factory session.Factory) *Daemon {
 		budgets:    make(map[sessionPair]messageBudget),
 		log:        discardLogger(),
 		bot:        newBotState(),
+		work:       projectWork{reader: diskGit{}},
 		peerUID:    os.Getuid(),
 	}
 }

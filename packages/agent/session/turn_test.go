@@ -529,6 +529,7 @@ func TestTurnUnconsumedSteerContinuesWithoutAutoCompact(t *testing.T) {
 	goal := newMockgoalSeam(t)
 	goal.EXPECT().goalAfterTurn(mock.Anything).Return().Once()
 	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
 	client.EXPECT().Name().Return("test").Maybe()
 	response := make(chan provider.Event, 1)
 	response <- provider.EventDone{Stop: provider.StopEnd, Message: provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "ok"}}}}

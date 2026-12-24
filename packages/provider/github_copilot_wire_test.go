@@ -140,6 +140,8 @@ func TestCopilotDynamicRequestMetadata(t *testing.T) {
 		{[]Message{{Role: RoleTool, Content: []Content{ToolResultBlock{Content: []Content{ImageBlock{}}}}}}, "agent", true},
 		{[]Message{{Role: RoleAssistant}}, "agent", false},
 		{[]Message{{Role: RoleUser}}, "user", false},
+		{[]Message{{Role: RoleUser}, {Role: RoleDeveloper}, {Role: RoleDeveloper}}, "user", false},
+		{[]Message{{Role: RoleTool}, {Role: RoleDeveloper}}, "agent", false},
 	} {
 		_, err := client.Stream(context.Background(), Request{Model: "kimi-k3", Reasoning: "high", Messages: tc.messages})
 		if err != nil {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -113,6 +115,7 @@ type ResidentChild struct {
 	onCompletion  func(ResidentCompletion)
 	onUpdate      func(historyChanged bool)
 	onStateChange func(ResidentState)
+	onWrites      func(paths []string)
 	// historyRev counts finalized transcript appends; readers compare it to
 	// skip history reloads on live-only (streaming) updates.
 	historyRev atomic.Uint64
@@ -175,6 +178,7 @@ func newResidentChildWithWorkspace(spec ResidentChildSpec, journal *ResidentJour
 	if journal != nil {
 		child.live.SeedUsage(journal.usageSnapshot())
 		journal.SetEventObserver(func(event core.AgentEvent) {
+			child.notifyWrites(event)
 			child.live.Apply(event)
 			historyChanged := residentEventChangesHistory(event)
 			if historyChanged {
@@ -209,6 +213,39 @@ func (c *ResidentChild) setStateObserver(observer func(ResidentState)) {
 	c.mu.Lock()
 	c.onStateChange = observer
 	c.mu.Unlock()
+}
+
+// setWriteObserver receives the files written by each finalized tool result,
+// without child locks. It must not block resident execution.
+func (c *ResidentChild) setWriteObserver(observer func(paths []string)) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.onWrites = observer
+	c.mu.Unlock()
+}
+
+// notifyWrites reports the files of a tool result, also of a failed one.
+// Relative paths are resolved against the child's workspace.
+func (c *ResidentChild) notifyWrites(event core.AgentEvent) {
+	result, ok := event.(core.EvToolResult)
+	if !ok || len(result.Result.Context.Mutates) == 0 {
+		return
+	}
+	c.mu.RLock()
+	observer := c.onWrites
+	c.mu.RUnlock()
+	if observer == nil {
+		return
+	}
+	paths := slices.Clone(result.Result.Context.Mutates)
+	for i, path := range paths {
+		if path != "" && !filepath.IsAbs(path) && c.spec.Workspace != "" {
+			paths[i] = filepath.Join(c.spec.Workspace, path)
+		}
+	}
+	observer(paths)
 }
 
 // HistoryRev returns the number of finalized transcript appends observed by

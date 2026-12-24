@@ -27,6 +27,7 @@ func TestResidentRunStateAfterParentTurnEnds(t *testing.T) {
 	manager.EXPECT().SetAcceptedObserver(mock.Anything).Return()
 	manager.EXPECT().SetCompletionObserver(mock.Anything).Return()
 	manager.EXPECT().SetUpdateObserver(mock.Anything).Run(func(f func(string)) { update = f })
+	manager.EXPECT().SetWriteObserver(mock.Anything)
 	manager.EXPECT().Snapshot().RunAndReturn(func() []subagents.ResidentSnapshot {
 		state := subagents.ResidentIdle
 		if running.Load() {
@@ -166,6 +167,7 @@ func TestResidentRunStateUntilCompletionQueued(t *testing.T) {
 	manager.EXPECT().SetAcceptedObserver(mock.Anything).Run(func(f func(subagents.ResidentChildSpec, string, string)) { accepted = f })
 	manager.EXPECT().SetCompletionObserver(mock.Anything).Run(func(f func(subagents.ResidentCompletion) bool) { completion = f })
 	manager.EXPECT().SetUpdateObserver(mock.Anything).Return()
+	manager.EXPECT().SetWriteObserver(mock.Anything)
 	// The child already reads idle, so its summary never reports it running.
 	manager.EXPECT().Snapshot().Return([]subagents.ResidentSnapshot{{ID: "child", State: subagents.ResidentIdle}}).Maybe()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -211,6 +213,7 @@ func TestResidentRunStateWithinOneBatch(t *testing.T) {
 	manager.EXPECT().SetAcceptedObserver(mock.Anything).Run(func(f func(subagents.ResidentChildSpec, string, string)) { accepted = f })
 	manager.EXPECT().SetCompletionObserver(mock.Anything).Run(func(f func(subagents.ResidentCompletion) bool) { completion = f })
 	manager.EXPECT().SetUpdateObserver(mock.Anything).Return()
+	manager.EXPECT().SetWriteObserver(mock.Anything).Return()
 	manager.EXPECT().Snapshot().Return([]subagents.ResidentSnapshot{{ID: "child", State: subagents.ResidentIdle}}).Maybe()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	c := NewController(ctx, Deps{ResidentManager: manager})

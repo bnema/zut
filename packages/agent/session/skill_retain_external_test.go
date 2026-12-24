@@ -20,6 +20,7 @@ func retainHarness(t *testing.T, deps session.Deps) (*pinHarness, *core.Agent) {
 	t.Helper()
 	streams := make(chan pinStream, 4)
 	client := providermocks.NewMockClient(t)
+	failCurrentWorkExternal(client)
 	client.EXPECT().Name().Return("test").Maybe()
 	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, req provider.Request) (<-chan provider.Event, error) {
 		s := pinStream{req: req, ch: make(chan provider.Event, 1)}

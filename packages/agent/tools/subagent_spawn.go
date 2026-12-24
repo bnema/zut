@@ -63,7 +63,9 @@ type SubagentSpawnTool struct {
 // ResidentSpawnRequest is the resolved tool input the host uses to construct
 // a complete non-secret resident ChildSpec.
 type ResidentSpawnRequest struct {
-	Task          string
+	Task string
+	// Title is the sanitized short label; empty when none was given.
+	Title         string
 	Profile       *subagents.Profile
 	Model         string
 	Provider      string
@@ -74,7 +76,8 @@ type ResidentSpawnRequest struct {
 }
 
 type subagentSpawnArgs struct {
-	// Title is display-only: the transcript reads it from the call arguments.
+	// Title labels the child for people and other sessions. The transcript
+	// reads it from the call arguments; the child does not receive it.
 	Title     string `json:"title,omitempty"`
 	Task      string `json:"task"`
 	Agent     string `json:"agent,omitempty"`
@@ -182,7 +185,7 @@ func (t *SubagentSpawnTool) Execute(ctx context.Context, raw json.RawMessage, _ 
 		return protocolToolError(prefix + ": resident child factory is unavailable")
 	}
 	spec, err := t.BuildResidentSpec(ctx, ResidentSpawnRequest{
-		Task: task, Profile: profile, Model: model, Provider: providerID,
+		Task: task, Title: spawnTitle(a.Title), Profile: profile, Model: model, Provider: providerID,
 		Reasoning: reasoning, FastMode: fastModeOverride, Required: a.Required,
 		WorkspaceMode: workspaceMode,
 	})
@@ -322,6 +325,21 @@ func toolErr(msg string) core.ToolResult {
 		Content: []provider.Content{provider.TextBlock{Text: msg}},
 		IsError: true,
 	}
+}
+
+const maxSpawnTitleRunes = 120
+
+// spawnTitle reduces a model-written title to one bounded, printable line.
+func spawnTitle(title string) string {
+	title = strings.TrimSpace(title)
+	if end := strings.IndexAny(title, "\r\n\u2028\u2029"); end >= 0 {
+		title = title[:end]
+	}
+	runes := []rune(strings.TrimSpace(SanitizeSessionText(title)))
+	if len(runes) > maxSpawnTitleRunes {
+		runes = runes[:maxSpawnTitleRunes]
+	}
+	return strings.TrimSpace(string(runes))
 }
 
 func truncateTask(s string, n int) string {

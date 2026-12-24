@@ -433,7 +433,7 @@ func (c *client) handle(ctx context.Context, r daemonproto.Request) (any, error)
 	case "list":
 		return d.List(ctx), nil
 	case "tree":
-		return d.Tree(ctx), nil
+		return d.Tree(ctx, ""), nil
 	case "snapshot":
 		e := d.lookup(r.Session)
 		if e == nil {

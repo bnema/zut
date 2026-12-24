@@ -412,6 +412,7 @@ func (rt *subagentRuntime) buildResidentChildSpec(_ context.Context, request too
 		Provider: strings.TrimSpace(providerID), BaseURL: strings.TrimSpace(baseURL), InsecureTLS: insecureTLS, Model: strings.TrimSpace(model),
 		Reasoning: strings.TrimSpace(reasoning), FastMode: fastMode,
 		RepositoryRoot: workspace, Workspace: workspace, WorkspaceMode: workspaceMode, Required: request.Required,
+		Title: request.Title,
 	}
 	if request.Profile != nil {
 		spec.Profile = request.Profile.Name

@@ -327,11 +327,30 @@ func (c *openaiClient) buildRequest(req Request) (*oaiRequest, error) {
 	textOnly := c.isDeepSeekRoute(req.Model)
 
 	req.Messages = RepairOrphanedToolResults(req.Messages)
+	// reminded is the number of wire messages after Mistral's latest reminder,
+	// so a run of developer messages stays consistent.
+	reminded := 0
 	for msgIndex := 0; msgIndex < len(req.Messages); msgIndex++ {
 		msg := req.Messages[msgIndex]
 		addedToolNames := append([]string(nil), msg.AddedToolNames...)
 		switch msg.Role {
 		case RoleDeveloper:
+			// Mistral allows no system message after an assistant or tool
+			// message, so developer context there is sent as a marked user
+			// message.
+			if n := len(out.Messages); c.isMistralRoute() && n > 0 && (out.Messages[n-1].Role == "tool" || out.Messages[n-1].Role == "assistant" || n == reminded) {
+				var parts []string
+				for _, b := range msg.Content {
+					if text, ok := b.(TextBlock); ok && strings.TrimSpace(text.Text) != "" {
+						parts = append(parts, text.Text)
+					}
+				}
+				if len(parts) > 0 {
+					out.Messages = append(out.Messages, oaiMessage{Role: "user", Content: developerReminder(strings.Join(parts, "\n\n"))})
+					reminded = len(out.Messages)
+				}
+				break
+			}
 			content := buildOAIUserContent(msg.Content, textOnly)
 			role := "developer"
 			if c.isDeepSeekRoute(req.Model) || c.isMistralRoute() {

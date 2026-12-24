@@ -257,8 +257,34 @@ func (c *Controller) Submit(ctx context.Context, in Input) error {
 		if in.Origin == InputOriginUser || in.Origin == InputOriginTelegram {
 			c.turn.projection.LastUserInputAt = c.deps.Clock()
 		}
+		wantsWork := !c.deps.Headless && userMessage(in)
+		// A message that starts, or waits to start, the first turn makes the
+		// title request, whose title is its line.
+		titles := c.settings.title == "" && !c.settings.titleStarted && in.Origin == InputOriginUser && strings.TrimSpace(in.Text) != ""
+		// Read the answer before a turn can add to the transcript. A resumed
+		// session builds its agent, and with it the transcript, lazily.
+		var lastAnswer string
+		var buildErr error
+		if wantsWork && !titles {
+			if buildErr = c.ensureAgent(); buildErr == nil {
+				lastAnswer = lastAnswerText(c.turn.agent)
+			}
+		}
+		// Idle with nothing to start it on, the message is refused.
+		refused := buildErr != nil && !c.isBusy() && len(c.turn.queue) == 0
+		if wantsWork && !refused {
+			// This message outdates any older request. Its number follows it
+			// through the queues, and its title or line may come later.
+			c.cancelCurrentWork()
+			in.workSeq = c.work.seq
+		}
 		if c.isBusy() {
 			if c.turn.busy && c.turn.agent != nil && c.steerable(in) {
+				// Steering starts no turn, so no title request.
+				if titles {
+					titles = false
+					lastAnswer = lastAnswerText(c.turn.agent)
+				}
 				c.turn.next++
 				c.steer(c.turn.agent, in, c.turn.next)
 				c.publishQueue()
@@ -270,7 +296,10 @@ func (c *Controller) Submit(ctx context.Context, in Input) error {
 			c.enqueue(in)
 			c.drainQueued()
 		} else {
-			result = c.startTurn(in)
+			// Do not build a second time for the error already at hand.
+			if result = buildErr; !refused {
+				result = c.startTurn(in)
+			}
 			// A failed start queued nothing. Nobody can resend a session
 			// message, so it waits for the next turn.
 			if result != nil && sessionMessage(in.HostEvent, in.Origin) {
@@ -278,6 +307,9 @@ func (c *Controller) Submit(ctx context.Context, in Input) error {
 				c.publishError(result.Error())
 				result = nil
 			}
+		}
+		if wantsWork && !titles && result == nil {
+			c.requestCurrentWork(in, lastAnswer)
 		}
 	})
 	if err != nil {
@@ -311,6 +343,7 @@ func (c *Controller) CancelQueued(ctx context.Context, id string) error {
 			if q.ID == id {
 				c.turn.queue = append(c.turn.queue[:i], c.turn.queue[i+1:]...)
 				c.publishQueue()
+				c.withdrawCurrentWork(q.Input.workSeq)
 				result = nil
 				break
 			}
@@ -350,6 +383,7 @@ func (c *Controller) SlideBackQueued(ctx context.Context) (Input, error) {
 					if message, ok := c.turn.agent.PopQueuedUserMessage(); ok {
 						in = Input{Text: message.Text, Images: message.Images, Origin: InputOriginUser}
 						c.publishQueue()
+						c.withdrawCurrentWork(c.work.steered[message.SubmissionSequence])
 						return
 					}
 				}
@@ -360,6 +394,7 @@ func (c *Controller) SlideBackQueued(ctx context.Context) (Input, error) {
 			in = c.turn.queue[index].Input
 			c.turn.queue = append(c.turn.queue[:index], c.turn.queue[index+1:]...)
 			c.publishQueue()
+			c.withdrawCurrentWork(in.workSeq)
 			return
 		}
 		result = ErrUnknownRequest
@@ -384,23 +419,31 @@ func (c *Controller) SlideBackQueued(ctx context.Context) (Input, error) {
 func (c *Controller) ClearQueuedUser(ctx context.Context) error {
 	return c.call(ctx, func() {
 		kept := c.turn.queue[:0:0]
+		var withdrawn []uint64
 		for _, q := range c.turn.queue {
 			if q.Input.HostEvent {
 				kept = append(kept, q)
+			} else {
+				withdrawn = append(withdrawn, q.Input.workSeq)
 			}
 		}
 		changed := len(kept) != len(c.turn.queue)
 		c.turn.queue = kept
 		if c.turn.agent != nil {
 			for {
-				if _, ok := c.turn.agent.PopQueuedUserMessage(); !ok {
+				message, ok := c.turn.agent.PopQueuedUserMessage()
+				if !ok {
 					break
 				}
+				withdrawn = append(withdrawn, c.work.steered[message.SubmissionSequence])
 				changed = true
 			}
 		}
 		if changed {
 			c.publishQueue()
+		}
+		for _, message := range withdrawn {
+			c.withdrawCurrentWork(message)
 		}
 	})
 }
@@ -408,7 +451,12 @@ func (c *Controller) ClearQueuedUser(ctx context.Context) error {
 func (c *Controller) publishQueue() {
 	c.publish(EvQueue, QueueEvent{Queue: c.turn.pendingInputs()})
 }
-func (c *Controller) publishTurnInfo() { c.updateInfo(); c.publish(EvInfo, InfoEvent{Info: c.Info()}) }
+func (c *Controller) publishTurnInfo() {
+	c.updateInfo()
+	info := c.Info()
+	c.work.shown = info.CurrentWork
+	c.publish(EvInfo, InfoEvent{Info: info})
+}
 func (c *Controller) publishError(text string) {
 	c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: text}})
 }
@@ -429,6 +477,12 @@ func (c *Controller) steer(ag *core.Agent, in Input, sequence uint64) bool {
 	message := queuedFrom(in, joiningText(in))
 	message.SubmissionSequence = sequence
 	message.Meta = core.WithInvokedSkills(message.Meta, c.inputInvokedSkills(in))
+	if in.workSeq != 0 {
+		if c.work.steered == nil {
+			c.work.steered = make(map[uint64]uint64)
+		}
+		c.work.steered[sequence] = in.workSeq
+	}
 	return ag.QueuePrompt(message)
 }
 
@@ -581,6 +635,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 	c.publishTurnInfo()
 	turnDone := make(chan struct{})
 	c.turnDone = turnDone
+	cwd := c.deps.CWD
 	go func() {
 		defer close(turnDone)
 		// Controller.Done is daemon-owned; client disconnect cannot cancel a turn.
@@ -594,7 +649,12 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 		}()
 		callbacks := c.newTurnCallbacks()
 		callbacks.push(func() { c.residentSeam.residentsRunStarted() })
-		sink := func(ev core.AgentEvent) { callbacks.pushEvent(ev) }
+		sink := func(ev core.AgentEvent) {
+			// The actor applies events later. Writes are recorded here, so the
+			// next model call of this turn already sees a conflict.
+			c.recordToolWrites(cwd, ev)
+			callbacks.pushEvent(ev)
+		}
 		var err error
 		if continuing {
 			err = ag.Continue(ctx, sink)
@@ -686,7 +746,7 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 		// typed during the repetitive loop, with fresh identifiers.
 		for _, message := range explicit {
 			c.turn.next++
-			c.turn.queue = append(c.turn.queue, QueuedInput{ID: fmt.Sprint(c.turn.next), Input: Input{Text: message.Text, Images: message.Images, Origin: "user"}})
+			c.turn.queue = append(c.turn.queue, QueuedInput{ID: fmt.Sprint(c.turn.next), Input: Input{Text: message.Text, Images: message.Images, Origin: "user", workSeq: c.work.steered[message.SubmissionSequence]}})
 		}
 		c.publishQueue()
 	}
@@ -784,6 +844,7 @@ func mergeQueued(items []QueuedInput) Input {
 			texts = append(texts, t)
 		}
 		merged.Images = append(merged.Images, q.Input.Images...)
+		merged.workSeq = max(merged.workSeq, q.Input.workSeq)
 	}
 	merged.Text = strings.Join(texts, "\n\n")
 	return merged
@@ -935,6 +996,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 	c.compact.observe(ev)
 	c.res.observe(ev)
 	c.publishAgent(ev)
+	c.observePlanWork(ev)
 	if projectionChanged(before, c.turn.projection) {
 		c.publishTurnInfo()
 	}

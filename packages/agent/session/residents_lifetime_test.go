@@ -96,6 +96,7 @@ func TestStoppedCompactionHoldsReports(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c, ctx := newTestController(t)
 			client := providermocks.NewMockClient(t)
+			failCurrentWork(client)
 			client.EXPECT().Name().Return("openai").Maybe()
 			started := make(chan struct{})
 			turns := make(chan provider.Request, 4)
@@ -298,6 +299,7 @@ func TestAbortedRetryCompactionDoesNotHoldDeliveredReport(t *testing.T) {
 	goal.EXPECT().goalAfterTurn(mock.Anything).Return().Maybe()
 	confirm.EXPECT().awaitPending(mock.Anything, mock.Anything).Return([]tools.QuestionAnswer{{Custom: "openai/new"}}, nil).Once()
 	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
 	client.EXPECT().Name().Return("openai").Maybe()
 	summarizing := make(chan struct{})
 	turns := make(chan provider.Request, 2)

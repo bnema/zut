@@ -306,7 +306,9 @@ func (c *Controller) ChangeCWD(ctx context.Context, path string) error {
 		c.settings.title, c.settings.titleStarted = "", false
 		c.settings.titleEpoch++
 		c.goal.plan = nil
+		c.clearCurrentWork()
 		buildErr := c.ensureAgent()
+		c.refreshCurrentWork()
 		c.publish(EvTitle, TitleEvent{})
 		c.publish(EvPlan, PlanEvent{Plan: map[string]core.PlanUpdate{}})
 		c.publish(EvMessagesReplaced, MessagesReplacedEvent{})

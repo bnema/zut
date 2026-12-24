@@ -86,6 +86,8 @@ type ResidentHost interface {
 	SetCompletionObserver(observer func(subagents.ResidentCompletion) bool)
 	// SetUpdateObserver observes resident projection changes.
 	SetUpdateObserver(observer func(string))
+	// SetWriteObserver observes the files resident children write.
+	SetWriteObserver(observer func(childID string, paths []string))
 	Revision() uint64
 	Snapshot() []subagents.ResidentSnapshot
 	RecentSnapshotPage(offset, limit int) ([]subagents.ResidentSnapshot, int)
@@ -181,7 +183,9 @@ type Deps struct {
 	// AuthMethod reports the live agent's credential classification, never credentials.
 	AuthMethod       func() string
 	SessionsDisabled bool
-	EventEncoder     EventEncoder
+	// SideChat marks a side conversation; see Info.SideChat.
+	SideChat     bool
+	EventEncoder EventEncoder
 	// InitialTitle is the effective persisted title of the loaded session.
 	InitialTitle                                                   string
 	AgentBuilder                                                   AgentBuilder

@@ -630,6 +630,46 @@ func (_c *MockResidentHost_SetUpdateObserver_Call) RunAndReturn(run func(observe
 	return _c
 }
 
+// SetWriteObserver provides a mock function for the type MockResidentHost
+func (_mock *MockResidentHost) SetWriteObserver(observer func(childID string, paths []string)) {
+	_mock.Called(observer)
+	return
+}
+
+// MockResidentHost_SetWriteObserver_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SetWriteObserver'
+type MockResidentHost_SetWriteObserver_Call struct {
+	*mock.Call
+}
+
+// SetWriteObserver is a helper method to define mock.On call
+//   - observer func(childID string, paths []string)
+func (_e *MockResidentHost_Expecter) SetWriteObserver(observer any) *MockResidentHost_SetWriteObserver_Call {
+	return &MockResidentHost_SetWriteObserver_Call{Call: _e.mock.On("SetWriteObserver", observer)}
+}
+
+func (_c *MockResidentHost_SetWriteObserver_Call) Run(run func(observer func(childID string, paths []string))) *MockResidentHost_SetWriteObserver_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 func(childID string, paths []string)
+		if args[0] != nil {
+			arg0 = args[0].(func(childID string, paths []string))
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *MockResidentHost_SetWriteObserver_Call) Return() *MockResidentHost_SetWriteObserver_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *MockResidentHost_SetWriteObserver_Call) RunAndReturn(run func(observer func(childID string, paths []string))) *MockResidentHost_SetWriteObserver_Call {
+	_c.Run(run)
+	return _c
+}
+
 // Snapshot provides a mock function for the type MockResidentHost
 func (_mock *MockResidentHost) Snapshot() []subagents.ResidentSnapshot {
 	ret := _mock.Called()
