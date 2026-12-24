@@ -1615,8 +1615,9 @@ func BranchSessionChecked(ctx context.Context, parentPath, root, cwd, version st
 	return branchSessionHiddenFromHistory(ctx, parentPath, root, cwd, version, history.Segments[*historySegment], upTo)
 }
 
-// IsSharedContextMessage reports whether message is a shared block, which a
-// branch made with WithoutSharedContext does not copy.
+// IsSharedContextMessage reports whether message is a block about other
+// sessions, parallel work or notes, which a branch made with
+// WithoutSharedContext does not copy.
 func IsSharedContextMessage(message provider.Message) bool {
 	return isSharedContextMessage(message)
 }

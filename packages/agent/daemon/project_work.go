@@ -164,6 +164,11 @@ func (w *projectWork) wait(ctx context.Context, p *pathState) {
 	w.mu.Lock()
 	done, since := p.pending, p.since
 	w.mu.Unlock()
+	waitRead(ctx, done, since)
+}
+
+// waitRead blocks until a read in flight since since ends or ctx does.
+func waitRead(ctx context.Context, done <-chan struct{}, since time.Time) {
 	if done == nil || time.Since(since) >= treeWaitLimit {
 		return
 	}

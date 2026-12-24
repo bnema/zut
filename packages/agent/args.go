@@ -486,6 +486,7 @@ func PrintHelp(version string) {
 	section("daemon sessions",
 		row{"zut ls [--json]", "list sessions running in the daemon"},
 		row{"zut tree [--json]", "show daemon sessions and their subagents as a tree"},
+		row{"zut notes [--all] [--json]", "show the notes sessions left for this project"},
 		row{"zut kill <id>...", "stop daemon sessions"},
 		row{"zut attach [id|title-prefix]", "attach the tui to a running daemon session"},
 		row{"zut daemon status|start|stop|restart|logs", "manage the local session daemon (zut daemon help)"},

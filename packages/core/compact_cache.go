@@ -230,7 +230,7 @@ func acceptCachedSummary(reply summaryReply) (summary string, ok bool) {
 func (a *Agent) cachedCompactionText(keepTail int) string {
 	prompt := cachedCompactionPrompt(keepTail)
 	a.mu.Lock()
-	_, shared := latestSharedContextKey(a.messages)
+	shared := slices.ContainsFunc(a.messages, isSharedContextMessage)
 	a.mu.Unlock()
 	if shared {
 		prompt = sharedContextSummaryNote + "\n\n" + prompt
@@ -238,7 +238,7 @@ func (a *Agent) cachedCompactionText(keepTail int) string {
 	return prompt
 }
 
-const sharedContextSummaryNote = "zut also added blocks that begin with \"[Parallel work]\", possibly inside system-reminder tags. Leave those blocks out of your summary: zut adds a current one by itself. Messages received from other sessions are not such blocks: keep them."
+const sharedContextSummaryNote = "zut also added blocks that begin with \"[Parallel work]\" or \"[Project notes]\", possibly inside system-reminder tags. Leave those blocks out of your summary: zut adds current ones by itself. Messages received from other sessions are not such blocks: keep them."
 
 // cachedCompactionPrompt asks for the same summary as the serialized request.
 // The cached prefix already fixes the system prompt and tools, so the

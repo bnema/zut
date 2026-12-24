@@ -155,6 +155,7 @@ func (f *sessionFactory) build(ctx context.Context, spec session.CreateSpec, opt
 		builder := extraToolsAgentBuilder{AgentBuilder: deps.AgentBuilder, tools: extra, last: new(atomic.Pointer[core.Agent])}
 		if f.dir != nil && daemonToolAllowed(spec.Args, tools.SessionsToolName) && !sideChat(spec) {
 			builder.shared = sharedContext(f.dir, opts.ID)
+			builder.notes = sharedNotes(f.dir, opts.ID)
 		}
 		deps.AgentBuilder = builder
 		deps.ToolRefresher = extraToolsRefresher{ToolRefresher: deps.ToolRefresher, builder: builder}
@@ -355,6 +356,8 @@ type extraToolsAgentBuilder struct {
 	tools []core.Tool
 	// shared is the agents' SharedContext, nil for a session without it.
 	shared func(context.Context) (string, string)
+	// notes is the agents' SharedNotes, set for the same sessions as shared.
+	notes func(context.Context, string) (string, string)
 	// last is the most recent agent, re-equipped after tool refreshes.
 	last *atomic.Pointer[core.Agent]
 }
@@ -370,6 +373,9 @@ func (b extraToolsAgentBuilder) install(ag *core.Agent, p, m string, err error) 
 		// that may be running.
 		if b.shared != nil && ag.SharedContext == nil {
 			ag.SharedContext = b.shared
+		}
+		if b.notes != nil && ag.SharedNotes == nil {
+			ag.SharedNotes = b.notes
 		}
 		b.last.Store(ag)
 	}
@@ -449,6 +455,14 @@ func (d sessionDirectory) Tree(ctx context.Context) (string, error) {
 		}
 	}
 	return renderSessionTree(shown, d.from, time.Now()), nil
+}
+
+func (d sessionDirectory) Note(ctx context.Context, project, text string) (string, error) {
+	name, err := d.dir.AddNote(ctx, d.from, project, text)
+	if errors.Is(err, session.ErrNoteBudget) {
+		return "", tools.ErrNoteBudget
+	}
+	return name, err
 }
 
 func (d sessionDirectory) Send(ctx context.Context, to, text string, wake bool) error {

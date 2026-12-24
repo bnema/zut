@@ -14,6 +14,7 @@ func TestDaemonClientSubcommandRoutes(t *testing.T) {
 	cases := map[string]any{
 		"ls":     runLsCommand,
 		"tree":   runTreeCommand,
+		"notes":  runNotesCommand,
 		"kill":   runKillCommand,
 		"attach": runAttachCommand,
 	}

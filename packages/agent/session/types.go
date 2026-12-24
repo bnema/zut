@@ -455,6 +455,27 @@ type ProjectWork struct {
 	Conflicts []string `json:"conflicts,omitempty"`
 }
 
+// ProjectNotes holds the notes kept for one project.
+type ProjectNotes struct {
+	// Key identifies the project; it is stable across daemon restarts and safe
+	// in a file name.
+	Key      string `json:"key"`
+	Name     string `json:"name"`
+	RepoRoot string `json:"repo_root"`
+	// Notes are ordered from the oldest to the newest.
+	Notes []ProjectNote `json:"notes"`
+}
+
+// ProjectNote is one note, written by a session for the others of its project.
+type ProjectNote struct {
+	// ID orders the notes of a project: a newer note has a greater ID.
+	ID        string    `json:"id"`
+	At        time.Time `json:"at"`
+	SessionID ID        `json:"session_id"`
+	Title     string    `json:"title,omitempty"`
+	Text      string    `json:"text"`
+}
+
 // CreateSpec is a terminal-free session contract payload.
 type CreateSpec struct {
 	CWD        string    `json:"cwd"`

@@ -41,8 +41,11 @@ func TestSessionsToolMetadata(t *testing.T) {
 	require.Equal(t, SessionsToolName, tool.Name())
 	require.True(t, json.Valid(tool.Schema()))
 	desc := tool.Description()
-	for _, want := range []string{"attached", "inactive", "10 messages", "never valid in another", "by project", "[Parallel work]", "sub-agents", "plan step", "goal", "unique ID prefix", "exact title"} {
+	for _, want := range []string{"attached", "inactive", "10 messages", "later ones included", "no progress reports", "wakes nobody", "never an approval", "7 days", "never valid in another", "by project", "[Parallel work]", "sub-agents", "plan step", "goal"} {
 		require.Contains(t, desc, want)
+	}
+	for _, want := range []string{"unique ID prefix", "exact title", "500 characters"} {
+		require.Contains(t, string(tool.Schema()), want)
 	}
 	var _ core.Tool = tool
 }
@@ -68,6 +71,13 @@ func TestSessionsToolListEmptyAndError(t *testing.T) {
 	out, isErr = sessionsResult(t, &SessionsTool{Directory: dir}, `{"action":"list"}`)
 	require.True(t, isErr)
 	require.Equal(t, "sessions: boom", out)
+}
+
+func TestSessionsToolAcceptsEmptyArgumentsOfOtherActions(t *testing.T) {
+	dir := newMockSessionDirectory(t)
+	dir.EXPECT().List(mock.Anything).Return(nil, nil).Once()
+	_, isErr := sessionsResult(t, &SessionsTool{Directory: dir}, `{"action":"list","to":"","text":"","project":""}`)
+	require.False(t, isErr)
 }
 
 func TestSessionsToolTree(t *testing.T) {
@@ -247,14 +257,20 @@ func TestSessionsToolInvalidArgs(t *testing.T) {
 	dir := newMockSessionDirectory(t)
 	tool := &SessionsTool{Directory: dir}
 	for args, want := range map[string]string{
-		`{}`:                              "sessions: action is required",
-		`{"action":"kill"}`:               "sessions: unknown action",
-		`{"action":"list","extra":1}`:     "sessions: invalid arguments",
-		`{"action":"list","to":"abc"}`:    "sessions: to and text are only valid for action send",
-		`{"action":"tree","text":"x"}`:    "sessions: to and text are only valid for action send",
-		`{"action":"send","text":"x"}`:    "sessions: to is required for send",
-		`{"action":"send","to":"abc123"}`: "sessions: text is required for send",
-		`not json`:                        "sessions: invalid arguments",
+		`{}`:                           "sessions: action is required",
+		`{"action":"kill"}`:            "sessions: unknown action",
+		`{"action":"list","extra":1}`:  "sessions: invalid arguments",
+		`{"action":"list","to":"abc"}`: "sessions: to is only valid for action send",
+		`{"action":"tree","text":"x"}`: "sessions: text is only valid for actions send and note",
+
+		`{"action":"note","text":"x","to":"abc123"}`:               "sessions: to is only valid for action send",
+		`{"action":"note"}`:                                        "sessions: text is required for note",
+		`{"action":"note","text":" \n "}`:                          "sessions: text is required for note",
+		`{"action":"list","project":"alpha"}`:                      "sessions: project is only valid for action note",
+		`{"action":"send","to":"abc123","text":"x","project":"p"}`: "sessions: project is only valid for action note",
+		`{"action":"send","text":"x"}`:                             "sessions: to is required for send",
+		`{"action":"send","to":"abc123"}`:                          "sessions: text is required for send",
+		`not json`:                                                 "sessions: invalid arguments",
 	} {
 		out, isErr := sessionsResult(t, tool, args)
 		require.True(t, isErr, args)
@@ -263,6 +279,30 @@ func TestSessionsToolInvalidArgs(t *testing.T) {
 	out, isErr := sessionsResult(t, &SessionsTool{}, `{"action":"list"}`)
 	require.True(t, isErr)
 	require.Equal(t, "sessions: directory is unavailable", out)
+}
+
+func TestSessionsToolNote(t *testing.T) {
+	cases := []struct {
+		name, args, project, kept string
+		err                       error
+		want                      string
+		isErr                     bool
+	}{
+		{name: "own project", args: `{"action":"note","text":"use Login(ctx)"}`, kept: "alpha", want: "note kept for project alpha"},
+		{name: "named project", args: `{"action":"note","text":"use Login(ctx)","project":" beta "}`, project: "beta", kept: "beta", want: "note kept for project beta"},
+		{name: "hostile name", args: `{"action":"note","text":"use Login(ctx)"}`, kept: "a\nb", want: "note kept for project a b"},
+		{name: "choices", args: `{"action":"note","text":"use Login(ctx)"}`, err: errors.New("name the project of the note: alpha, be\nta"), want: "sessions: note: name the project of the note: alpha, be ta", isErr: true},
+		{name: "budget", args: `{"action":"note","text":"use Login(ctx)"}`, err: fmt.Errorf("wrapped: %w", ErrNoteBudget), want: ErrNoteBudget.Error(), isErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := newMockSessionDirectory(t)
+			dir.EXPECT().Note(mock.Anything, tc.project, "use Login(ctx)").Return(tc.kept, tc.err).Once()
+			out, isErr := sessionsResult(t, &SessionsTool{Directory: dir}, tc.args)
+			require.Equal(t, tc.isErr, isErr)
+			require.Equal(t, tc.want, out)
+		})
+	}
 }
 
 func TestSessionsToolListSanitizesFields(t *testing.T) {

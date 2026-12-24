@@ -134,6 +134,7 @@ func (d *Daemon) Run(ctx context.Context, opts Options) error {
 
 	t = time.Now()
 	d.cleanupPreviousSessions()
+	removeExpiredNotes(opts.Home, d.now(), d.log)
 	d.log.Debug("startup phase", "phase", "cleanup previous sessions", "duration", time.Since(t))
 	d.goLoop(d.gcLoop)
 	d.goLoop(func(ctx context.Context) { d.acceptLoop(ctx, ln) })

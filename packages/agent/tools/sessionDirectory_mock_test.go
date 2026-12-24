@@ -108,6 +108,78 @@ func (_c *mockSessionDirectory_List_Call) RunAndReturn(run func(ctx context.Cont
 	return _c
 }
 
+// Note provides a mock function for the type mockSessionDirectory
+func (_mock *mockSessionDirectory) Note(ctx context.Context, project string, text string) (string, error) {
+	ret := _mock.Called(ctx, project, text)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Note")
+	}
+
+	var r0 string
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string) (string, error)); ok {
+		return returnFunc(ctx, project, text)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, string) string); ok {
+		r0 = returnFunc(ctx, project, text)
+	} else {
+		r0 = ret.Get(0).(string)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, string) error); ok {
+		r1 = returnFunc(ctx, project, text)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// mockSessionDirectory_Note_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Note'
+type mockSessionDirectory_Note_Call struct {
+	*mock.Call
+}
+
+// Note is a helper method to define mock.On call
+//   - ctx context.Context
+//   - project string
+//   - text string
+func (_e *mockSessionDirectory_Expecter) Note(ctx any, project any, text any) *mockSessionDirectory_Note_Call {
+	return &mockSessionDirectory_Note_Call{Call: _e.mock.On("Note", ctx, project, text)}
+}
+
+func (_c *mockSessionDirectory_Note_Call) Run(run func(ctx context.Context, project string, text string)) *mockSessionDirectory_Note_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *mockSessionDirectory_Note_Call) Return(s string, err error) *mockSessionDirectory_Note_Call {
+	_c.Call.Return(s, err)
+	return _c
+}
+
+func (_c *mockSessionDirectory_Note_Call) RunAndReturn(run func(ctx context.Context, project string, text string) (string, error)) *mockSessionDirectory_Note_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Send provides a mock function for the type mockSessionDirectory
 func (_mock *mockSessionDirectory) Send(ctx context.Context, to string, text string, wake bool) error {
 	ret := _mock.Called(ctx, to, text, wake)

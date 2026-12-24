@@ -13,6 +13,8 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/bnema/zut/packages/agent/config"
+	"github.com/bnema/zut/packages/agent/daemon"
 	"github.com/bnema/zut/packages/agent/daemonclient"
 	"github.com/bnema/zut/packages/agent/session"
 )
@@ -123,6 +125,58 @@ func runTreeCommand(args []string, stdout, stderr io.Writer) int {
 		}
 		return nil
 	})
+}
+
+// runNotesCommand handles `zut notes [--all] [--json]`. It reads the stored
+// notes, so it needs no daemon.
+func runNotesCommand(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("zut notes", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	all := fs.Bool("all", false, "show the notes of every project")
+	jsonOut := fs.Bool("json", false, "print JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "zut notes: unexpected arguments %v\n", fs.Args())
+		return 2
+	}
+	var dir string
+	if !*all {
+		var err error
+		if dir, err = os.Getwd(); err != nil {
+			fmt.Fprintf(stderr, "zut notes: %v\n", err)
+			return 1
+		}
+	}
+	notes, err := daemon.ReadProjectNotes(config.ZutHome(), dir)
+	if errors.Is(err, daemon.ErrNoRepository) {
+		fmt.Fprintln(stderr, "zut notes: not in a repository; use `zut notes --all` to see the notes of every project")
+		return 1
+	}
+	return printNotes(stdout, stderr, notes, err, *jsonOut, time.Local)
+}
+
+// printNotes writes what could be read, which may come with an error.
+func printNotes(stdout, stderr io.Writer, notes []session.ProjectNotes, readErr error, jsonOut bool, loc *time.Location) int {
+	var err error
+	switch {
+	case readErr != nil && len(notes) == 0:
+	case jsonOut:
+		if notes == nil {
+			notes = []session.ProjectNotes{}
+		}
+		err = writeJSON(stdout, notes)
+	case len(notes) == 0:
+		_, err = fmt.Fprintln(stdout, "no notes")
+	default:
+		_, err = fmt.Fprintln(stdout, renderProjectNotes(notes, loc))
+	}
+	if err = errors.Join(readErr, err); err != nil {
+		fmt.Fprintf(stderr, "zut notes: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 // runKillCommand handles `zut kill <id>...`. Each argument is an exact ID or

@@ -154,6 +154,13 @@ type Agent struct {
 	// costs nothing. An empty text means there is nothing to show.
 	SharedContext func(ctx context.Context) (text, key string)
 
+	// SharedNotes returns the notes that this agent has not been given yet, as
+	// a block for the model, and the cursor that stands for having read them.
+	// cursor is the one saved with the latest notes block of the transcript,
+	// empty when there is none; it is opaque to core. An empty text adds
+	// nothing.
+	SharedNotes func(ctx context.Context, cursor string) (text, next string)
+
 	// CommitToolResult, if set, commits extension/tool metadata immediately
 	// after each tool call completes. Returning an error converts the result to
 	// an error before it is appended to the transcript or sent to the provider.
@@ -929,6 +936,7 @@ func (a *Agent) runSteps(ctx context.Context, sink func(AgentEvent), requestCont
 		}
 		a.appendDynamicContext(hostContext, turnContext)
 		a.appendSharedContext(ctx)
+		a.appendSharedNotes(ctx)
 
 		var (
 			stop         provider.StopReason

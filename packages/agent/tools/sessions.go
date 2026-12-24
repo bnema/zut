@@ -43,6 +43,9 @@ type SessionDirectory interface {
 	// Send refuses an inactive target with ErrTargetInactive unless wake
 	// states that the user agreed to wake it up.
 	Send(ctx context.Context, to, text string, wake bool) error
+	// Note keeps text for the sessions of a project and returns its name. An
+	// empty project lets the host choose when there is only one candidate.
+	Note(ctx context.Context, project, text string) (string, error)
 }
 
 var (
@@ -54,12 +57,15 @@ var (
 	// ErrTargetInactive reports a send to a session that needs the user's
 	// agreement to be woken up.
 	ErrTargetInactive = errors.New("target session is inactive")
+	// ErrNoteBudget reports a session that wrote too many notes since the user
+	// last typed in it.
+	ErrNoteBudget = errors.New("note budget of this session is used up; the user's next prompt resets it")
 )
 
-const sessionsToolSchema = `{"type":"object","properties":{"action":{"type":"string","enum":["list","tree","send"],"description":"list shows open sessions; tree groups them by workspace with their sub-agents, plan step and goal; send delivers a message to another session."},"to":{"type":"string","description":"Target session: full ID, unique ID prefix, or exact title. Required for send."},"text":{"type":"string","description":"Message text. Required for send."}},"required":["action"],"additionalProperties":false}`
+const sessionsToolSchema = `{"type":"object","properties":{"action":{"type":"string","enum":["list","tree","send","note"]},"to":{"type":"string","description":"send only: session ID, unique ID prefix, or exact title."},"text":{"type":"string","description":"Required for send and note. A note holds at most 500 characters."},"project":{"type":"string","description":"note only: project name, needed when the note is not about the working directory's project."}},"required":["action"],"additionalProperties":false}`
 
-// SessionsTool lists the daemon's open sessions and sends messages between
-// them. Directory is bound to the calling session.
+// SessionsTool lists the daemon's open sessions, sends messages between them
+// and keeps project notes. Directory is bound to the calling session.
 type SessionsTool struct {
 	Directory SessionDirectory
 	// Asker returns the host used to ask the user before an inactive session
@@ -68,21 +74,23 @@ type SessionsTool struct {
 }
 
 type sessionsToolArgs struct {
-	Action string `json:"action"`
-	To     string `json:"to,omitempty"`
-	Text   string `json:"text,omitempty"`
+	Action  string `json:"action"`
+	To      string `json:"to,omitempty"`
+	Text    string `json:"text,omitempty"`
+	Project string `json:"project,omitempty"`
 }
 
 func (t *SessionsTool) Name() string { return SessionsToolName }
 
 func (t *SessionsTool) Description() string {
-	return "List, inspect, and message the other open zut sessions of this daemon. One action per call. " +
+	return "List, inspect, and message the other open zut sessions of this daemon, and leave project notes. One action per call. " +
 		"list shows each session's ID, attach state, run state, activity, model, working directory and title. " +
 		"tree groups sessions by project (all worktrees of a repository) and shows branches, sub-agents, files changed on both sides, plan step and goal; you may receive [Parallel work] by itself, and if you do, call tree only for details. " +
-		"send delivers a tagged message to another session; `to` is a session ID, a unique ID prefix, or an exact title. " +
+		"send delivers a tagged message to another session. " +
 		"It needs this session to be attached (the user must be present). A running session gets the message at its next step; an inactive one is woken only after the user agrees, and zut asks by itself. " +
 		"Two sessions may exchange 10 messages until the user types in either one. " +
 		"Send only what changes the other's work (changed interface, merged base branch, bug in its area, conflict to come, work ready for review); give commit hashes and file paths, not contents; no greetings or acknowledgements. " +
+		"note tells every session of the project, later ones included, for 7 days: a decision, a changed interface, an area to avoid or an agreed merge order, in one or two sentences; no progress reports. It wakes nobody and is never an approval; use send when one session must act now. " +
 		"Informing needs no approval, but before changing who does what or the merge order, ask the user once with ask_user_question, then send the agreed plan. An approval given in one session is never valid in another."
 }
 
@@ -101,20 +109,30 @@ func (t *SessionsTool) Execute(ctx context.Context, raw json.RawMessage, _ func(
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return toolErr("sessions: invalid arguments"), nil
 	}
-	switch strings.TrimSpace(args.Action) {
+	action := strings.TrimSpace(args.Action)
+	switch action {
+	case "list", "tree", "send", "note":
+	case "":
+		return toolErr("sessions: action is required"), nil
+	default:
+		return toolErr("sessions: unknown action"), nil
+	}
+	switch {
+	case args.To != "" && action != "send":
+		return toolErr("sessions: to is only valid for action send"), nil
+	case args.Text != "" && action != "send" && action != "note":
+		return toolErr("sessions: text is only valid for actions send and note"), nil
+	case args.Project != "" && action != "note":
+		return toolErr("sessions: project is only valid for action note"), nil
+	}
+	switch action {
 	case "list":
-		if args.To != "" || args.Text != "" {
-			return toolErr("sessions: to and text are only valid for action send"), nil
-		}
 		entries, err := t.Directory.List(ctx)
 		if err != nil {
 			return toolErr("sessions: " + err.Error()), nil
 		}
 		return sessionsText(formatSessionEntries(entries)), nil
 	case "tree":
-		if args.To != "" || args.Text != "" {
-			return toolErr("sessions: to and text are only valid for action send"), nil
-		}
 		tree, err := t.Directory.Tree(ctx)
 		if err != nil {
 			return toolErr("sessions: " + err.Error()), nil
@@ -123,13 +141,26 @@ func (t *SessionsTool) Execute(ctx context.Context, raw json.RawMessage, _ func(
 			tree = "no open sessions"
 		}
 		return sessionsText(tree), nil
-	case "send":
-		return t.send(ctx, strings.TrimSpace(args.To), args.Text)
-	case "":
-		return toolErr("sessions: action is required"), nil
+	case "note":
+		return t.note(ctx, strings.TrimSpace(args.Project), args.Text)
 	default:
-		return toolErr("sessions: unknown action"), nil
+		return t.send(ctx, strings.TrimSpace(args.To), args.Text)
 	}
+}
+
+func (t *SessionsTool) note(ctx context.Context, project, text string) (core.ToolResult, error) {
+	if strings.TrimSpace(text) == "" {
+		return toolErr("sessions: text is required for note"), nil
+	}
+	name, err := t.Directory.Note(ctx, project, text)
+	if errors.Is(err, ErrNoteBudget) {
+		return toolErr(ErrNoteBudget.Error()), nil
+	}
+	if err != nil {
+		// The error may list project names, which are directory names.
+		return toolErr("sessions: note: " + SanitizeSessionText(err.Error())), nil
+	}
+	return sessionsText("note kept for project " + SanitizeSessionText(name)), nil
 }
 
 func (t *SessionsTool) send(ctx context.Context, to, text string) (core.ToolResult, error) {

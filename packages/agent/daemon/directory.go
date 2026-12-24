@@ -55,9 +55,10 @@ func (d *Daemon) budgetLocked(pair sessionPair, userInput time.Time) messageBudg
 	return budget
 }
 
-// dropBudgetsLocked forgets the budgets of a session leaving the registry.
-// d.mu must be held.
+// dropBudgetsLocked forgets the message and note budgets of a session leaving
+// the registry. d.mu must be held.
 func (d *Daemon) dropBudgetsLocked(id session.ID) {
+	// The pairs of id include its note budget.
 	for pair := range d.budgets {
 		if pair.low == id || pair.high == id {
 			delete(d.budgets, pair)

@@ -83,6 +83,8 @@ type Daemon struct {
 	budgets map[sessionPair]messageBudget
 	// work records the files sessions wrote (project_work.go).
 	work projectWork
+	// notes holds the loaded project notes (project_notes.go).
+	notes noteStore
 	// bot holds hosted bot services and bridges (bot.go).
 	bot *botState
 }
@@ -110,6 +112,7 @@ func New(factory session.Factory) *Daemon {
 		clients:    make(map[uint64]*client),
 		deliverers: make(map[session.ID]chan session.Input),
 		budgets:    make(map[sessionPair]messageBudget),
+		notes:      noteStore{reader: diskNotes{}},
 		log:        discardLogger(),
 		bot:        newBotState(),
 		work:       projectWork{reader: diskGit{}},

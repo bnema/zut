@@ -47,6 +47,84 @@ func (_m *MockDirectory) EXPECT() *MockDirectory_Expecter {
 	return &MockDirectory_Expecter{mock: &_m.Mock}
 }
 
+// AddNote provides a mock function for the type MockDirectory
+func (_mock *MockDirectory) AddNote(ctx context.Context, from session.ID, project string, text string) (string, error) {
+	ret := _mock.Called(ctx, from, project, text)
+
+	if len(ret) == 0 {
+		panic("no return value specified for AddNote")
+	}
+
+	var r0 string
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, session.ID, string, string) (string, error)); ok {
+		return returnFunc(ctx, from, project, text)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, session.ID, string, string) string); ok {
+		r0 = returnFunc(ctx, from, project, text)
+	} else {
+		r0 = ret.Get(0).(string)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, session.ID, string, string) error); ok {
+		r1 = returnFunc(ctx, from, project, text)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockDirectory_AddNote_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'AddNote'
+type MockDirectory_AddNote_Call struct {
+	*mock.Call
+}
+
+// AddNote is a helper method to define mock.On call
+//   - ctx context.Context
+//   - from session.ID
+//   - project string
+//   - text string
+func (_e *MockDirectory_Expecter) AddNote(ctx any, from any, project any, text any) *MockDirectory_AddNote_Call {
+	return &MockDirectory_AddNote_Call{Call: _e.mock.On("AddNote", ctx, from, project, text)}
+}
+
+func (_c *MockDirectory_AddNote_Call) Run(run func(ctx context.Context, from session.ID, project string, text string)) *MockDirectory_AddNote_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 session.ID
+		if args[1] != nil {
+			arg1 = args[1].(session.ID)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		var arg3 string
+		if args[3] != nil {
+			arg3 = args[3].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *MockDirectory_AddNote_Call) Return(s string, err error) *MockDirectory_AddNote_Call {
+	_c.Call.Return(s, err)
+	return _c
+}
+
+func (_c *MockDirectory_AddNote_Call) RunAndReturn(run func(ctx context.Context, from session.ID, project string, text string) (string, error)) *MockDirectory_AddNote_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // List provides a mock function for the type MockDirectory
 func (_mock *MockDirectory) List(context1 context.Context) []session.Info {
 	ret := _mock.Called(context1)
@@ -96,6 +174,65 @@ func (_c *MockDirectory_List_Call) Return(infos []session.Info) *MockDirectory_L
 }
 
 func (_c *MockDirectory_List_Call) RunAndReturn(run func(context1 context.Context) []session.Info) *MockDirectory_List_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// Notes provides a mock function for the type MockDirectory
+func (_mock *MockDirectory) Notes(ctx context.Context, viewer session.ID) []session.ProjectNotes {
+	ret := _mock.Called(ctx, viewer)
+
+	if len(ret) == 0 {
+		panic("no return value specified for Notes")
+	}
+
+	var r0 []session.ProjectNotes
+	if returnFunc, ok := ret.Get(0).(func(context.Context, session.ID) []session.ProjectNotes); ok {
+		r0 = returnFunc(ctx, viewer)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]session.ProjectNotes)
+		}
+	}
+	return r0
+}
+
+// MockDirectory_Notes_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Notes'
+type MockDirectory_Notes_Call struct {
+	*mock.Call
+}
+
+// Notes is a helper method to define mock.On call
+//   - ctx context.Context
+//   - viewer session.ID
+func (_e *MockDirectory_Expecter) Notes(ctx any, viewer any) *MockDirectory_Notes_Call {
+	return &MockDirectory_Notes_Call{Call: _e.mock.On("Notes", ctx, viewer)}
+}
+
+func (_c *MockDirectory_Notes_Call) Run(run func(ctx context.Context, viewer session.ID)) *MockDirectory_Notes_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 session.ID
+		if args[1] != nil {
+			arg1 = args[1].(session.ID)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockDirectory_Notes_Call) Return(projectNotess []session.ProjectNotes) *MockDirectory_Notes_Call {
+	_c.Call.Return(projectNotess)
+	return _c
+}
+
+func (_c *MockDirectory_Notes_Call) RunAndReturn(run func(ctx context.Context, viewer session.ID) []session.ProjectNotes) *MockDirectory_Notes_Call {
 	_c.Call.Return(run)
 	return _c
 }

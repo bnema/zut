@@ -14,6 +14,10 @@ const internalContextMarker = "internal_context"
 // with an empty key, is what tells a shared block from other internal context.
 const sharedContextKeyMeta = "shared_context_key"
 
+// sharedNotesCursorMeta holds the cursor of a notes block. Its presence, even
+// with an empty cursor, is what tells a notes block apart.
+const sharedNotesCursorMeta = "shared_notes_cursor"
+
 // noSharedContextText replaces a shared block that no longer has anything to
 // show, so the model does not keep acting on it. It must stay true as long as
 // the key is empty, when sessions of other projects may come and go.
@@ -135,6 +139,37 @@ func (a *Agent) appendSharedContext(ctx context.Context) {
 	a.fireMessageAppended(message)
 }
 
+// appendSharedNotes adds what SharedNotes has not been given yet at the end of
+// the transcript. Each block holds different notes, so none replaces another.
+// The cursor lives in the transcript: dropping the blocks starts over.
+func (a *Agent) appendSharedNotes(ctx context.Context) {
+	if a.SharedNotes == nil || a.serverToolResumePending() {
+		return
+	}
+	a.mu.Lock()
+	cursor := latestSharedNotesCursor(a.messages)
+	a.mu.Unlock()
+	text, next := a.SharedNotes(ctx, cursor)
+	// Nothing is appended on cancellation, so the cursor does not move.
+	if ctx.Err() != nil {
+		return
+	}
+	if text = boundedTurnContext(text); text == "" {
+		return
+	}
+	message := provider.Message{
+		Role:    provider.RoleDeveloper,
+		Content: []provider.Content{provider.TextBlock{Text: text}},
+		Time:    time.Now(),
+		Meta:    map[string]string{internalContextMarker: "true", sharedNotesCursorMeta: next},
+	}
+	a.mu.Lock()
+	a.messages = append(a.messages, message)
+	a.rev++
+	a.mu.Unlock()
+	a.fireMessageAppended(message)
+}
+
 // serverToolResumePending reports whether the next request must resume a native
 // server tool call, so no context may be appended before it.
 func (a *Agent) serverToolResumePending() bool {
@@ -148,11 +183,20 @@ func (a *Agent) serverToolResumePending() bool {
 
 func latestSharedContextKey(messages []provider.Message) (string, bool) {
 	for i := len(messages) - 1; i >= 0; i-- {
-		if isSharedContextMessage(messages[i]) {
-			return messages[i].Meta[sharedContextKeyMeta], true
+		if key, ok := messages[i].Meta[sharedContextKeyMeta]; ok && isInternalContextMessage(messages[i]) {
+			return key, true
 		}
 	}
 	return "", false
+}
+
+func latestSharedNotesCursor(messages []provider.Message) string {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if isSharedNotesMessage(messages[i]) {
+			return messages[i].Meta[sharedNotesCursorMeta]
+		}
+	}
+	return ""
 }
 
 func joinTurnContext(a, b string) string {
@@ -204,13 +248,26 @@ func isInternalContextMessage(message provider.Message) bool {
 	return message.Role == provider.RoleDeveloper && message.Meta[internalContextMarker] == "true"
 }
 
+// isSharedContextMessage reports whether message is a block about other
+// sessions: a parallel work block or a notes block.
 func isSharedContextMessage(message provider.Message) bool {
-	_, shared := message.Meta[sharedContextKeyMeta]
-	return shared && isInternalContextMessage(message)
+	_, work := message.Meta[sharedContextKeyMeta]
+	return work && isInternalContextMessage(message) || isSharedNotesMessage(message)
+}
+
+func isSharedNotesMessage(message provider.Message) bool {
+	_, notes := message.Meta[sharedNotesCursorMeta]
+	return notes && isInternalContextMessage(message)
+}
+
+// IsSharedNotesMessage reports whether message is a notes block. A host that
+// shortens a transcript keeps the latest one, which holds the cursor.
+func IsSharedNotesMessage(message provider.Message) bool {
+	return isSharedNotesMessage(message)
 }
 
 // isHostContextSnapshot reports whether message is the time, host and extension
-// snapshot, as opposed to a shared block.
+// snapshot, as opposed to a block about other sessions.
 func isHostContextSnapshot(message provider.Message) bool {
 	return isInternalContextMessage(message) && !isSharedContextMessage(message)
 }
@@ -225,8 +282,8 @@ func IsInternalContextMessage(message provider.Message) bool {
 }
 
 // latestInternalContext removes internal context from messages and returns the
-// latest host snapshot. Shared blocks are not kept: the next boundary computes
-// a current one.
+// latest host snapshot. Blocks about other sessions are not kept: the next
+// boundary computes a current one and gives the notes again.
 func latestInternalContext(messages []provider.Message) (*provider.Message, []provider.Message) {
 	filtered := make([]provider.Message, 0, len(messages))
 	var latest *provider.Message

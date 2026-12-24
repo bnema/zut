@@ -29,6 +29,7 @@ func TestCodemodeReadOnlyActions(t *testing.T) {
 		{"sessions", `{"action":"list"}`, true},
 		{"sessions", `{"action":"tree"}`, true},
 		{"sessions", `{"action":"send","to":"x","text":"y"}`, false},
+		{"sessions", `{"action":"note","text":"y"}`, false},
 		{"sessions", `{"action":"list","ACTION":"send"}`, false},
 		{"read", `{"path":"a"}`, true},
 	} {

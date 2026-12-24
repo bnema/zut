@@ -167,6 +167,15 @@ func trimMessagesForResume(msgs []provider.Message, keepTail int) []provider.Mes
 	for start < len(msgs) && msgs[start].Role == provider.RoleTool {
 		start++
 	}
+	// The latest notes block holds the cursor of the notes already read.
+	if !slices.ContainsFunc(msgs[start:], core.IsSharedNotesMessage) {
+		for idx := start - 1; idx >= 0; idx-- {
+			if core.IsSharedNotesMessage(msgs[idx]) {
+				out = append(out, msgs[idx])
+				break
+			}
+		}
+	}
 	out = append(out, msgs[start:]...)
 	if len(carriedToolNames) > 0 && len(out) > 0 {
 		// Internal context is dropped by compaction, forks and exports.
@@ -776,6 +785,8 @@ func daemonClientSubcommand(name string) func([]string, io.Writer, io.Writer) in
 		return runLsCommand
 	case "tree":
 		return runTreeCommand
+	case "notes":
+		return runNotesCommand
 	case "kill":
 		return runKillCommand
 	case "attach":
