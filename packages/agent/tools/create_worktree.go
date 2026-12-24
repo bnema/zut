@@ -718,6 +718,11 @@ func createWorktreeGitOutput(ctx context.Context, dir string, args ...string) (s
 	cmd := exec.CommandContext(ctx, git, cmdArgs...)
 	cmd.Env = createWorktreeGitEnv(env)
 	setProcessGroup(cmd)
+	// The default kills git outright as soon as ctx is done. Leave stopping it
+	// to the watcher below: on Unix it asks git to stop, so git can remove what
+	// it had half created, and kills it after 3 seconds. Windows kills the whole
+	// tree at once. WaitDelay is the backstop.
+	cmd.Cancel = func() error { return nil }
 	// A hook can leave a process holding the output pipes.
 	cmd.WaitDelay = bashProcessWaitDelay
 

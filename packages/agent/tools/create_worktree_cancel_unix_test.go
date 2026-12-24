@@ -79,6 +79,38 @@ func TestCreateWorktreeCleanupRemovesBranchlessInitializingEntry(t *testing.T) {
 	require.NoDirExists(t, path)
 }
 
+// Stopped git removes what it had half created. Killing it outright while it
+// does leaves a directory or an entry that the rollback cannot remove.
+func TestCreateWorktreeCancelLetsGitCleanUp(t *testing.T) {
+	dir := t.TempDir()
+	started, cleaned := filepath.Join(dir, "started"), filepath.Join(dir, "cleaned")
+	require.NoError(t, syscall.Mkfifo(started, 0o600))
+	// This git takes a moment to clean up once asked to stop, well within the 3
+	// seconds it is given; the sleep makes a premature kill land before the end.
+	script := "#!/bin/sh\n" +
+		"trap 'sleep 0.2; echo done > " + shellQuoteForTest(cleaned) + "; exit 1' TERM\n" +
+		"sleep 60 &\n" +
+		"echo x > " + shellQuoteForTest(started) + "\n" +
+		"wait\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700))
+	ctx, cancel := context.WithCancel(withToolEnv(context.Background(), []string{"PATH=" + dir + ":/usr/bin:/bin"}))
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := createWorktreeGitOutput(ctx, dir, "worktree", "add")
+		// Release the reader below if git failed before writing.
+		if f, openErr := os.OpenFile(started, os.O_RDWR, 0); openErr == nil {
+			_ = f.Close()
+		}
+		done <- err
+	}()
+	_, err := os.ReadFile(started) // returns once git can be stopped
+	require.NoError(t, err)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+	require.FileExists(t, cleaned)
+}
+
 // Rollback cannot delete a branch whose ref is locked; the model must be told,
 // even when the codemode program had already been stopped by its timeout.
 func TestCodemodeReportsWorktreeLeftovers(t *testing.T) {
