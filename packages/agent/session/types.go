@@ -300,6 +300,8 @@ type Input struct {
 	// workSeq numbers a user message that current work describes; zero for
 	// other input.
 	workSeq uint64
+	// workMerged numbers the older messages batched into this one.
+	workMerged []uint64
 	// updateDelivered marks the retry of a turn that a sub-agent report or a
 	// session message started: it is already in the transcript or held, so the
 	// turn only continues.

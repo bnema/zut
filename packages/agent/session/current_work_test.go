@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/bnema/zut/packages/core"
@@ -221,11 +222,9 @@ func TestCurrentWorkStartsAsTheTitle(t *testing.T) {
 	waitIdle(t, f.c, f.ctx)
 }
 
-// A client that opts out of side requests gets no line: an older one is
-// cleared, while the first title and a plan step still show.
-func TestCurrentWorkRespectsSideRequestOptOut(t *testing.T) {
-	f := newWorkFixture(t)
-	f.untitled(t)
+// optOut makes the agent's client refuse side requests.
+func (f *workFixture) optOut(t *testing.T) {
+	t.Helper()
 	supporter := providermocks.NewMockSidePredictionSupporter(t)
 	supporter.EXPECT().SupportsSidePrediction().Return(false)
 	require.NoError(t, f.c.call(f.ctx, func() {
@@ -234,6 +233,34 @@ func TestCurrentWorkRespectsSideRequestOptOut(t *testing.T) {
 			provider.SidePredictionSupporter
 		}{f.c.turn.agent.Client, supporter}
 	}))
+}
+
+// A message that gets no line hides the earlier one only until it is taken
+// back, and a request still running for an older message stays ignored.
+func TestWithdrawnMessageWithoutSideRequestsRestoresTheLine(t *testing.T) {
+	f := newWorkFixture(t)
+	f.running(t)
+	f.submit(t, Input{Text: "pending", Mode: SubmitModeQueue})
+	pending := recv(t, f.ctx, f.work)
+	var done <-chan struct{}
+	require.NoError(t, f.c.call(f.ctx, func() { done = f.c.work.done }))
+	f.optOut(t)
+	f.submit(t, Input{Text: "silent", Mode: SubmitModeQueue})
+	require.Empty(t, f.work)
+	require.Empty(t, f.line())
+	pending.answer <- "Late"
+	recv(t, f.ctx, done)
+	require.Empty(t, f.line())
+	f.takeBack(t, "silent")
+	require.Equal(t, "Running line", f.line())
+}
+
+// A client that opts out of side requests gets no line: an older one is
+// cleared, while the first title and a plan step still show.
+func TestCurrentWorkRespectsSideRequestOptOut(t *testing.T) {
+	f := newWorkFixture(t)
+	f.untitled(t)
+	f.optOut(t)
 	f.submit(t, Input{Text: "first"})
 	recv(t, f.ctx, f.titles) <- "Spinner"
 	for f.line() != "Spinner" {
@@ -258,7 +285,7 @@ func TestCurrentWorkRespectsSideRequestOptOut(t *testing.T) {
 }
 
 // Each way of taking back a waiting message drops the line written for it, and
-// only for it.
+// only for it: the earlier one comes back.
 func TestWithdrawnMessageTakesItsLineBack(t *testing.T) {
 	withdraw := map[string]func(t *testing.T, f *workFixture){
 		"slide back": func(t *testing.T, f *workFixture) {
@@ -282,8 +309,7 @@ func TestWithdrawnMessageTakesItsLineBack(t *testing.T) {
 			for _, answered := range []bool{true, false} {
 				t.Run(fmt.Sprintf("%s %s answered=%v", name, mode, answered), func(t *testing.T) {
 					f := newWorkFixture(t)
-					f.titled(t)
-					require.NoError(t, f.c.call(f.ctx, func() { f.c.turn.busy = true }))
+					f.running(t)
 					f.submit(t, Input{Text: "taken back", Mode: mode})
 					r := recv(t, f.ctx, f.work)
 					var done <-chan struct{}
@@ -293,16 +319,20 @@ func TestWithdrawnMessageTakesItsLineBack(t *testing.T) {
 						require.Equal(t, "Taken back line", f.line())
 					}
 					remove(t, f)
-					require.Empty(t, f.line())
+					require.Equal(t, "Running line", f.line())
 					if !answered {
 						recv(t, f.ctx, r.ctx.Done())
 						r.answer <- "Late"
 						recv(t, f.ctx, done)
-						require.Empty(t, f.line())
+						require.Equal(t, "Running line", f.line())
 					}
 					if answered {
-						require.Equal(t, []string{"Taken back line", ""}, f.infoLines(t), "both changes are published")
+						require.Equal(t, []string{"Running line", "Taken back line", "Running line"}, f.infoLines(t), "every change is published")
 					}
+					require.NoError(t, f.c.call(f.ctx, func() {
+						require.Equal(t, []workLine{{message: 1, text: "Running line"}}, f.c.work.lines)
+						require.Empty(t, f.c.work.steered)
+					}))
 				})
 			}
 		}
@@ -337,7 +367,165 @@ func TestWithdrawnMessageKeepsUnrelatedTitleLine(t *testing.T) {
 	f.submit(t, Input{Text: "second", Mode: SubmitModeQueue})
 	f.settle(t, recv(t, f.ctx, f.work), "Second line")
 	require.NoError(t, f.c.ClearQueuedUser(f.ctx))
+	require.Equal(t, "Spinner", f.line())
+}
+
+// ask submits in and answers its request with line.
+func (f *workFixture) ask(t *testing.T, in Input, line string) {
+	t.Helper()
+	f.submit(t, in)
+	f.settle(t, recv(t, f.ctx, f.work), line)
+}
+
+// running gives the session a line for a message and keeps it busy.
+func (f *workFixture) running(t *testing.T) {
+	t.Helper()
+	f.titled(t)
+	f.ask(t, Input{Text: "running"}, "Running line")
+	waitIdle(t, f.c, f.ctx)
+	require.NoError(t, f.c.call(f.ctx, func() { f.c.turn.busy = true }))
+}
+
+// takeBack cancels the queued message with the given text.
+func (f *workFixture) takeBack(t *testing.T, text string) {
+	t.Helper()
+	snap, err := f.c.Snapshot(f.ctx)
+	require.NoError(t, err)
+	i := slices.IndexFunc(snap.Queue, func(q QueuedInput) bool { return q.Input.Text == text })
+	require.GreaterOrEqual(t, i, 0)
+	require.NoError(t, f.c.CancelQueued(f.ctx, snap.Queue[i].ID))
+}
+
+func TestWithdrawnMessagesInAnyOrder(t *testing.T) {
+	for name, tc := range map[string]struct {
+		remove []string
+		want   []string
+	}{
+		"newest first": {[]string{"c", "b", "a"}, []string{"b line", "a line", "Running line"}},
+		"oldest first": {[]string{"a", "b", "c"}, []string{"c line", "c line", "Running line"}},
+		"middle first": {[]string{"b", "c", "a"}, []string{"c line", "a line", "Running line"}},
+		"together":     {nil, []string{"Running line"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newWorkFixture(t)
+			f.running(t)
+			for _, text := range []string{"a", "b", "c"} {
+				f.ask(t, Input{Text: text, Mode: SubmitModeQueue}, text+" line")
+			}
+			if tc.remove == nil {
+				require.NoError(t, f.c.ClearQueuedUser(f.ctx))
+				require.Equal(t, tc.want[0], f.line())
+			}
+			for i, text := range tc.remove {
+				f.takeBack(t, text)
+				require.Equal(t, tc.want[i], f.line(), "after %s", text)
+			}
+			require.NoError(t, f.c.call(f.ctx, func() { require.Len(t, f.c.work.lines, 1) }))
+		})
+	}
+}
+
+// Delivered messages leave only the newest of their lines to return to.
+func TestCurrentWorkForgetsDeliveredMessages(t *testing.T) {
+	f := newWorkFixture(t)
+	f.running(t)
+	for _, text := range []string{"a", "b", "c"} {
+		f.ask(t, Input{Text: text, Mode: SubmitModeSteer}, text+" line")
+		require.NoError(t, f.c.call(f.ctx, func() { f.c.turn.agent.DrainQueuedMessages() }))
+	}
+	f.ask(t, Input{Text: "d", Mode: SubmitModeQueue}, "d line")
+	require.NoError(t, f.c.call(f.ctx, func() {
+		require.Equal(t, []workLine{{message: 4, text: "c line"}, {message: 5, text: "d line"}}, f.c.work.lines)
+		require.Empty(t, f.c.work.steered)
+	}))
+}
+
+// A line the plan moved past does not come back.
+func TestWithdrawnMessageLeavesOutdatedLinesGone(t *testing.T) {
+	f := newWorkFixture(t)
+	f.running(t)
+	require.NoError(t, f.c.call(f.ctx, func() {
+		f.c.applyAgentEvent(core.EvPlanUpdate{Update: core.PlanUpdate{Plan: []core.PlanStep{{Step: "s", Status: core.PlanCompleted}}}})
+	}))
 	require.Empty(t, f.line())
+	f.ask(t, Input{Text: "taken back", Mode: SubmitModeQueue}, "Taken back line")
+	require.NoError(t, f.c.ClearQueuedUser(f.ctx))
+	require.Empty(t, f.line())
+}
+
+// A turn that ends badly discards waiting messages, and their lines with them.
+// The line of the running message stays, as without any waiting message.
+func TestDiscardedMessagesTakeTheirLinesBack(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err    error
+		cancel bool
+		want   string
+	}{
+		"cancelled":  {cancel: true, want: "Running line"},
+		"failed":     {err: errors.New("boom"), want: "Running line"},
+		"repetition": {err: core.ErrRepetitiveLoop, want: "steered line"},
+	} {
+		for _, answered := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s answered=%v", name, answered), func(t *testing.T) {
+				f := newWorkFixture(t)
+				f.running(t)
+				f.ask(t, Input{Text: "queued", Mode: SubmitModeQueue}, "queued line")
+				f.submit(t, Input{Text: "steered", Mode: SubmitModeSteer})
+				r := recv(t, f.ctx, f.work)
+				var done <-chan struct{}
+				require.NoError(t, f.c.call(f.ctx, func() { done = f.c.work.done }))
+				if answered {
+					f.settle(t, r, "steered line")
+				}
+				require.NoError(t, f.c.call(f.ctx, func() {
+					ctx, cancel := context.WithCancel(f.ctx)
+					defer cancel()
+					if tc.cancel {
+						cancel()
+					}
+					f.c.finishTurn(ctx, tc.err)
+				}))
+				// Messages queued again keep their lines and their request.
+				kept := tc.err == core.ErrRepetitiveLoop
+				if !answered {
+					if !kept {
+						recv(t, f.ctx, r.ctx.Done())
+					}
+					r.answer <- "steered line"
+					recv(t, f.ctx, done)
+				}
+				require.Equal(t, tc.want, f.line())
+				require.NoError(t, f.c.call(f.ctx, func() {
+					require.Empty(t, f.c.work.steered)
+					if !kept {
+						require.Equal(t, []workLine{{message: 1, text: "Running line"}}, f.c.work.lines)
+					}
+				}))
+				waitIdle(t, f.c, f.ctx)
+			})
+		}
+	}
+}
+
+// A title arriving after a newer line is still there to return to.
+func TestWithdrawnMessageRestoresALateTitle(t *testing.T) {
+	f := newWorkFixture(t)
+	f.untitled(t)
+	f.submit(t, Input{Text: "first"})
+	title := recv(t, f.ctx, f.titles)
+	waitIdle(t, f.c, f.ctx)
+	require.NoError(t, f.c.call(f.ctx, func() { f.c.turn.busy = true }))
+	f.ask(t, Input{Text: "second", Mode: SubmitModeQueue}, "Second line")
+	title <- "Spinner"
+	for {
+		if _, ok := recv(t, f.ctx, f.events).Data.(TitleEvent); ok {
+			break
+		}
+	}
+	require.NoError(t, f.c.call(f.ctx, func() {}))
+	require.Equal(t, "Second line", f.line())
+	require.NoError(t, f.c.ClearQueuedUser(f.ctx))
+	require.Equal(t, "Spinner", f.line())
 }
 
 // A titled session whose agent cannot be built tries once per message.

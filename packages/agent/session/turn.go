@@ -343,7 +343,7 @@ func (c *Controller) CancelQueued(ctx context.Context, id string) error {
 			if q.ID == id {
 				c.turn.queue = append(c.turn.queue[:i], c.turn.queue[i+1:]...)
 				c.publishQueue()
-				c.withdrawCurrentWork(q.Input.workSeq)
+				c.withdrawCurrentWork(q.Input.workMessages()...)
 				result = nil
 				break
 			}
@@ -383,7 +383,7 @@ func (c *Controller) SlideBackQueued(ctx context.Context) (Input, error) {
 					if message, ok := c.turn.agent.PopQueuedUserMessage(); ok {
 						in = Input{Text: message.Text, Images: message.Images, Origin: InputOriginUser}
 						c.publishQueue()
-						c.withdrawCurrentWork(c.work.steered[message.SubmissionSequence])
+						c.withdrawCurrentWork(c.work.steered[message.SubmissionSequence]...)
 						return
 					}
 				}
@@ -394,7 +394,7 @@ func (c *Controller) SlideBackQueued(ctx context.Context) (Input, error) {
 			in = c.turn.queue[index].Input
 			c.turn.queue = append(c.turn.queue[:index], c.turn.queue[index+1:]...)
 			c.publishQueue()
-			c.withdrawCurrentWork(in.workSeq)
+			c.withdrawCurrentWork(in.workMessages()...)
 			return
 		}
 		result = ErrUnknownRequest
@@ -424,7 +424,7 @@ func (c *Controller) ClearQueuedUser(ctx context.Context) error {
 			if q.Input.HostEvent {
 				kept = append(kept, q)
 			} else {
-				withdrawn = append(withdrawn, q.Input.workSeq)
+				withdrawn = append(withdrawn, q.Input.workMessages()...)
 			}
 		}
 		changed := len(kept) != len(c.turn.queue)
@@ -435,16 +435,14 @@ func (c *Controller) ClearQueuedUser(ctx context.Context) error {
 				if !ok {
 					break
 				}
-				withdrawn = append(withdrawn, c.work.steered[message.SubmissionSequence])
+				withdrawn = append(withdrawn, c.work.steered[message.SubmissionSequence]...)
 				changed = true
 			}
 		}
 		if changed {
 			c.publishQueue()
 		}
-		for _, message := range withdrawn {
-			c.withdrawCurrentWork(message)
-		}
+		c.withdrawCurrentWork(withdrawn...)
 	})
 }
 
@@ -477,11 +475,11 @@ func (c *Controller) steer(ag *core.Agent, in Input, sequence uint64) bool {
 	message := queuedFrom(in, joiningText(in))
 	message.SubmissionSequence = sequence
 	message.Meta = core.WithInvokedSkills(message.Meta, c.inputInvokedSkills(in))
-	if in.workSeq != 0 {
+	if messages := in.workMessages(); messages != nil {
 		if c.work.steered == nil {
-			c.work.steered = make(map[uint64]uint64)
+			c.work.steered = make(map[uint64][]uint64)
 		}
-		c.work.steered[sequence] = in.workSeq
+		c.work.steered[sequence] = messages
 	}
 	return ag.QueuePrompt(message)
 }
@@ -715,6 +713,7 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 		host := c.turn.queue
 		c.turn.queue = nil
 		var explicit []core.QueuedMessage
+		var discarded []uint64
 		for _, message := range pending {
 			if hostUpdate(message.HostEvent, InputOrigin(message.Origin)) {
 				c.hold(message)
@@ -722,6 +721,8 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 				explicit = append(explicit, message)
 			} else if ctx.Err() == nil && message.HostEvent {
 				c.turn.agent.QueuePrompt(message)
+			} else {
+				discarded = append(discarded, c.work.steered[message.SubmissionSequence]...)
 			}
 		}
 		for _, q := range host {
@@ -740,15 +741,23 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 				}
 			case ctx.Err() == nil && q.Input.HostEvent:
 				c.turn.agent.QueuePrompt(core.QueuedMessage{Text: q.Input.Text, Images: q.Input.Images, HostEvent: true})
+			default:
+				discarded = append(discarded, q.Input.workMessages()...)
 			}
 		}
 		// Baseline order: surviving queued items first, then explicit prompts
 		// typed during the repetitive loop, with fresh identifiers.
 		for _, message := range explicit {
 			c.turn.next++
-			c.turn.queue = append(c.turn.queue, QueuedInput{ID: fmt.Sprint(c.turn.next), Input: Input{Text: message.Text, Images: message.Images, Origin: "user", workSeq: c.work.steered[message.SubmissionSequence]}})
+			in := Input{Text: message.Text, Images: message.Images, Origin: "user"}
+			if messages := c.work.steered[message.SubmissionSequence]; len(messages) > 0 {
+				in.workMerged, in.workSeq = messages[:len(messages)-1], messages[len(messages)-1]
+			}
+			c.turn.queue = append(c.turn.queue, QueuedInput{ID: fmt.Sprint(c.turn.next), Input: in})
 		}
 		c.publishQueue()
+		// Other sessions must not hear about work that will not run.
+		c.withdrawCurrentWork(discarded...)
 	}
 	c.publishTurnInfo()
 	// Baseline offers a model rescue for recoverable provider failures and
@@ -844,7 +853,15 @@ func mergeQueued(items []QueuedInput) Input {
 			texts = append(texts, t)
 		}
 		merged.Images = append(merged.Images, q.Input.Images...)
-		merged.workSeq = max(merged.workSeq, q.Input.workSeq)
+	}
+	// The batch is withdrawn as a whole, under the number of its newest message.
+	var messages []uint64
+	for _, q := range items {
+		messages = append(messages, q.Input.workMessages()...)
+	}
+	if len(messages) > 0 {
+		slices.Sort(messages)
+		merged.workMerged, merged.workSeq = messages[:len(messages)-1], messages[len(messages)-1]
 	}
 	merged.Text = strings.Join(texts, "\n\n")
 	return merged

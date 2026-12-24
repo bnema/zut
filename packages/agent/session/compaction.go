@@ -368,9 +368,6 @@ func (c *Controller) maybeGenerateTitle(in Input) {
 	client, model := ag.Client, ag.Model
 	// The title is also the first line of the message's current work.
 	seq := in.workSeq
-	if seq != 0 && seq == c.work.seq {
-		c.work.source = seq
-	}
 	c.sideRequest(func(ctx context.Context) {
 		title, err := core.GenerateSessionTitle(ctx, client, model, in.Text)
 		if err != nil {
@@ -382,8 +379,8 @@ func (c *Controller) maybeGenerateTitle(in Input) {
 					c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: e.Error()}})
 				}
 			}
-			// A line written for a newer message stands.
-			if c.settings.titleEpoch == epoch && c.work.lineSeq < seq && title != "" {
+			// The message may have its own line already.
+			if _, found := c.work.find(seq); !found && c.settings.titleEpoch == epoch && title != "" {
 				c.setCurrentWork(seq, title)
 			}
 		})

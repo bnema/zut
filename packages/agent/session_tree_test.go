@@ -321,6 +321,49 @@ func TestParallelWorkCutsCurrentWorkAfterGoals(t *testing.T) {
 	require.NotContains(t, cut(9), "now:")
 }
 
+// Hiding a session with a conflict frees more lines than needed: the notes cut
+// before it come back, current work first, as far as they fit.
+func TestParallelWorkPutsNotesBackAfterHidingASession(t *testing.T) {
+	tree := func(now string) session.Tree {
+		nodes := []session.SessionNode{viewerNode}
+		for i := range 8 {
+			info := treeInfo(fmt.Sprintf("s%02d", i), "S", "")
+			if i < 2 {
+				info = treeInfo(info.ID, "S", "goal "+info.ID)
+				info.CurrentWork = now + " " + info.ID
+			}
+			nodes = append(nodes, treeNode(info, "", "f"))
+		}
+		nodes = append(nodes, treeNode(treeInfo("big", "Big", ""), "", "a", "b", "c", "d"))
+		return session.Tree{Workspaces: []session.WorkspaceNode{project("zut", nodes...)}}
+	}
+	text, _ := parallelWorkBlock(tree("work"), "viewer", treeNow)
+	lines := strings.Split(text, "\n")
+	body := lines[1 : len(lines)-1]
+	require.Len(t, body, 21)
+	require.Equal(t, []string{
+		"zut (this project)",
+		`├─ s00 "S"`,
+		`│  now: "work s00"`,
+		`│  goal: "goal s00"`,
+		"│  ! you both changed f",
+		`├─ s01 "S"`,
+		`│  now: "work s01"`,
+		"│  ! you both changed f",
+		`├─ s02 "S"`,
+	}, body[:9])
+	require.Equal(t, 8, strings.Count(text, "! you both changed f"))
+	require.Equal(t, "1 entry hidden", body[20])
+
+	keys := func(tree session.Tree) (string, string) {
+		return collectParallelWork(tree, "viewer", treeNow, func(info session.Info) string { return info.CurrentWork }).keys()
+	}
+	key, rest := keys(tree("work"))
+	newKey, newRest := keys(tree("other"))
+	require.NotEqual(t, key, newKey)
+	require.Equal(t, rest, newRest)
+}
+
 func TestParallelWorkKey(t *testing.T) {
 	key := func(change func(*session.Tree)) string {
 		tree := exampleTree()

@@ -158,6 +158,8 @@ type parallelSub struct {
 
 type parallelSession struct {
 	head, now, goal string
+	// cutNow and cutGoal keep the notes cut, to put back if room remains.
+	cutNow, cutGoal string
 	conflicts       []string
 	subs            []parallelSub
 }
@@ -276,6 +278,20 @@ func (w *parallelWork) fit() {
 	}
 	for size() > parallelWorkMaxLines && w.cut() {
 	}
+	// Put back the notes that fit, current work lines before goals, in the
+	// order of the block.
+	for _, note := range []func(*parallelSession) (shown, cut *string){
+		func(s *parallelSession) (*string, *string) { return &s.now, &s.cutNow },
+		func(s *parallelSession) (*string, *string) { return &s.goal, &s.cutGoal },
+	} {
+		for p := range w.here {
+			for s := range w.here[p].sessions {
+				if shown, cut := note(&w.here[p].sessions[s]); *cut != "" && size() < parallelWorkMaxLines {
+					*shown, *cut = *cut, ""
+				}
+			}
+		}
+	}
 }
 
 // keys identifies what the block shows about the viewer's projects: the work
@@ -348,7 +364,7 @@ func (w *parallelWork) cut() bool {
 		w.hidden++
 		return true
 	}
-	return w.cutSub(false) || w.cutSession(false) || w.cutNote() || w.cutSub(true) || w.cutSession(true)
+	return w.cutSub(false) || w.cutSession(false) || w.cutNotes() || w.cutSub(true) || w.cutSession(true)
 }
 
 func (w *parallelWork) cutSub(conflicting bool) bool {
@@ -367,22 +383,18 @@ func (w *parallelWork) cutSub(conflicting bool) bool {
 	return false
 }
 
-// cutNote drops a goal, or once there is none left, a current work line.
-func (w *parallelWork) cutNote() bool {
-	for _, note := range []func(*parallelSession) *string{
-		func(s *parallelSession) *string { return &s.goal },
-		func(s *parallelSession) *string { return &s.now },
-	} {
-		for p := len(w.here) - 1; p >= 0; p-- {
-			for s := len(w.here[p].sessions) - 1; s >= 0; s-- {
-				if text := note(&w.here[p].sessions[s]); *text != "" {
-					*text = ""
-					return true
-				}
+// cutNotes drops all goals and current work lines; fit puts back those that fit.
+func (w *parallelWork) cutNotes() bool {
+	cut := false
+	for p := range w.here {
+		for s := range w.here[p].sessions {
+			if e := &w.here[p].sessions[s]; e.now != "" || e.goal != "" {
+				e.cutNow, e.now, e.cutGoal, e.goal = e.now, "", e.goal, ""
+				cut = true
 			}
 		}
 	}
-	return false
+	return cut
 }
 
 func (w *parallelWork) cutSession(conflicting bool) bool {

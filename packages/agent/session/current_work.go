@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -15,14 +16,15 @@ const sideRequestTimeout = 10 * time.Second
 
 // workState backs Info.CurrentWork. It is actor-owned and kept in memory only.
 type workState struct {
-	// line is the last line a model wrote, empty once outdated.
-	line string
-	// seq numbers the user messages; lineSeq is the one line came from.
-	seq, lineSeq uint64
-	// source is the message behind the latest line or request, and steered
-	// the message behind each entry of the agent queue, by its sequence.
-	source  uint64
-	steered map[uint64]uint64
+	// lines are the model-written lines that may still be shown, ordered by
+	// message number; the last one is current. They are those of the waiting
+	// messages and the newest of the others.
+	lines []workLine
+	// seq numbers the user messages. Those up to outdated get no line anymore.
+	seq, outdated uint64
+	// steered holds the messages behind each entry of the agent queue, by its
+	// sequence.
+	steered map[uint64][]uint64
 	// cancel and done belong to the latest request.
 	cancel context.CancelFunc
 	done   <-chan struct{}
@@ -31,6 +33,33 @@ type workState struct {
 	// running and completed describe the plan as last seen.
 	running   []string
 	completed int
+}
+
+// workLine is the line written for one user message.
+type workLine struct {
+	message uint64
+	text    string
+}
+
+// line is the current model-written line, empty when there is none.
+func (w *workState) line() string {
+	if len(w.lines) == 0 {
+		return ""
+	}
+	return w.lines[len(w.lines)-1].text
+}
+
+// find locates the line of message, or where it belongs.
+func (w *workState) find(message uint64) (int, bool) {
+	return slices.BinarySearchFunc(w.lines, message, func(l workLine, message uint64) int { return cmp.Compare(l.message, message) })
+}
+
+// workMessages numbers the user messages in carries.
+func (in Input) workMessages() []uint64 {
+	if in.workSeq == 0 {
+		return nil
+	}
+	return append(slices.Clone(in.workMerged), in.workSeq)
 }
 
 // sideRequest runs a hidden provider request off the actor. It is cancelled on
@@ -58,7 +87,7 @@ func (c *Controller) currentWork(step *PlanStepSummary) string {
 	if step != nil {
 		return strings.Join(strings.Fields(step.Text), " ")
 	}
-	return c.work.line
+	return c.work.line()
 }
 
 // refreshCurrentWork publishes Info if the line changed since it last did.
@@ -82,17 +111,19 @@ func (c *Controller) requestCurrentWork(in Input, lastAnswer string) {
 	if ag == nil {
 		return
 	}
+	// The queues changed: forget what no message can bring back.
+	c.pruneCurrentWork()
 	// A client that opts out of side requests gets no line, and an older one
 	// would be outdated.
 	if !provider.SupportsSidePrediction(ag.Client) {
-		c.clearCurrentWork()
-		c.refreshCurrentWork()
+		// The empty line goes with the message if it is taken back.
+		c.setCurrentWork(in.workSeq, "")
 		return
 	}
 	if _, step := c.goalProjection(); step != nil {
 		return
 	}
-	request := core.CurrentWorkInput{Previous: c.work.line, LastAnswer: lastAnswer, Message: in.Text}
+	request := core.CurrentWorkInput{Previous: c.work.line(), LastAnswer: lastAnswer, Message: in.Text}
 	if strings.TrimSpace(in.Text) == "" {
 		request.Message = "[image]"
 	}
@@ -104,7 +135,6 @@ func (c *Controller) requestCurrentWork(in Input, lastAnswer string) {
 	if c.deps.SessionStore != nil {
 		c.work.running, c.work.completed = planProgress(c.deps.SessionStore.CurrentPlan())
 	}
-	c.work.source = in.workSeq
 	seq, client, model := in.workSeq, ag.Client, ag.Model
 	c.work.cancel, c.work.done = c.sideRequest(func(ctx context.Context) {
 		line, err := core.GenerateCurrentWork(ctx, client, model, request)
@@ -120,9 +150,52 @@ func (c *Controller) requestCurrentWork(in Input, lastAnswer string) {
 	})
 }
 
+// setCurrentWork records the line of message seq. A newer message's line stays
+// the current one.
 func (c *Controller) setCurrentWork(seq uint64, line string) {
-	c.work.line, c.work.lineSeq = line, seq
+	if seq <= c.work.outdated {
+		return
+	}
+	i, found := c.work.find(seq)
+	if !found {
+		c.work.lines = slices.Insert(c.work.lines, i, workLine{message: seq})
+	}
+	c.work.lines[i].text = line
+	c.pruneCurrentWork()
 	c.refreshCurrentWork()
+}
+
+// pruneCurrentWork keeps the lines of the waiting messages, which can be taken
+// back, and the newest one of the others to return to.
+func (c *Controller) pruneCurrentWork() {
+	waiting := map[uint64]bool{}
+	for _, q := range c.turn.queue {
+		for _, message := range q.Input.workMessages() {
+			waiting[message] = true
+		}
+	}
+	steered := map[uint64][]uint64{}
+	if c.turn.agent != nil {
+		for _, queued := range c.turn.agent.PendingQueuedMessages() {
+			if messages, ok := c.work.steered[queued.SubmissionSequence]; ok {
+				steered[queued.SubmissionSequence] = messages
+				for _, message := range messages {
+					waiting[message] = true
+				}
+			}
+		}
+	}
+	c.work.steered = steered
+	newest := true
+	for i := len(c.work.lines) - 1; i >= 0; i-- {
+		if waiting[c.work.lines[i].message] {
+			continue
+		}
+		if !newest {
+			c.work.lines = slices.Delete(c.work.lines, i, i+1)
+		}
+		newest = false
+	}
 }
 
 func (c *Controller) cancelCurrentWork() {
@@ -132,18 +205,22 @@ func (c *Controller) cancelCurrentWork() {
 	}
 }
 
-// withdrawCurrentWork drops the line of a message taken back before it ran.
-func (c *Controller) withdrawCurrentWork(message uint64) {
-	if message != 0 && message == c.work.source {
-		c.clearCurrentWork()
-		c.refreshCurrentWork()
+// withdrawCurrentWork drops the lines of messages that will not run, which
+// brings back the line of the newest message still running or waiting.
+func (c *Controller) withdrawCurrentWork(messages ...uint64) {
+	// A late answer for one of them is ignored.
+	if slices.Contains(messages, c.work.seq) {
+		c.cancelCurrentWork()
 	}
+	c.work.lines = slices.DeleteFunc(c.work.lines, func(l workLine) bool { return slices.Contains(messages, l.message) })
+	c.pruneCurrentWork()
+	c.refreshCurrentWork()
 }
 
 // clearCurrentWork forgets the line and any line still being written.
 func (c *Controller) clearCurrentWork() {
 	c.cancelCurrentWork()
-	c.work.line, c.work.lineSeq, c.work.source = "", c.work.seq, 0
+	c.work.lines, c.work.outdated = nil, c.work.seq
 }
 
 // planProgress returns the steps in progress and the number completed.
