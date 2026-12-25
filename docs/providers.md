@@ -5,7 +5,7 @@ Built-in providers and catalog models can be inspected with `zut --list-models` 
 zut never replaces the model or provider you chose, and never rewrites that choice in `config.json`. A provider's default model is used only when you chose none for it: with `--provider` alone, a model saved for another provider applies only if the requested provider lists it too. Ollama, llama.cpp, and custom providers without a known model then need `--model`.
 
 - **`/model`** refuses a model that zut does not list for the provider and keeps the current one. For GitHub Copilot, it checks your account's model list: an administrator may need to enable the model. If that list cannot be read, GitHub decides on the first request.
-- **At launch or resume**, a model that zut does not list is sent as is, with a warning in the TUI, and the provider accepts or rejects it. zut assumes a 128k context and no reasoning for it; declare the model in `models.json` to set its real limits.
+- **At launch or resume**, a model that zut does not list is sent as is, with a warning in the TUI (on stderr in print, stream, JSON and RPC modes), and the provider accepts or rejects it. zut assumes a 128k context and no reasoning for it; declare the model in `models.json` to set its real limits.
 - **Any model id is accepted**, without a warning, by Ollama, llama.cpp, custom providers, built-in providers with their own `baseUrl` in `models.json`, and OpenCode Go until its model list has been fetched. OpenRouter and Cloudflare AI Gateway also accept any `vendor/model` id.
 
 ## Credential resolution

@@ -41,7 +41,7 @@ func TestPrintReportsTurnErrorOnce(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	r := &printClientRenderer{r: modes.NewPrintRenderer(&stderr), out: &stdout}
 	w := &headlessWaiter{}
-	require.NoError(t, pumpHeadless(context.Background(), failedTurnEvents(errors.New("http 400: nope")), w, r.handle, nil))
+	require.NoError(t, pumpHeadless(context.Background(), failedTurnEvents(errors.New("http 400: nope")), w, r.handle, nil, nil))
 	require.ErrorContains(t, r.finish(w.turnErr), "http 400: nope")
 	require.Empty(t, stdout.String())
 	require.Empty(t, stderr.String(), "the returned error is the only report")

@@ -319,7 +319,8 @@ func (w *headlessWaiter) done() bool {
 var errHeadlessSessionEnded = errors.New("daemon session ended before the run completed")
 
 // pumpHeadless feeds session events to the renderer until the run completes.
-func pumpHeadless(ctx context.Context, events <-chan session.Event, w *headlessWaiter, handle func(core.AgentEvent), pending func(session.PendingRequest)) error {
+// The model warning goes to warnings.
+func pumpHeadless(ctx context.Context, events <-chan session.Event, w *headlessWaiter, handle func(core.AgentEvent), pending func(session.PendingRequest), warnings io.Writer) error {
 	for {
 		select {
 		case <-ctx.Done():
@@ -334,6 +335,8 @@ func pumpHeadless(ctx context.Context, events <-chan session.Event, w *headlessW
 				if ev.Agent != nil {
 					handle(ev.Agent)
 				}
+			case session.EvNote:
+				writeModelWarning(warnings, ev)
 			case session.EvPending:
 				if p, ok := ev.Data.(session.PendingEvent); ok && pending != nil {
 					pending(p.Pending)
@@ -425,7 +428,7 @@ func runHeadlessClient(parent context.Context, hio headlessIO, mode Mode, args A
 		return fmt.Errorf("submit prompt: %w", err)
 	}
 	w := &headlessWaiter{orchestrate: args.Orchestrate}
-	err = pumpHeadless(ctx, events, w, r.handle, declineHeadlessPending(h.port))
+	err = pumpHeadless(ctx, events, w, r.handle, declineHeadlessPending(h.port), hio.stderr)
 	if err != nil {
 		if ctx.Err() != nil {
 			// Ctrl+C: abort the daemon turn; end() then closes the session.

@@ -15,6 +15,7 @@
 - At most one `prompt` or `compact` runs at a time; additional requests queue. `abort` cancels immediately.
 - Closing stdin exits after in-flight work completes. The daemon session closes on exit unless `--keep-session` is passed.
 - Accepts standard CLI flags (`--provider`, `--model`, `--cwd`, `--api-key`, `--base-url`, `--system-prompt`, `--append-system-prompt`, `--reasoning`, `--max-steps`, `--no-tools`, `--tools`, `--no-context-files`, `--no-session`, `--keep-session`). `--no-yolo` is ignored with a stderr warning.
+- A model that zut does not list for the provider is sent as is, with a `warning: ...` line on stderr for each session (again after `clear`); no frame reports it.
 
 ## Authentication
 

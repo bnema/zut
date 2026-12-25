@@ -69,7 +69,7 @@ func runRPCBridge(parent context.Context, hio headlessIO, args Args, rawArgs []s
 	if err != nil {
 		return err
 	}
-	b := &rpcBridge{h: h, out: hio.stdout, version: version, cwd: args.CWD, token: os.Getenv("ZUTCORE_RPC_TOKEN")}
+	b := &rpcBridge{h: h, out: hio.stdout, errOut: hio.stderr, version: version, cwd: args.CWD, token: os.Getenv("ZUTCORE_RPC_TOKEN")}
 	defer func() { runErr = errors.Join(runErr, b.end(args.KeepSession)) }()
 	if err := b.subscribe(); err != nil {
 		return err
@@ -106,8 +106,11 @@ func runRPCBridge(parent context.Context, hio headlessIO, args Args, rawArgs []s
 // rpcBridge translates RPC commands into Port calls and session events into
 // RPC frames. One prompt or compact runs at a time; a second one waits.
 type rpcBridge struct {
-	h       *headlessSession
-	out     io.Writer
+	h   *headlessSession
+	out io.Writer
+	// errOut takes diagnostics; nil drops them. Only the pump writes to it,
+	// and clear ends one pump before it starts the next.
+	errOut  io.Writer
 	version string
 	cwd     string
 	token   string
@@ -208,6 +211,7 @@ func (b *rpcBridge) pump(port session.Port, events <-chan session.Event, done ch
 				}
 			}
 		case session.EvNote:
+			writeModelWarning(b.errOut, ev)
 			if n, ok := ev.Data.(session.NoteEvent); ok && n.Note.Level == "error" {
 				b.mu.Lock()
 				compacting := b.active != nil && b.compact

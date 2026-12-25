@@ -118,7 +118,7 @@ func TestHeadlessRunWithCompactingResidentReport(t *testing.T) {
 				}
 			}, func(p session.PendingRequest) {
 				assert.NoError(t, c.AnswerQuestion(ctx, p.ID, nil))
-			}))
+			}, nil))
 			if tc.declined {
 				require.Error(t, w.turnErr, "an unread report is not success")
 				require.False(t, reported)

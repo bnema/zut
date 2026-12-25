@@ -87,5 +87,5 @@ func testHeadlessRunEndsWithHeldResidentReport(t *testing.T, orchestrate bool) {
 
 	require.NoError(t, c.Submit(ctx, session.Input{Text: "go"}))
 	w := &headlessWaiter{orchestrate: orchestrate}
-	require.NoError(t, pumpHeadless(ctx, events, w, func(core.AgentEvent) {}, nil))
+	require.NoError(t, pumpHeadless(ctx, events, w, func(core.AgentEvent) {}, nil, nil))
 }

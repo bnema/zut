@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -882,10 +883,25 @@ func (a *sessionAssembly) selectionChanges(providerName, model string) bool {
 	return (providerName != "" && providerName != a.provider) || (model != "" && model != a.model)
 }
 
+// modelNoteSource names the source of the session's model warnings.
+const modelNoteSource = "model"
+
 // notifyModel tells the user what Resolve assumed about the session's model.
 func (a *sessionAssembly) notifyModel(notice string) {
 	if notice != "" {
-		a.bind.hooks().Notify("model", "warning", notice)
+		a.bind.hooks().Notify(modelNoteSource, "warning", notice)
+	}
+}
+
+// writeModelWarning prints ev on w when it is a note from notifyModel. Clients
+// without a note display use it, so that the warning is not lost. w may be nil.
+func writeModelWarning(w io.Writer, ev session.Event) {
+	n, ok := ev.Data.(session.NoteEvent)
+	if w == nil || !ok || n.Note.Level != "warning" {
+		return
+	}
+	if notice, ok := strings.CutPrefix(n.Note.Text, "["+modelNoteSource+"] "); ok {
+		fmt.Fprintf(w, "warning: %s\n", notice)
 	}
 }
 
