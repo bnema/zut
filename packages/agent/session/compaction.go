@@ -242,6 +242,7 @@ func compactTail(ag *core.Agent) int {
 // turn, adopts it through TURN and retries the prompt. Called on the actor; the
 // wait runs off it. Detached sessions fail with a Note.
 func (c *Controller) rescueTurn(cause error, retry Input) {
+	failedModel := c.deps.Model
 	go func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -255,7 +256,8 @@ func (c *Controller) rescueTurn(cause error, retry Input) {
 		_, err := c.rescue(ctx, cause)
 		_ = c.call(context.Background(), func() {
 			// An abort can land after the model was chosen.
-			if c.turnSeam.endRescue() && err == nil {
+			aborted := c.turnSeam.endRescue()
+			if aborted && err == nil {
 				err = errors.New("turn cancelled")
 			}
 			if err == nil {
@@ -264,15 +266,19 @@ func (c *Controller) rescueTurn(cause error, retry Input) {
 			}
 			if err != nil {
 				// A declined rescue is a cancel: the original turn error stands.
-				if !errors.Is(err, tools.ErrQuestionsDeclined) {
-					c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: "rescue failed: " + err.Error()}})
-				} else {
+				declined := errors.Is(err, tools.ErrQuestionsDeclined)
+				if declined {
 					c.turnSeam.holdUpdates()
 				}
-				// No retry follows, so say why the turn failed, unless the
-				// note above already did.
-				if silentTurnError(cause) && !errors.Is(err, cause) {
-					c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: cause.Error()}})
+				// A user abort stays silent. Otherwise no retry follows, so
+				// say why the turn failed, unless the rescue note already did.
+				if !aborted {
+					if !declined {
+						c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: "rescue failed: " + err.Error()}})
+					}
+					if declined || !errors.Is(err, cause) {
+						c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: turnErrorText(cause, failedModel)}})
+					}
 				}
 				// A failed rescue must not strand input queued behind the failed
 				// turn; a started queued turn reports its own end instead.

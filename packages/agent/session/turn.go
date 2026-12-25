@@ -44,6 +44,9 @@ type turnState struct {
 	// rescueAborted records a user abort of the pending turn rescue.
 	rescueAborted bool
 	rescueEnd     core.EvTurnEnd
+	// loopStopShown records that the running turn's repetition guard stop
+	// already told the user why it ends.
+	loopStopShown bool
 	// started is when the running turn began, for duration logging.
 	started time.Time
 }
@@ -620,6 +623,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 	c.turn.live = LiveTurn{Origin: in.Origin}
 	c.turn.end = core.EvTurnEnd{}
 	c.turn.endSeen = false
+	c.turn.loopStopShown = false
 	c.turn.started = c.deps.Clock()
 	c.logger().Info("turn started", "origin", logOrigin(in.Origin), "continuing", continuing)
 	c.turn.input = nil
@@ -777,9 +781,14 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 		return
 	}
 	// Clients do not show a turn's error by themselves. Said here, before a
-	// queued turn starts.
-	if err != nil && ctx.Err() == nil && silentTurnError(err) {
-		c.publishError(err.Error())
+	// queued turn starts. A blocked turn reports it on its end event only.
+	cause := err
+	if cause == nil {
+		cause = c.turn.end.Err
+	}
+	shown := c.turn.loopStopShown && errors.Is(cause, core.ErrRepetitiveLoop)
+	if cause != nil && ctx.Err() == nil && !errors.Is(cause, context.Canceled) && !shown {
+		c.publishError(turnErrorText(cause, c.turn.agent.Model))
 	}
 	if len(c.turn.queue) > 0 {
 		c.startQueued()
@@ -932,6 +941,10 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 	case core.EvTurnEnd:
 		c.turn.end = e
 		c.turn.endSeen = true
+	case core.EvRepetitionGuard:
+		if e.Stage == core.RepetitionGuardStopped {
+			c.turn.loopStopShown = true
+		}
 	case core.EvTurnStart:
 		c.turn.live.TurnID = e.TurnID
 	case core.EvAssistantStart:
@@ -1232,10 +1245,12 @@ func (q *turnCallbacks) add(item turnCallback) {
 	}
 }
 
-// silentTurnError reports whether err would end a turn with nothing on screen
-// to explain it: a refused or unexplained response, or no final answer.
-func silentTurnError(err error) bool {
-	return provider.IsStopError(err) || errors.Is(err, core.ErrIncompleteTurn)
+// turnErrorText is what the user reads about a turn that failed on model.
+func turnErrorText(err error, model string) string {
+	if provider.IsModelRejectedError(err, model) {
+		return err.Error() + "; pick another model with /model"
+	}
+	return err.Error()
 }
 
 // rescueEligible mirrors modes.classifyRescueError: network, auth, permission,
