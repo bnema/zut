@@ -3,6 +3,7 @@ package tui
 import (
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/mattn/go-runewidth"
@@ -259,6 +260,24 @@ func visibleTailHasImage(lines []string, viewportTop int) bool {
 		}
 	}
 	return false
+}
+
+// imageFootprintStart returns the row to paint from when the viewport starts at
+// lines[top]: the row of the inline image whose blank footprint covers it, or
+// top itself.
+func imageFootprintStart(lines []string, top int) int {
+	if top <= 0 || top >= len(lines) || !isBlankRow(lines[top]) {
+		return top
+	}
+	for idx := top - 1; idx >= 0; idx-- {
+		if containsImageEscape(lines[idx]) {
+			return idx
+		}
+		if !isBlankRow(lines[idx]) {
+			break
+		}
+	}
+	return top
 }
 
 // paintBackgroundRow applies the optional theme background to a single
@@ -657,7 +676,40 @@ func (r *Renderer) drawLog(chat, bottom []string, cursorBottomRow, cursorCol int
 	w.WriteString(SeqHideCursor)
 
 	writeFull := func(clear, purgeScrollback bool) {
-		if clear {
+		// The initial paint emits the whole logical buffer so the terminal's
+		// retained scrollback receives the full transcript. Recovery repaints
+		// (cache invalidation, structural shrink) happen after earlier rows
+		// have already scrolled above the viewport. Replaying that prefix
+		// pushes retained history back into scrollback and visibly scrolls the
+		// terminal through the session, so start from the new viewport top.
+		// Never skip a row that was visible (or never emitted) in the previous
+		// frame: if the tail starts below the old viewport top, emit from the
+		// old top instead so no visible content is lost.
+		emit := lines
+		unseenImage := false
+		if clear && !purgeScrollback && len(lines) > r.rows {
+			start := min(len(lines)-r.rows, r.logViewportTop)
+			unseenImage = slices.ContainsFunc(lines[:start], containsImageEscape)
+			if unseenImage {
+				start = imageFootprintStart(lines, start)
+			}
+			emit = lines[start:]
+		}
+		switch {
+		case !clear:
+		case unseenImage:
+			// An image above the repainted rows cannot be re-emitted without
+			// replaying the transcript, and some terminals drop it on \x1b[2J
+			// as well as on delete-all. Overwrite the screen in place, and
+			// delete images only when one is on screen or about to be: then a
+			// stable viewport wins over the images far up in scrollback.
+			// logChat and logBottom survive Invalidate, unlike logLines.
+			if visibleTailHasImage(slices.Concat(r.logChat, r.logBottom), r.logViewportTop) ||
+				slices.ContainsFunc(emit, containsImageEscape) {
+				w.WriteString(SeqDeleteKittyImages)
+			}
+			w.WriteString(SeqCursorHome + SeqClearToEnd)
+		default:
 			w.WriteString(SeqDeleteKittyImages)
 			if r.keepScrollback {
 				// VS Code's xterm.js scrolls the visible content up into
@@ -681,38 +733,6 @@ func (r *Renderer) drawLog(chat, bottom []string, cursorBottomRow, cursorCol int
 					w.WriteString(r.clearScrollbackSeq())
 				}
 				w.WriteString(MoveTo(1, 1))
-			}
-		}
-		// The initial paint emits the whole logical buffer so the terminal's
-		// retained scrollback receives the full transcript. Recovery repaints
-		// (cache invalidation, structural shrink) happen while an agent is
-		// streaming, after earlier rows have already scrolled above the
-		// viewport. Replaying that prefix pushes retained history back into
-		// scrollback and duplicates it, so start from the new viewport top.
-		// Never skip a row that was visible (or never emitted) in the previous
-		// frame: if the tail starts below the old viewport top, emit from the
-		// old top instead so no visible content is lost.
-		//
-		// The clear above deletes Kitty images, so an inline image can only be
-		// kept by re-emitting its escape. When the skipped prefix carries an
-		// image escape, fall back to the full replay rather than delete a
-		// retained offscreen image without replacement. Image frames keep the
-		// older duplicate-history tradeoff in exchange for a safe repaint.
-		emit := lines
-		if clear && !purgeScrollback && len(lines) > r.rows {
-			start := len(lines) - r.rows
-			if start > r.logViewportTop {
-				start = r.logViewportTop
-			}
-			skippedHasImage := false
-			for _, line := range lines[:start] {
-				if containsImageEscape(line) {
-					skippedHasImage = true
-					break
-				}
-			}
-			if !skippedHasImage {
-				emit = lines[start:]
 			}
 		}
 		for idx, line := range emit {
@@ -807,9 +827,18 @@ func (r *Renderer) drawLog(chat, bottom []string, cursorBottomRow, cursorCol int
 		// one, and more generally on any bottom-band shrink while the
 		// transcript is taller than the viewport (queue chips draining,
 		// extension chrome lines, activity pages). The full repaint rewrites
-		// the whole frame without purging scrollback, matching the
-		// recovery path below.
+		// the screen without purging scrollback, matching the recovery path
+		// below.
 		bottomShrunkAboveViewport = newViewportTop < r.logViewportTop
+		// Re-anchoring to a screen that starts inside an image block means
+		// writing from the image's row, above the screen. While an image is
+		// on screen, keep the viewport still instead: the diff below patches
+		// the band, leaves blank rows under it and never touches the image.
+		if len(lines) > r.logViewportTop &&
+			imageFootprintStart(lines, newViewportTop) < newViewportTop &&
+			visibleTailHasImage(r.logLines, r.logViewportTop) {
+			bottomShrunkAboveViewport = false
+		}
 	}
 	full := !wasInitialized || len(r.logLines) == 0 || bottomShrunkAboveViewport
 	if full {
@@ -922,18 +951,7 @@ func (r *Renderer) drawLog(chat, bottom []string, cursorBottomRow, cursorCol int
 					// would duplicate retained scrollback.
 					w.WriteString(SeqDeleteKittyImages + SeqCursorHome + SeqClearToEnd)
 					viewportTop := max(0, len(lines)-r.rows)
-					start := viewportTop
-					if start > 0 && isBlankRow(lines[start]) {
-						for idx := start - 1; idx >= 0; idx-- {
-							if containsImageEscape(lines[idx]) {
-								start = idx
-								break
-							}
-							if !isBlankRow(lines[idx]) {
-								break
-							}
-						}
-					}
+					start := imageFootprintStart(lines, viewportTop)
 					for idx := start; idx < len(lines); idx++ {
 						if idx > start {
 							w.WriteString("\r\n")
@@ -988,6 +1006,9 @@ func (r *Renderer) drawLog(chat, bottom []string, cursorBottomRow, cursorCol int
 			// No addressable content changes; the final cursor positioning below
 			// may still move the hardware cursor if the editor cursor changed.
 		} else {
+			// When the only differences are rows past the new end, start on the
+			// last remaining row: the removed rows are cleared from there.
+			firstChanged = min(firstChanged, max(len(lines)-1, r.logViewportTop))
 			prevViewportTop := r.logViewportTop
 			viewportTop := prevViewportTop
 			hardwareRow := r.logHardwareRow

@@ -486,7 +486,7 @@ type Interactive struct {
 	modelRefresh      chan modelRefreshResult
 	modelRefreshing   bool
 	cancelTurn        context.CancelFunc
-	prevOverlayOpen   bool
+	prevDialogOpen    bool
 	cursorDimmed      bool
 
 	// chatCache holds the built chat rows reused across frames
@@ -1169,11 +1169,9 @@ func (i *Interactive) Run(ctx context.Context) error {
 					profileCandidate.Palette[event.Color.Slot] = event.Color.Color
 					profileCandidate.PaletteKnown |= uint16(1) << event.Color.Slot
 				}
-				profileDirty = true
 			case event.Scheme != nil:
 				profileCandidate.Light = event.Scheme.Light
 				profileCandidate.SchemeKnown = true
-				profileDirty = true
 				if notificationsSupported && !event.Scheme.Solicited {
 					// A scheme notification means the terminal defaults and palette
 					// may have changed too. Refresh the complete profile atomically.
@@ -1199,6 +1197,10 @@ func (i *Interactive) Run(ctx context.Context) error {
 			}
 			// The parser gate closes after a bounded collection window; accepted
 			// notifications remain enabled separately once mode 2031 is known.
+			// A terminal without mode 2031 is polled every two seconds: colors
+			// already applied need no theme install and no frame, which would
+			// send the images again.
+			profileDirty = profileCandidate != i.terminalProfile
 			if profileDirty {
 				i.invalidate()
 			}

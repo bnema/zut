@@ -401,11 +401,10 @@ func TestDrawLogInvalidationGrowthKeepsHistory(t *testing.T) {
 	}
 }
 
-// TestDrawLogBottomShrinkKeepsRetainedOffscreenImage is a regression for the
-// scrollback-safe recovery trim deleting a retained offscreen image. The
-// clear step deletes Kitty images, so the repaint must not skip an image
-// escape in the prefix without re-emitting it; image frames fall back to the
-// full replay instead.
+// TestDrawLogBottomShrinkKeepsRetainedOffscreenImage covers an image that
+// only scrollback shows. Deleting it, or clearing the screen with \x1b[2J,
+// would drop it, and re-emitting it would replay the transcript: the repaint
+// overwrites the screen in place instead.
 func TestDrawLogBottomShrinkKeepsRetainedOffscreenImage(t *testing.T) {
 	t.Setenv("TERM_PROGRAM", "ghostty")
 	var buf bytes.Buffer
@@ -419,14 +418,51 @@ func TestDrawLogBottomShrinkKeepsRetainedOffscreenImage(t *testing.T) {
 	r.DrawLog([]string{image, "a", "b", "c"}, []string{"d"}, -1, 0)
 	got := buf.String()
 
-	if !strings.Contains(got, SeqDeleteKittyImages) {
+	for _, forbidden := range []string{SeqDeleteKittyImages, SeqClearScreenNoHome, SeqClearScrollback, image} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("bottom shrink wrote %q: %q", forbidden, got)
+		}
+	}
+	if !strings.Contains(got, SeqCursorHome+SeqClearToEnd) || !strings.Contains(got, "d") {
 		t.Fatalf("bottom shrink did not repaint the visible viewport: %q", got)
 	}
-	if !strings.Contains(got, image) {
-		t.Fatalf("bottom shrink deleted a retained offscreen image without re-emitting it: %q", got)
-	}
-	if !strings.Contains(got, "d") {
-		t.Fatalf("bottom shrink repaint missing bottom row: %q", got)
+}
+
+// TestDrawLogRecoveryRepaintNeverReplaysForImages pins the recovery repaint
+// after Invalidate for an image above, inside and across the top of the screen.
+func TestDrawLogRecoveryRepaintNeverReplaysForImages(t *testing.T) {
+	t.Setenv("TERM_PROGRAM", "")
+	image := "\x1b_Ga=T;payload\x1b\\"
+	for _, tc := range []struct {
+		name    string
+		chat    []string
+		visible bool
+	}{
+		{name: "above", chat: []string{"old", image, "", "caption", "t1", "t2", "t3", "t4"}},
+		{name: "inside", chat: []string{"old", "t1", "t2", "t3", "t4", image, "", "caption"}, visible: true},
+		{name: "across the top", chat: []string{"old", "t1", "t2", image, "", "", "caption", "t3"}, visible: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			r := NewRenderer(&buf)
+			r.Resize(50, 5)
+			r.DrawLog(tc.chat, []string{"input"}, 0, 0)
+			buf.Reset()
+
+			r.Invalidate()
+			r.DrawLog(tc.chat, []string{"input"}, 0, 0)
+			got := buf.String()
+
+			if strings.Contains(got, "old") || strings.Contains(got, SeqClearScrollback) {
+				t.Fatalf("recovery repaint replayed or cleared history: %q", got)
+			}
+			if strings.Contains(got, image) != tc.visible || strings.Contains(got, SeqDeleteKittyImages) != tc.visible {
+				t.Fatalf("image repainted and deleted, want %v: %q", tc.visible, got)
+			}
+			if tc.visible && strings.Index(got, image) < strings.Index(got, SeqDeleteKittyImages) {
+				t.Fatalf("image deleted after being painted: %q", got)
+			}
+		})
 	}
 }
 

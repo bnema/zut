@@ -927,10 +927,6 @@ func (i *Interactive) installResolvedTheme(resolution tui.ThemeResolution) {
 	i.invalidate()
 }
 func (i *Interactive) applyReasoningSetting(level string) {
-	defer func() {
-		i.requestRendererClear()
-		i.invalidate()
-	}()
 	level = provider.NormalizeReasoning(level)
 	i.portSettingsCall("reasoning", func(ctx context.Context, port session.Port) error {
 		return port.SetReasoning(ctx, level)
