@@ -18,7 +18,7 @@ Resolved per request in order:
 
 `models.json` never stores credentials.
 
-When `/logout` removes the only credential of a session's provider, the session where it runs keeps its transcript and model and refuses further requests until `/login`. Its running sub-agents and other open sessions keep the credential they already loaded.
+When `/logout` removes the only credential of a session's provider, the session where it runs keeps its transcript and model and refuses further requests until `/login`. Its sub-agents and other open sessions keep the credential they already loaded.
 
 A missing credential is an error, except on your own endpoint:
 

@@ -424,12 +424,17 @@ func runHeadlessClient(parent context.Context, hio headlessIO, mode Mode, args A
 		return fmt.Errorf("headless client: unsupported mode %q", mode)
 	}
 
-	h, err := openHeadlessSession(ctx, hio, args, rawArgs)
-	if err != nil {
+	// fail also reports err on stdout in JSON mode.
+	fail := func(err error) error {
 		if jr, ok := r.(*jsonClientRenderer); ok {
 			jr.w.WriteError(err)
 		}
 		return err
+	}
+
+	h, err := openHeadlessSession(ctx, hio, args, rawArgs)
+	if err != nil {
+		return fail(err)
 	}
 	defer func() { runErr = errors.Join(runErr, h.end(args.KeepSession)) }()
 
@@ -437,13 +442,13 @@ func runHeadlessClient(parent context.Context, hio headlessIO, mode Mode, args A
 	defer cancelSub()
 	events, err := h.port.Subscribe(subCtx, 0)
 	if err != nil {
-		return fmt.Errorf("attach daemon session: %w", err)
+		return fail(fmt.Errorf("attach daemon session: %w", err))
 	}
 	started := time.Now()
 	if err := h.port.Submit(ctx, session.Input{Text: prompt, Origin: session.InputOriginUser}); err != nil {
 		// The model warning may explain the refusal.
 		writePublishedModelWarning(ctx, h.port, hio.stderr)
-		return fmt.Errorf("submit prompt: %w", err)
+		return fail(fmt.Errorf("submit prompt: %w", err))
 	}
 	w := &headlessWaiter{orchestrate: args.Orchestrate}
 	err = pumpHeadless(ctx, events, w, r.handle, declineHeadlessPending(h.port), hio.stderr)
@@ -452,10 +457,7 @@ func runHeadlessClient(parent context.Context, hio headlessIO, mode Mode, args A
 			// Ctrl+C: abort the daemon turn; end() then closes the session.
 			h.abort()
 		}
-		if jr, ok := r.(*jsonClientRenderer); ok {
-			jr.w.WriteError(err)
-		}
-		return err
+		return fail(err)
 	}
 	if err := r.finish(w.turnErr); err != nil {
 		return err

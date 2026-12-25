@@ -140,6 +140,14 @@ func TestHeadlessModelWarningWithoutAPIKey(t *testing.T) {
 			if mode != "rpc" {
 				require.ErrorContains(t, err, "submit prompt: ")
 				require.ErrorContains(t, err, "no credential for openai")
+				if mode != "json" {
+					require.Empty(t, stdout)
+					return
+				}
+				frames := rpcFrames(t, stdout)
+				require.Len(t, frames, 1)
+				require.Equal(t, "error", frames[0]["type"])
+				require.Equal(t, err.Error(), frames[0]["message"])
 				return
 			}
 			require.NoError(t, err)
