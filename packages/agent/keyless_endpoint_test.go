@@ -144,6 +144,16 @@ func TestOwnEndpointNeedsNoKey(t *testing.T) {
 }
 
 func TestIsOfficialURL(t *testing.T) {
+	for _, tc := range []struct{ provider, url string }{
+		{"azure-openai-responses", "https://mine.openai.azure.com/openai/v1"},
+		{"amazon-bedrock", "https://bedrock-runtime-fips.us-gov-west-1.amazonaws.com"},
+		{"amazon-bedrock", "https://bedrock-runtime.cn-north-1.amazonaws.com.cn"},
+		{"amazon-bedrock", "https://bedrock-runtime-fips.cn-north-1.amazonaws.com.cn"},
+	} {
+		require.True(t, isOfficialURL(tc.provider, tc.url), tc.url)
+	}
+	require.False(t, isOfficialURL("azure-openai-responses", "https://openai.azure.com.example.test"))
+	require.False(t, isOfficialURL("amazon-bedrock", "https://s3.us-east-1.amazonaws.com"))
 	require.True(t, isOfficialURL("anthropic", "https://api.anthropic.com/v1"))
 	require.True(t, isOfficialURL("openai", "https://api.openai.com:443"))
 	for _, url := range []string{"", "://bad", "api.groq.com", "http://localhost:9", "https://api.groq.com.example.test"} {

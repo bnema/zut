@@ -1945,7 +1945,9 @@ func isOfficialURL(providerName, baseURL string) bool {
 		return false
 	case providerName == provider.ProviderGitHubCopilot && strings.HasSuffix(host, ".githubcopilot.com"):
 		return true // depends on the account's plan
-	case providerName == "amazon-bedrock" && strings.HasPrefix(host, "bedrock-runtime.") && strings.HasSuffix(host, ".amazonaws.com"):
+	case providerName == "azure-openai-responses" && strings.HasSuffix(host, ".openai.azure.com"):
+		return true // the account's resource
+	case providerName == "amazon-bedrock" && isBedrockHost(host):
 		return true // any region
 	case host == defaultHosts[providerName]:
 		return true
@@ -1953,6 +1955,11 @@ func isOfficialURL(providerName, baseURL string) bool {
 	return slices.ContainsFunc(provider.Catalog, func(m provider.Model) bool {
 		return m.Provider == providerName && urlHost(m.BaseURL) == host
 	})
+}
+
+func isBedrockHost(host string) bool {
+	return (strings.HasPrefix(host, "bedrock-runtime.") || strings.HasPrefix(host, "bedrock-runtime-fips.")) &&
+		(strings.HasSuffix(host, ".amazonaws.com") || strings.HasSuffix(host, ".amazonaws.com.cn"))
 }
 
 // urlHost returns the lower-case host of rawURL, or "".
