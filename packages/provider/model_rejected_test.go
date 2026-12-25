@@ -2,6 +2,7 @@ package provider
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -40,9 +41,14 @@ func TestIsModelRejectedError(t *testing.T) {
 		{"my-model", "openai: http 404: not-my-model, my-model, gone", true},
 		{"gemini-x", `google: http 404: {"message":"models/gemini-x is not found"}`, true},
 		{"gemini-x", "google: http 404: /v1beta/models/gemini-x:generateContent", false},
+		{"gemini-x", "vertex: http 404: projects/p/locations/us/publishers/google/models/gemini-x was not found", true},
+		// Huge bodies full of near matches: a check that rescans the text for
+		// each of them does not finish.
+		{"my-model", "openai: http 404: " + strings.Repeat("xmy-model ", 100_000), false},
+		{"my-model", "openai: http 404: " + strings.Repeat("xmy-model ", 100_000) + "my-model", true},
 	} {
 		if got := IsModelRejectedError(errors.New(tc.message), tc.model); got != tc.want {
-			t.Errorf("IsModelRejectedError(%q, %q) = %v", tc.message, tc.model, got)
+			t.Errorf("IsModelRejectedError(%.200q, %q) = %v", tc.message, tc.model, got)
 		}
 	}
 	if IsModelRejectedError(errors.New("openai: http 404: not found"), "") {

@@ -8,12 +8,22 @@ import (
 // notFoundStatus is a 404 reported as the status of a response.
 var notFoundStatus = regexp.MustCompile(`(?:^|\b(?:http|status|response)[ :(\[=]+(?:code[ :=]+)?)404\b`)
 
-var (
-	// identifierBefore and identifierAfter tell that a match is only a part of
-	// a longer model id or path. Punctuation alone does not extend an id.
-	identifierBefore = regexp.MustCompile(`(?:[a-z0-9][._:-]*|/)$`)
-	identifierAfter  = regexp.MustCompile(`^[._:/-]*[a-z0-9]`)
-)
+// identifierAfter tells that a match is only the start of a longer model id or
+// path. Punctuation alone does not extend an id.
+var identifierAfter = regexp.MustCompile(`^[._:/-]*[a-z0-9]`)
+
+// extendsIdentifier is identifierAfter for the text ahead of a match. It reads
+// back from the end only, as error bodies can be large and full of matches.
+func extendsIdentifier(before string) bool {
+	if strings.HasSuffix(before, "/") {
+		return true
+	}
+	i := len(before) - 1
+	for i >= 0 && strings.IndexByte("._:-", before[i]) >= 0 {
+		i--
+	}
+	return i >= 0 && (before[i] >= 'a' && before[i] <= 'z' || before[i] >= '0' && before[i] <= '9')
+}
 
 // IsModelRejectedError reports whether err clearly says that the provider
 // will not serve model: a model error code, or a 404 naming it. Another model
@@ -39,12 +49,10 @@ func namesModel(text, model string) bool {
 			return false
 		}
 		start := from + i
-		// "models/<id>" is the resource name of a model, as Google words it.
+		// "models/<id>" ends the resource name of a model, as Google words it,
+		// however long the name before it is.
 		before := text[:start]
-		if rest, ok := strings.CutSuffix(before, "models/"); ok {
-			before = rest
-		}
-		if !identifierBefore.MatchString(before) && !identifierAfter.MatchString(text[start+len(model):]) {
+		if (strings.HasSuffix(before, "models/") || !extendsIdentifier(before)) && !identifierAfter.MatchString(text[start+len(model):]) {
 			return true
 		}
 		from = start + 1

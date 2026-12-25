@@ -127,6 +127,8 @@ func TestRepetitiveLoopAddsNoErrorNote(t *testing.T) {
 		require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
 		notes, _ := errorNotes(t, c, ctx, events)
 		require.Empty(t, notes)
+		// A client attaching now missed the guard event.
+		require.Equal(t, []string{"stopped a repetitive loop after 8 identical attempts"}, snapshotErrors(t, c, ctx))
 
 		// A turn continued on the stopped agent has no guard event to explain it.
 		require.NoError(t, c.call(ctx, func() { err = c.runTurn(Input{}, true) }))

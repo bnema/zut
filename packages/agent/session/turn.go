@@ -45,9 +45,9 @@ type turnState struct {
 	// rescueAborted records a user abort of the pending turn rescue.
 	rescueAborted bool
 	rescueEnd     core.EvTurnEnd
-	// loopStopShown records that the running turn's repetition guard stop
-	// already told the user why it ends.
-	loopStopShown bool
+	// loopStop is what attached clients showed when the repetition guard
+	// stopped the running turn.
+	loopStop string
 	// lastError is the note that explains why the last turn failed, kept for
 	// clients that attach after it was published.
 	lastError string
@@ -474,6 +474,12 @@ func (c *Controller) publishError(text string) {
 	c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: text}})
 }
 
+// RepetitionStopText is what the user reads when the repetition guard stops a
+// turn after count identical attempts.
+func RepetitionStopText(count int) string {
+	return fmt.Sprintf("stopped a repetitive loop after %d identical attempts", count)
+}
+
 // publishTurnError publishes why a turn failed and keeps it for snapshots.
 func (c *Controller) publishTurnError(text string) {
 	c.turn.lastError = text
@@ -641,7 +647,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 	c.turn.live = LiveTurn{Origin: in.Origin}
 	c.turn.end = core.EvTurnEnd{}
 	c.turn.endSeen = false
-	c.turn.loopStopShown = false
+	c.turn.loopStop = ""
 	c.turn.lastError = ""
 	c.turn.started = c.deps.Clock()
 	c.logger().Info("turn started", "origin", logOrigin(in.Origin), "continuing", continuing)
@@ -727,6 +733,9 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 	// Baseline offers a model rescue for recoverable provider failures and
 	// retries the prompt, so those are not reported here.
 	rescue := err != nil && ctx.Err() == nil && failed != nil && rescueEligible(err)
+	// Apply tools that became available during the turn before the next. A
+	// failure is said first, so it does not replace the turn error.
+	c.applyToolRefresh()
 	// Clients do not show a turn's error by themselves. Said here, before the
 	// idle info that ends an RPC prompt and before a queued turn starts. A
 	// blocked turn reports it on its end event only.
@@ -734,12 +743,14 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 	if cause == nil {
 		cause = c.turn.end.Err
 	}
-	shown := c.turn.loopStopShown && errors.Is(cause, core.ErrRepetitiveLoop)
-	if !rescue && cause != nil && ctx.Err() == nil && !errors.Is(cause, context.Canceled) && !shown {
-		c.publishTurnError(turnErrorText(cause, c.turn.agent.Model))
+	if !rescue && cause != nil && ctx.Err() == nil && !errors.Is(cause, context.Canceled) {
+		if c.turn.loopStop != "" && errors.Is(cause, core.ErrRepetitiveLoop) {
+			// Attached clients already said it; later ones need it.
+			c.turn.lastError = c.turn.loopStop
+		} else {
+			c.publishTurnError(turnErrorText(cause, c.turn.agent.Model))
+		}
 	}
-	// Apply tools that became available during the turn before the next.
-	c.flushToolRefresh()
 	// Clients see the session busy while the rescue holds the queue.
 	c.turn.rescuing = rescue
 	// Match interactive_turn: repetition stops autonomous work but preserves
@@ -964,7 +975,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 		c.turn.endSeen = true
 	case core.EvRepetitionGuard:
 		if e.Stage == core.RepetitionGuardStopped {
-			c.turn.loopStopShown = true
+			c.turn.loopStop = RepetitionStopText(e.Count)
 		}
 	case core.EvTurnStart:
 		c.turn.live.TurnID = e.TurnID

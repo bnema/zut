@@ -235,26 +235,35 @@ func (c *Controller) RequestToolRefresh() {
 	}()
 }
 
-// flushToolRefresh runs a deferred tool refresh when idle (actor only).
+// flushToolRefresh runs a deferred tool refresh when idle and reports the
+// resulting state (actor only).
 func (c *Controller) flushToolRefresh() {
+	if c.applyToolRefresh() {
+		c.updateInfo()
+		c.publish(EvInfo, InfoEvent{Info: c.Info()})
+	}
+}
+
+// applyToolRefresh is flushToolRefresh without the info, for a caller that
+// publishes its own. It reports whether a refresh ran.
+func (c *Controller) applyToolRefresh() bool {
 	if c.isBusy() || c.compact.busy {
-		return
+		return false
 	}
 	c.syncAdvisorStatus()
 	if !c.settings.toolsDirty {
-		return
+		return false
 	}
 	c.settings.toolsDirty = false
 	if c.deps.ToolRefresher == nil {
-		return
+		return false
 	}
 	if err := c.deps.ToolRefresher.RefreshTools(); err != nil {
 		c.logger().Warn("deferred tool refresh failed", "err", err)
 		// After /reload-ext the tools and prompt may be stale; say so.
 		c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: "refresh tools: " + err.Error()}})
 	}
-	c.updateInfo()
-	c.publish(EvInfo, InfoEvent{Info: c.Info()})
+	return true
 }
 
 // validCompactThreshold matches the levels maybeAutoCompact honours.

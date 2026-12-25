@@ -203,8 +203,8 @@ func (i *Interactive) handleEvent(ev core.AgentEvent) {
 		case core.RepetitionGuardWarning:
 			i.extNotes = append(i.extNotes, "  "+i.cfg.Theme.FGColor(i.cfg.Theme.Tool, "Repeated content detected; trying a different approach."))
 		case core.RepetitionGuardStopped:
-			i.statusErr = fmt.Sprintf("stopped a repetitive loop after %d identical attempts", e.Count)
-			i.statusOK = ""
+			// As a note, so a resnapshot does not show it again.
+			i.applyNoteLocked(session.Note{Level: "error", Text: session.RepetitionStopText(e.Count)})
 		}
 	case core.EvTurnEnd:
 		// Cancellation usually surfaces as a context error rather than
@@ -391,12 +391,17 @@ func (i *Interactive) hydrateLocked(snap session.Snapshot) {
 	i.goalDetail, i.goalDetailKnown = nil, false
 	i.goalHistory = append([]core.SessionGoal(nil), snap.GoalHistory...)
 	i.applyExtChromeLocked(snap.ExtChrome)
+	onScreen := i.statusErr
 	for _, n := range snap.Notes {
 		// A snapshot repeats errors already shown, maybe dismissed since.
 		if n.Level == "error" && i.shownErrors[n.Text] {
 			continue
 		}
 		i.applyNoteLocked(n)
+	}
+	// Repeated notes do not dismiss an error for the user.
+	if i.statusErr == "" && onScreen != "" {
+		i.statusErr, i.statusOK = onScreen, ""
 	}
 	// Live turn: rebuild streamed text and tool panels as of snap.Seq.
 	i.toolCalls = map[string]*tui.ToolCallView{}

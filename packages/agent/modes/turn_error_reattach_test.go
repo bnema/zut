@@ -6,9 +6,38 @@ import (
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/require"
 )
+
+// A retained info note must not take an error off screen, nor bring one back.
+func TestSnapshotInfoNoteKeepsShownError(t *testing.T) {
+	note := session.Note{Level: "error", Text: "http 400: nope"}
+	snap := session.Snapshot{Notes: []session.Note{{Level: "info", Text: "[ext] ready"}, note}}
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
+	i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvNote, Data: session.NoteEvent{Note: note}})
+
+	i.hydrateLocked(snap)
+	require.Equal(t, note.Text, i.statusErr)
+
+	i.statusErr = "" // dismissed
+	i.hydrateLocked(snap)
+	require.Empty(t, i.statusErr)
+}
+
+// The snapshot words a repetition stop as the live event did.
+func TestSnapshotRepetitionStopIsShownOnce(t *testing.T) {
+	const reason = "stopped a repetitive loop after 3 identical attempts"
+	snap := session.Snapshot{Notes: []session.Note{{Level: "error", Text: reason}}}
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
+	i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvAgent, Agent: core.EvRepetitionGuard{Stage: core.RepetitionGuardStopped, Count: 3}})
+	require.Equal(t, reason, i.statusErr)
+
+	i.statusErr = "" // dismissed
+	i.hydrateLocked(snap)
+	require.Empty(t, i.statusErr)
+}
 
 func TestSnapshotErrorIsShownOnce(t *testing.T) {
 	note := session.Note{Level: "error", Text: "http 400: nope"}
