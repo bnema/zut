@@ -313,12 +313,52 @@ func TestResolveKeepsCopilotModelWhenDiscoveryFails(t *testing.T) {
 }
 
 func TestOwnCopilotEndpointSkipsAccountCheck(t *testing.T) {
-	setupCopilotSelection(t, false)
+	calls := setupCopilotSelection(t, false)
 	writeCatalogFile(t, UserModelsPath(), `{"providers":{"github-copilot":{"baseUrl":"http://127.0.0.1:1"}}}`)
 	LoadUserModels()
-	if _, err := Resolve(Args{Provider: provider.ProviderGitHubCopilot, Model: "own-model", APIKey: selectionKey, strictModel: true}, true); err != nil {
-		t.Fatal(err)
+	for _, strict := range []bool{false, true} {
+		if _, err := Resolve(Args{Provider: provider.ProviderGitHubCopilot, Model: "own-model", APIKey: selectionKey, strictModel: strict}, true); err != nil {
+			t.Fatal(err)
+		}
 	}
+	// The background refresh must not send that endpoint's key to GitHub.
+	t.Setenv("COPILOT_GITHUB_TOKEN", selectionKey)
+	refreshCopilotModelAvailability()
+	if *calls != 0 {
+		t.Fatalf("discoveries = %d for a private endpoint", *calls)
+	}
+}
+
+func TestCopilotAccountPanicIsAFailureForWaiters(t *testing.T) {
+	previous := discoverCopilotFn
+	resetCopilotFlags()
+	t.Cleanup(func() { discoverCopilotFn = previous; resetCopilotFlags() })
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		discoverCopilotFn = func(context.Context, string) (provider.CopilotDiscovery, error) {
+			<-release
+			panic("discovery broke")
+		}
+		panicked := make(chan any, 1)
+		go func() {
+			defer func() { panicked <- recover() }()
+			_, _ = copilotAccount("a", false)
+		}()
+		synctest.Wait()
+		waiter := make(chan error, 1)
+		go func() {
+			_, err := copilotAccount("a", false)
+			waiter <- err
+		}()
+		synctest.Wait()
+		close(release)
+		if err := <-waiter; err == nil {
+			t.Error("a waiter read a panicked discovery as an empty account")
+		}
+		if <-panicked == nil {
+			t.Error("the panic was swallowed")
+		}
+	})
 }
 
 func TestCopilotAccountSharesOneCallPerCredential(t *testing.T) {

@@ -81,7 +81,10 @@ type subagentRuntimeConfig struct {
 	Root     string
 	RepoRoot string
 
-	Provider      string
+	Provider string
+	// KeyProvider owns the explicit key and base URL in Args; empty means
+	// Provider.
+	KeyProvider   string
 	Model         string
 	Reasoning     string
 	BaseURL       string
@@ -105,7 +108,7 @@ func newSubagentRuntime(cfg subagentRuntimeConfig) *subagentRuntime {
 		args:               cfg.Args,
 		root:               cfg.Root,
 		provider:           strings.TrimSpace(cfg.Provider),
-		credentialProvider: strings.TrimSpace(cfg.Provider),
+		credentialProvider: strings.TrimSpace(firstNonEmpty(cfg.KeyProvider, cfg.Provider)),
 		model:              strings.TrimSpace(cfg.Model),
 		reasoning:          strings.TrimSpace(cfg.Reasoning),
 		baseURL:            strings.TrimSpace(cfg.BaseURL),
@@ -403,6 +406,10 @@ func (rt *subagentRuntime) buildResidentChildSpec(_ context.Context, request too
 		// declared them. Never carry a parent route into an explicitly
 		// selected provider: Resolve must use that provider's own settings.
 		baseURL, insecureTLS = "", false
+		// The launch key never travels without the endpoint given with it.
+		if rt.args.BaseURL != "" && canonicalProvider(providerID) == canonicalProvider(rt.credentialProvider) {
+			baseURL, insecureTLS = rt.args.BaseURL, rt.args.InsecureTLS
+		}
 	}
 	workspaceMode := request.WorkspaceMode
 	if workspaceMode == "" {

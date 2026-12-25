@@ -180,6 +180,11 @@ type sessionAssembly struct {
 	requested string
 	// launchProvider is the provider the launch key and base URL belong to.
 	launchProvider string
+	// providerUnchosen records that no flag, setting or transcript named a
+	// provider, so a login after launch decides it.
+	providerUnchosen bool
+	// closed stops late builds from opening a session file after cleanup.
+	closed bool
 	// unsavedNotified records that the user was told why nothing is saved.
 	unsavedNotified bool
 	// lateOpened closes, once, when a session file is created after assembly.
@@ -283,6 +288,7 @@ func (a *sessionAssembly) build(ctx context.Context, spec session.CreateSpec) er
 		Root:            filepath.Join(config.ZutHome(), "subagents"),
 		RepoRoot:        a.r.CWD,
 		Provider:        a.r.Provider,
+		KeyProvider:     a.launchProvider,
 		Model:           a.r.Model,
 		Reasoning:       a.r.Reasoning,
 		BaseURL:         a.r.BaseURL,
@@ -336,6 +342,7 @@ func (a *sessionAssembly) build(ctx context.Context, spec session.CreateSpec) er
 func (a *sessionAssembly) resolveLaunch(ctx context.Context, spec session.CreateSpec) (Resolved, error) {
 	args := syncDaemonCatalog(a.args)
 	providerName, model := a.storedSelection(ctx, spec)
+	a.providerUnchosen = providerName == "" && effectiveCatalogProvider(a.args.Provider) == ""
 	if providerName != "" {
 		if !isKnownProvider(providerName) {
 			return Resolved{}, fmt.Errorf("rebuild agent for session provider %q/model %q: %w %q; resume with --provider and --model to choose another one",
@@ -343,9 +350,10 @@ func (a *sessionAssembly) resolveLaunch(ctx context.Context, spec session.Create
 		}
 		next := a.args
 		next.Provider, next.Model = providerName, firstNonEmpty(strings.TrimSpace(a.args.Model), model)
-		// A launch key or base URL belongs to the saved default provider.
+		// A launch key or base URL belongs to the saved default provider, even
+		// an unknown one: only --provider assigns it to another.
 		owner := firstNonEmpty(effectiveCatalogProvider(""), "anthropic")
-		if isKnownProvider(owner) && owner != canonicalProvider(providerName) {
+		if owner != canonicalProvider(providerName) {
 			next.APIKey, next.BaseURL = "", ""
 			a.launchProvider = owner
 		}
@@ -462,7 +470,7 @@ func (a *sessionAssembly) openLateSession(ag *core.Agent, providerName, model st
 func (a *sessionAssembly) createLateSession(providerName, model string) (sess *core.Session, unsaved bool, err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.sess != nil || a.args.NoSess {
+	if a.closed || a.sess != nil || a.args.NoSess {
 		return nil, false, nil
 	}
 	path := a.requested
@@ -872,6 +880,7 @@ func (a *sessionAssembly) cleanup() {
 	a.cleanupOnce.Do(func() {
 		a.mu.Lock()
 		live := a.live
+		a.closed = true
 		a.mu.Unlock()
 		var errs []error
 		if live != nil {
@@ -1029,11 +1038,22 @@ func (b sessionAgentBuilder) BuildAgent() (*core.Agent, string, string, error) {
 	staged := a.next
 	a.next = nil
 	providerName, model := a.provider, a.model
+	// Keep the session's selection, unless there is none yet to keep. An
+	// unknown provider is left to Resolve, which reports it from the settings.
+	keepName, keepModel := providerName, model
+	if (a.providerUnchosen && a.live == nil) || !isKnownProvider(providerName) {
+		keepName, keepModel = "", ""
+	}
 	a.mu.Unlock()
 	if staged != nil {
 		return staged, providerName, model, nil
 	}
-	ag, r, err := a.buildFor(context.Background(), "", "", false, false)
+	ag, r, err := a.buildFor(context.Background(), keepName, keepModel, false, false)
+	if ag != nil {
+		a.mu.Lock()
+		a.provider, a.model = r.Provider, r.Model
+		a.mu.Unlock()
+	}
 	return a.adoptAgent(ag, r), r.Provider, r.Model, err
 }
 

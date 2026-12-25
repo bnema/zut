@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -413,6 +414,10 @@ func RefreshModelsAsync(explicitProvider, explicitAPIKey string, explicitBaseURL
 // credential the restriction and additions are cleared; a failed refresh keeps
 // the previous snapshot (or the static catalog on first load).
 func refreshCopilotModelAvailability() {
+	// The credential of the user's own endpoint is never sent to GitHub.
+	if strings.TrimSpace(provider.CustomProviders()[provider.ProviderGitHubCopilot].BaseURL) != "" {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	cred, _, err := resolveCredentialForBackground(ctx, provider.ProviderGitHubCopilot)
@@ -455,7 +460,9 @@ func copilotAccount(cred string, reuseFailure bool) (provider.CopilotDiscovery, 
 		default:
 		}
 	}
-	call := &copilotResult{done: make(chan struct{})}
+	// The error stands if the discovery panics, so waiters do not read an
+	// empty account.
+	call := &copilotResult{done: make(chan struct{}), err: errors.New("copilot model discovery did not complete")}
 	copilotResults[key] = call
 	copilotRestoreMu.Unlock()
 

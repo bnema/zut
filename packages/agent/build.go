@@ -633,8 +633,9 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 	}
 	// A provider-level base URL is the user's own endpoint.
 	ownEndpoint := customProviderConfig != nil && strings.TrimSpace(customProviderConfig.BaseURL) != ""
-	if provName == provider.ProviderGitHubCopilot && credErr == nil {
-		if args.strictModel && !ownEndpoint {
+	// The credential of the user's own endpoint is never sent to GitHub.
+	if provName == provider.ProviderGitHubCopilot && credErr == nil && !ownEndpoint {
+		if args.strictModel {
 			if err := checkCopilotModel(model, cred); err != nil {
 				return Resolved{}, err
 			}
