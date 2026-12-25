@@ -1140,6 +1140,10 @@ func (a *Agent) canRetryError(err error, attempt int) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	// Checked before any text matching: these carry provider prose.
+	if isProviderStop(err) {
+		return false
+	}
 	var openErr *requestOpenError
 	if errors.As(err, &openErr) {
 		return false
@@ -1215,9 +1219,23 @@ func isNonRetryableProviderLimit(msg string) bool {
 	return false
 }
 
+func isRefusal(err error) bool {
+	var refusal *provider.RefusalError
+	return errors.As(err, &refusal)
+}
+
+// isProviderStop reports whether err describes how a response ended.
+func isProviderStop(err error) bool {
+	var unknown *provider.StopReasonError
+	return isRefusal(err) || errors.As(err, &unknown)
+}
+
 func classifyRetryReason(err error) RetryReason {
 	if err == nil {
 		return RetryReasonUnknown
+	}
+	if isProviderStop(err) {
+		return RetryReasonClient
 	}
 	msg := strings.ToLower(err.Error())
 	if isNonRetryableProviderLimit(msg) {
@@ -1632,7 +1650,8 @@ streamDone:
 	if stop == provider.StopAborted {
 		finalMsg.Content = dropDanglingServerToolUses(finalMsg.Content)
 	}
-	keep := len(finalMsg.Content) > 0
+	// A refused reply never joins the transcript or runs its tools.
+	keep := len(finalMsg.Content) > 0 && !isRefusal(finalErr)
 	if stop == provider.StopAborted && keep {
 		hasToolCall := false
 		for _, c := range finalMsg.Content {

@@ -741,6 +741,7 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 	// Use the same runtime-owned metadata as buildRequest so cost and
 	// capability handling stay isolated from other SDK runtimes.
 	model, _ := c.modelForRequest(req.Model)
+	requestID := resp.Header.Get("request-id")
 	// Subscription allowance headers only describe a Claude subscription.
 	var limits *SubscriptionLimits
 	if c.claudeSubscription() {
@@ -773,6 +774,9 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 		cacheReported bool
 		stop          = StopEnd
 		finalErr      error
+		refusal       *RefusalError
+		// emptyStop is a stop reason that makes an empty reply an error.
+		emptyStop string
 		// iterations is the latest usage.iterations array; advisor
 		// entries add cost but never tokens (top-level usage is
 		// executor-only).
@@ -835,7 +839,16 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 			usage.CacheMeasuredReadTokens = usage.CacheReadTokens
 		}
 		out <- EventUsage{Usage: usage, Limits: limits}
-		out <- EventDone{Stop: stop, Err: finalErr, Message: assembleMsg()}
+		msg := assembleMsg()
+		switch {
+		case refusal != nil:
+			// A refused reply is discarded whole, tool calls included, even
+			// if the stream then failed or was cancelled.
+			stop, finalErr, msg.Content = StopError, refusal, nil
+		case emptyStop != "" && finalErr == nil && len(msg.Content) == 0:
+			stop, finalErr = StopError, &StopReasonError{Provider: c.Name(), StopReason: emptyStop, RequestID: requestID}
+		}
+		out <- EventDone{Stop: stop, Err: finalErr, Message: msg}
 	}
 
 	for {
@@ -977,6 +990,11 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 				var m struct {
 					Delta struct {
 						StopReason string `json:"stop_reason"`
+						// Null, or null fields, decode to empty strings.
+						StopDetails struct {
+							Category    string `json:"category"`
+							Explanation string `json:"explanation"`
+						} `json:"stop_details"`
 					} `json:"delta"`
 					Usage struct {
 						InputTokens              int                  `json:"input_tokens"`
@@ -1016,12 +1034,25 @@ func (c *anthropicClient) runStream(ctx context.Context, resp *http.Response, re
 					stop = StopEnd
 				case "max_tokens":
 					stop = StopLength
+				case "model_context_window_exceeded":
+					stop, emptyStop = StopLength, m.Delta.StopReason
 				case "tool_use":
 					stop = StopToolUse
 				case "pause_turn":
 					// A server tool (advisor) is pending; re-send the
 					// assistant message unchanged to resume.
 					stop = StopContinue
+				case "refusal":
+					refusal = &RefusalError{
+						Provider:    c.Name(),
+						StopReason:  m.Delta.StopReason,
+						Category:    m.Delta.StopDetails.Category,
+						Explanation: m.Delta.StopDetails.Explanation,
+						RequestID:   requestID,
+					}
+				case "":
+				default:
+					emptyStop = m.Delta.StopReason
 				}
 			case "ping":
 				// A server tool (the advisor) can run for a long time with

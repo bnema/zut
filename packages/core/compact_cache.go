@@ -108,6 +108,11 @@ func cachedCompactionFallback(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	// The serialized transcript words the request differently, so it may pass
+	// where the cached one was refused or ended for an unknown reason.
+	if isProviderStop(err) {
+		return true
+	}
 	switch provider.ErrorCategory(err) {
 	case provider.ErrorCategoryContextOverflow:
 		return true

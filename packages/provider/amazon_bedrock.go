@@ -648,6 +648,10 @@ func (c *bedrockClient) runStream(ctx context.Context, resp *http.Response, req 
 	stop := StopEnd
 	finalMsg := Message{Role: RoleAssistant, Time: time.Now()}
 	var usage Usage
+	var refusal *RefusalError
+	// emptyStop is a stop reason that makes an empty reply an error.
+	var emptyStop string
+	requestID := resp.Header.Get("x-amzn-requestid")
 
 	for {
 		if ctx.Err() != nil {
@@ -656,7 +660,8 @@ func (c *bedrockClient) runStream(ctx context.Context, resp *http.Response, req 
 		}
 		evt, err := readEventStreamMessage(resp.Body)
 		if err != nil {
-			if err == io.EOF {
+			// A refusal already received outlives a later read failure.
+			if err == io.EOF || refusal != nil {
 				break
 			}
 			out <- EventDone{Stop: StopError, Err: err, Message: finalMsg}
@@ -668,6 +673,9 @@ func (c *bedrockClient) runStream(ctx context.Context, resp *http.Response, req 
 		}
 		messageType := evt.headerString(":message-type")
 		if messageType == "exception" {
+			if refusal != nil {
+				break
+			}
 			out <- EventDone{Stop: StopError, Err: fmt.Errorf("bedrock exception (%s): %s", evt.headerString(":exception-type"), string(evt.payload)), Message: finalMsg}
 			return
 		}
@@ -748,12 +756,18 @@ func (c *bedrockClient) runStream(ctx context.Context, resp *http.Response, req 
 			switch d.StopReason {
 			case "tool_use":
 				stop = StopToolUse
-			case "end_turn":
+			case "end_turn", "stop_sequence":
 				stop = StopEnd
 			case "max_tokens":
 				stop = StopLength
-			default:
+			case "model_context_window_exceeded":
+				stop, emptyStop = StopLength, d.StopReason
+			case "refusal", "guardrail_intervened", "content_filtered":
+				refusal = &RefusalError{Provider: "amazon-bedrock", StopReason: d.StopReason, RequestID: requestID}
+			case "":
 				stop = StopEnd
+			default:
+				stop, emptyStop = StopEnd, d.StopReason
 			}
 		case "metadata":
 			var d struct {
@@ -775,6 +789,15 @@ func (c *bedrockClient) runStream(ctx context.Context, resp *http.Response, req 
 				out <- EventUsage{Usage: usage}
 			}
 		}
+	}
+	if refusal != nil {
+		finalMsg.Content = nil
+		out <- EventDone{Stop: StopError, Err: refusal, Message: finalMsg}
+		return
+	}
+	if emptyStop != "" && stop != StopAborted && len(finalMsg.Content) == 0 {
+		out <- EventDone{Stop: StopError, Err: &StopReasonError{Provider: "amazon-bedrock", StopReason: emptyStop, RequestID: requestID}, Message: finalMsg}
+		return
 	}
 	out <- EventDone{Stop: stop, Message: finalMsg}
 }

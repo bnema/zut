@@ -180,7 +180,8 @@ func (c *Controller) beginCompact(next *Input) error {
 			case aborted:
 				c.logger().Info("compaction aborted", "duration", duration)
 			case err != nil:
-				c.logger().Warn("compaction failed", "duration", duration, "error_category", errorCategory(err))
+				attrs := []any{"duration", duration, "error_category", errorCategory(err)}
+				c.logger().Warn("compaction failed", append(attrs, providerStopAttrs(err)...)...)
 			default:
 				c.logger().Info("compaction ended", "duration", duration)
 			}
@@ -267,6 +268,11 @@ func (c *Controller) rescueTurn(cause error, retry Input) {
 					c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: "rescue failed: " + err.Error()}})
 				} else {
 					c.turnSeam.holdUpdates()
+				}
+				// No retry follows, so say why the turn failed, unless the
+				// note above already did.
+				if silentTurnError(cause) && !errors.Is(err, cause) {
+					c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: cause.Error()}})
 				}
 				// A failed rescue must not strand input queued behind the failed
 				// turn; a started queued turn reports its own end instead.

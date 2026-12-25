@@ -684,7 +684,8 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 		if cause == nil {
 			cause = c.turn.end.Err
 		}
-		c.logger().Warn("turn failed", "origin", logOrigin(origin), "duration", duration, "error_category", errorCategory(cause), "stop", string(c.turn.end.Stop))
+		attrs := []any{"origin", logOrigin(origin), "duration", duration, "error_category", errorCategory(cause), "stop", string(c.turn.end.Stop)}
+		c.logger().Warn("turn failed", append(attrs, providerStopAttrs(cause)...)...)
 	} else {
 		c.logger().Info("turn ended", "origin", logOrigin(origin), "duration", duration)
 	}
@@ -774,6 +775,11 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 		failed.updateDelivered = hostUpdate(failed.HostEvent, failed.Origin)
 		c.compactSeam.rescueTurn(err, *failed)
 		return
+	}
+	// Clients do not show a turn's error by themselves. Said here, before a
+	// queued turn starts.
+	if err != nil && ctx.Err() == nil && silentTurnError(err) {
+		c.publishError(err.Error())
 	}
 	if len(c.turn.queue) > 0 {
 		c.startQueued()
@@ -1226,10 +1232,28 @@ func (q *turnCallbacks) add(item turnCallback) {
 	}
 }
 
+// silentTurnError reports whether err would end a turn with nothing on screen
+// to explain it: a refused or unexplained response, or no final answer.
+func silentTurnError(err error) bool {
+	var refusal *provider.RefusalError
+	var unknown *provider.StopReasonError
+	return errors.As(err, &refusal) || errors.As(err, &unknown) || errors.Is(err, core.ErrIncompleteTurn)
+}
+
 // rescueEligible mirrors modes.classifyRescueError: network, auth, permission,
 // rate-limit and provider-unavailable failures can be fixed by switching
-// models; context overflow has its own compaction path.
+// models; context overflow has its own compaction path. A refusal can too,
+// except when only a different prompt helps.
 func rescueEligible(err error) bool {
+	// Typed errors come first: their text holds provider prose.
+	var refusal *provider.RefusalError
+	if errors.As(err, &refusal) {
+		return refusal.Category != provider.RefusalCategoryReasoningExtraction
+	}
+	var unknown *provider.StopReasonError
+	if errors.As(err, &unknown) {
+		return false
+	}
 	if err == nil || provider.IsContextOverflowError(err) {
 		return false
 	}

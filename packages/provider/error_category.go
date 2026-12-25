@@ -19,6 +19,7 @@ const (
 	ErrorCategoryRateLimit           = "rate_limit"
 	ErrorCategoryProviderUnavailable = "provider_unavailable"
 	ErrorCategoryContextOverflow     = "context_overflow"
+	ErrorCategoryRefusal             = "refusal"
 	ErrorCategoryOther               = "other"
 )
 
@@ -28,6 +29,13 @@ const (
 func ErrorCategory(err error) string {
 	if err == nil {
 		return ""
+	}
+	var refusal *RefusalError
+	if errors.As(err, &refusal) {
+		return ErrorCategoryRefusal
+	}
+	if isProviderStopError(err) {
+		return ErrorCategoryOther
 	}
 	if IsContextOverflowError(err) {
 		return ErrorCategoryContextOverflow

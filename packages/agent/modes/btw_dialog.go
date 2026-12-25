@@ -82,6 +82,9 @@ type btwRemote struct {
 	port    session.Port
 	stop    context.CancelFunc
 	turn    int
+	// turnErr is the error of the current turn's last step. A provider error
+	// ends the turn with it and no EvDone, so the idle report completes it.
+	turnErr error
 	// pending holds the dialog-local IDs of the fork's open requests.
 	pending    map[string]bool
 	invalidate func()
@@ -166,6 +169,18 @@ func (d *btwDialog) answerRemote(rem *btwRemote, generation uint64, id string, f
 
 // handleRemotePending shows or retracts one of the fork's pending requests.
 func (d *btwDialog) handleRemotePending(rem *btwRemote, generation uint64, ev session.Event) {
+	// The side chat has no model picker. An unanswered rescue would keep the
+	// fork busy for ever, so decline it and let the turn end with its error.
+	if data, ok := ev.Data.(session.PendingEvent); ok && data.Pending.Kind == "rescue" {
+		id := data.Pending.ID
+		// Off the event loop, which must keep draining.
+		go func() {
+			_ = d.answerRemote(rem, generation, id, func(ctx context.Context, port session.Port) error {
+				return port.AnswerQuestion(ctx, id, nil)
+			})
+		}()
+		return
+	}
 	d.mu.Lock()
 	if !d.liveRemoteLocked(rem, generation) {
 		d.mu.Unlock()
@@ -377,6 +392,12 @@ func (d *btwDialog) pumpRemote(rem *btwRemote, generation uint64, events <-chan 
 			}
 			continue
 		}
+		if info, ok := ev.Data.(session.InfoEvent); ok && ev.Kind == session.EvInfo {
+			if info.Info.Run == session.RunStateIdle && d.completeFailedTurn(rem, generation) && invalidate != nil {
+				invalidate()
+			}
+			continue
+		}
 		if ev.Kind != session.EvAgent || ev.Agent == nil {
 			continue
 		}
@@ -391,6 +412,11 @@ func (d *btwDialog) pumpRemote(rem *btwRemote, generation uint64, events <-chan 
 			continue
 		}
 		switch e := ev.Agent.(type) {
+		case core.EvTurnEnd:
+			// Not the end of the turn: a retry may follow.
+			d.mu.Lock()
+			rem.turnErr = e.Err
+			d.mu.Unlock()
 		case core.EvDone:
 			d.completeTurn(turnIdx, generation, "")
 		case core.EvError:
@@ -406,6 +432,22 @@ func (d *btwDialog) pumpRemote(rem *btwRemote, generation uint64, events <-chan 
 			invalidate()
 		}
 	}
+}
+
+// completeFailedTurn completes a running turn whose last step failed. A turn
+// without such an error may not have started yet: an idle report that predates
+// its submission leaves it alone.
+func (d *btwDialog) completeFailedTurn(rem *btwRemote, generation uint64) bool {
+	d.mu.Lock()
+	turnIdx, err := rem.turn, rem.turnErr
+	rem.turnErr = nil
+	loading := d.loading && d.remote == rem
+	d.mu.Unlock()
+	if err == nil || !loading {
+		return false
+	}
+	d.completeTurn(turnIdx, generation, err.Error())
+	return true
 }
 
 // Close hides the dialog. Cancels any in-flight request.
@@ -551,7 +593,7 @@ func (d *btwDialog) submitRemoteLocked(rem *btwRemote, question string, invalida
 	d.spin.Start()
 	d.turns = append(d.turns, btwTurn{User: question})
 	turnIdx := len(d.turns) - 1
-	rem.turn = turnIdx
+	rem.turn, rem.turnErr = turnIdx, nil
 	generation := d.generation
 	timeout := rem.timeout
 	d.cancel = func() {
