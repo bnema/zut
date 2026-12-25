@@ -571,6 +571,16 @@ func Resolve(args Args, requireCred bool) (Resolved, error) {
 	return resolve(args, requireCred, nil)
 }
 
+// forProvider drops the launch key, base URL and TLS exception unless
+// providerName is the provider they were given for. This is the one place that
+// keeps them with their owner.
+func (a Args) forProvider(providerName string) Args {
+	if a.launchOwner != "" && a.launchOwner != canonicalProvider(providerName) {
+		a.APIKey, a.BaseURL, a.InsecureTLS = "", "", false
+	}
+	return a
+}
+
 // errUnknownProvider reports a requested provider that zut does not have.
 var errUnknownProvider = errors.New("unknown provider")
 
@@ -595,6 +605,8 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 	// provider and reported as unknown.
 	argProvider := canonicalProvider(args.Provider)
 	provName := firstNonEmpty(argProvider, canonicalProvider(cfg.Provider), "anthropic")
+	// Before any credential lookup, key persistence or endpoint resolution.
+	args = args.forProvider(provName)
 	// An unknown saved provider is kept, without any credential, so the TUI
 	// still opens and another one can be picked.
 	var providerErr error
@@ -621,6 +633,8 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 	}
 
 	provName, cred, method, accountID, credErr = autoFallbackCredential(args, cfg, provName, cred, method, accountID, credErr)
+	// Automatic fallback may have left the owner.
+	args = args.forProvider(provName)
 
 	var customProviderConfig *provider.CustomProviderConfig
 	if custom, ok := provider.CustomProviders()[provName]; ok {

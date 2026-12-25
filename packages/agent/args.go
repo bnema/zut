@@ -54,6 +54,10 @@ type Args struct {
 	// inheritedModel marks a resident child running its parent's model, which
 	// is accepted even when zut does not list it.
 	inheritedModel bool
+	// launchOwner is the canonical provider APIKey, BaseURL and InsecureTLS
+	// were given for; resolve drops all three for any other. Empty: they
+	// apply to whichever provider is resolved.
+	launchOwner string
 	// NoAdvisor keeps the advisor (client tool and native server tool) out
 	// of this runtime regardless of config: /btw side chats and SDK
 	// embedders must not inherit the user's advisor.

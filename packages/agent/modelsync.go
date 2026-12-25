@@ -98,8 +98,10 @@ func syncDaemonCatalog(args Args) Args {
 			fmt.Fprintln(os.Stderr, "zut:", err)
 		}
 	}
-	baseURL := effectiveCatalogBaseURL(providerName, args.Model, args.BaseURL, daemonCatalog.userModels)
-	scopes := modelProviderScopesEnv(providerName, args.APIKey, baseURL, argsGetenv(args))
+	// Never scope another provider's catalog with the launch key or endpoint.
+	owned := args.forProvider(firstNonEmpty(providerName, "anthropic"))
+	baseURL := effectiveCatalogBaseURL(providerName, args.Model, owned.BaseURL, daemonCatalog.userModels)
+	scopes := modelProviderScopesEnv(providerName, owned.APIKey, baseURL, argsGetenv(args))
 	if stamp := stampCatalogFile(ModelCachePath()); stamp != daemonCatalog.cacheFile || !maps.Equal(scopes, daemonCatalog.scopes) {
 		loadCachedModels(scopes)
 		daemonCatalog.cacheFile, daemonCatalog.scopes = stamp, scopes

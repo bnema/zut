@@ -337,15 +337,18 @@ func residentChildArgs(args Args, parentProvider string, spec subagents.Resident
 	next.Orchestrate = false
 	next.ResidentChild = true
 	next.residentCodemode = toolListContains(spec.Tools, "codemode") && codemodeChildTools(spec.Tools)
-	// An explicit CLI key belongs to the provider that resolved the parent.
-	// A child can select another provider, but it must resolve that provider's
-	// own credential rather than forwarding or persisting the parent's key.
+	next.Provider = spec.Provider
+	next.BaseURL, next.InsecureTLS = spec.BaseURL, spec.InsecureTLS
+	// Only their owner's children get the launch settings. The key never
+	// leaves the base URL and TLS exception given with it, whatever the spec
+	// recorded.
 	if canonicalProvider(parentProvider) != canonicalProvider(spec.Provider) {
 		next.APIKey = ""
+	} else if args.APIKey != "" {
+		next.BaseURL, next.InsecureTLS = args.BaseURL, args.InsecureTLS
 	}
-	next.Provider = spec.Provider
-	next.BaseURL = spec.BaseURL
-	next.InsecureTLS = spec.InsecureTLS
+	// These fields now describe the child's own route.
+	next.launchOwner = canonicalProvider(spec.Provider)
 	next.Model = spec.Model
 	next.inheritedModel = spec.InheritedModel
 	next.Reasoning = spec.Reasoning

@@ -406,8 +406,8 @@ func (rt *subagentRuntime) buildResidentChildSpec(_ context.Context, request too
 		// declared them. Never carry a parent route into an explicitly
 		// selected provider: Resolve must use that provider's own settings.
 		baseURL, insecureTLS = "", false
-		// The launch key never travels without the endpoint given with it.
-		if rt.args.BaseURL != "" && canonicalProvider(providerID) == canonicalProvider(rt.credentialProvider) {
+		// The owner of the launch settings gets them back.
+		if canonicalProvider(providerID) == canonicalProvider(rt.credentialProvider) {
 			baseURL, insecureTLS = rt.args.BaseURL, rt.args.InsecureTLS
 		}
 	}

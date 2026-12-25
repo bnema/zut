@@ -178,7 +178,8 @@ type sessionAssembly struct {
 	sess       *core.Session
 	// requested is the transcript the launch asked for and did not open.
 	requested string
-	// launchProvider is the provider the launch key and base URL belong to.
+	// launchProvider is args.launchOwner: written once during assembly, so it
+	// is read without a lock.
 	launchProvider string
 	// providerUnchosen records that no flag, setting or transcript named a
 	// provider, so a login after launch decides it.
@@ -252,9 +253,7 @@ func (a *sessionAssembly) build(ctx context.Context, spec session.CreateSpec) er
 		}
 	}
 	a.provider, a.model = a.r.Provider, a.r.Model
-	if a.launchProvider == "" {
-		a.launchProvider = a.r.Provider
-	}
+	a.launchProvider = a.args.launchOwner
 	timer.phase("auth manager")
 
 	a.attachQuestionAsker(a.r.ToolRegistry)
@@ -340,6 +339,11 @@ func (a *sessionAssembly) build(ctx context.Context, spec session.CreateSpec) er
 // its own provider and model, which count when the saved default is unusable,
 // unless --provider names another.
 func (a *sessionAssembly) resolveLaunch(ctx context.Context, spec session.CreateSpec) (Resolved, error) {
+	// The launch key, base URL and TLS exception belong to --provider, else to
+	// the saved default, even an unknown one, else to anthropic: never to a
+	// transcript's provider or an automatic fallback. Every later resolution
+	// inherits the owner and never reassigns it.
+	a.args.launchOwner = firstNonEmpty(effectiveCatalogProvider(a.args.Provider), "anthropic")
 	args := syncDaemonCatalog(a.args)
 	providerName, model := a.storedSelection(ctx, spec)
 	a.providerUnchosen = providerName == "" && effectiveCatalogProvider(a.args.Provider) == ""
@@ -350,13 +354,6 @@ func (a *sessionAssembly) resolveLaunch(ctx context.Context, spec session.Create
 		}
 		next := a.args
 		next.Provider, next.Model = providerName, firstNonEmpty(strings.TrimSpace(a.args.Model), model)
-		// A launch key or base URL belongs to the saved default provider, even
-		// an unknown one: only --provider assigns it to another.
-		owner := firstNonEmpty(effectiveCatalogProvider(""), "anthropic")
-		if owner != canonicalProvider(providerName) {
-			next.APIKey, next.BaseURL = "", ""
-			a.launchProvider = owner
-		}
 		stored, err := resolve(syncDaemonCatalog(next), false, a.timer)
 		if err != nil || stored.HasCredential() {
 			return stored, err
@@ -421,15 +418,11 @@ func (a *sessionAssembly) transcriptSelection(ctx context.Context, spec session.
 }
 
 // argsFor returns the launch args aimed at providerName and model; an empty
-// one keeps the launch value. The launch key and base URL stay with the
-// provider they were given for.
+// one keeps the launch value.
 func (a *sessionAssembly) argsFor(providerName, model string) Args {
 	next := a.args
 	if providerName != "" {
 		next.Provider = providerName
-		if canonicalProvider(providerName) != a.launchProvider {
-			next.APIKey, next.BaseURL = "", ""
-		}
 	}
 	if model != "" {
 		next.Model = model
@@ -843,6 +836,11 @@ func (a *sessionAssembly) buildFor(ctx context.Context, providerOverride, modelO
 	next := a.argsFor(providerOverride, modelOverride)
 	next.strictModel = strict
 	if rescue {
+		// The TLS exception was given for the endpoint in use at launch: keep
+		// it only when dropping --base-url leaves that endpoint.
+		if next.BaseURL != "" && next.BaseURL != provider.CustomProviders()[canonicalProvider(next.Provider)].BaseURL {
+			next.InsecureTLS = false
+		}
 		next.APIKey, next.BaseURL = "", ""
 	}
 	resolved, err := Resolve(syncDaemonCatalog(next), true)
