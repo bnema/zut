@@ -143,6 +143,14 @@ func TestOwnEndpointNeedsNoKey(t *testing.T) {
 	}
 }
 
+func TestIsOfficialURL(t *testing.T) {
+	require.True(t, isOfficialURL("anthropic", "https://api.anthropic.com/v1"))
+	require.True(t, isOfficialURL("openai", "https://api.openai.com:443"))
+	for _, url := range []string{"", "://bad", "api.groq.com", "http://localhost:9", "https://api.groq.com.example.test"} {
+		require.False(t, isOfficialURL("groq", url), url)
+	}
+}
+
 // A sub-agent receives its parent's resolved URL as --base-url.
 func TestOfficialURLNeedsKey(t *testing.T) {
 	for _, tc := range []struct{ name, provider, model, url string }{
@@ -152,6 +160,10 @@ func TestOfficialURLNeedsKey(t *testing.T) {
 		{"opencode sibling v1", "opencode", "", "https://opencode.ai/zen/v1/"},
 		{"opencode-go", "opencode-go", "", provider.OpenCodeGoDefaultBaseURL},
 		{"copilot account host", "github-copilot", "", "https://api.business.githubcopilot.com"},
+		{"mistral other path", "mistral", "", "https://api.mistral.ai/v1"},
+		{"deepseek other path", "deepseek", "", "https://api.deepseek.com/v1"},
+		{"host case", "groq", "llama-3.3-70b-versatile", "https://API.Groq.com/openai/v1"},
+		{"bedrock other region", "amazon-bedrock", "", "https://bedrock-runtime.ap-south-1.amazonaws.com"},
 	} {
 		model := func(t *testing.T) string {
 			if tc.model != "" {

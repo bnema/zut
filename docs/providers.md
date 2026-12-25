@@ -25,7 +25,7 @@ A missing credential is an error, except on your own endpoint:
 - A built-in provider whose request URL is a `baseUrl` from `models.json`. A provider-level `baseUrl` does not move a catalog model that has its own URL unless `models.json` also lists that model; overriding other fields of a model does not waive the key.
 - A `--base-url` override of a built-in provider whose selected model has a base URL in zut's catalog or `models.json`.
 
-A built-in hosted provider's official URL does not waive the key, whether it comes from `models.json` or `--base-url`.
+A URL on a built-in hosted provider's official host does not waive the key, whether it comes from `models.json` or `--base-url`.
 
 ### Command-backed API keys
 

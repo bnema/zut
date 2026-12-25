@@ -1925,25 +1925,43 @@ func isOwnEndpoint(in endpointInput) bool {
 	return in.model.BaseURL == provider.UserModelBaseURL(in.provider, in.model.ID)
 }
 
-// isOfficialURL reports whether baseURL is one of the built-in provider's own
-// hosted endpoints.
+// defaultHosts are official hosts that the static catalog does not list.
+var defaultHosts = map[string]string{
+	"anthropic":                 "api.anthropic.com",
+	"openai":                    "api.openai.com",
+	"openai-codex":              "chatgpt.com",
+	"openai-responses":          "api.openai.com",
+	provider.ProviderOpenCodeGo: urlHost(provider.OpenCodeGoDefaultBaseURL),
+}
+
+// isOfficialURL reports whether baseURL is on one of the built-in provider's
+// own hosts, whatever its path.
 func isOfficialURL(providerName, baseURL string) bool {
-	baseURL = strings.TrimRight(baseURL, "/")
-	switch providerName {
-	case provider.ProviderOpenCodeGo:
-		// Its models are discovered; the static catalog has none.
-		if baseURL == provider.OpenCodeGoDefaultBaseURL {
-			return true
-		}
-	case provider.ProviderGitHubCopilot:
-		// The host depends on the account's plan.
-		if u, err := url.Parse(baseURL); err == nil && strings.HasSuffix(u.Hostname(), ".githubcopilot.com") {
-			return true
-		}
+	host := urlHost(baseURL)
+	switch {
+	case providerName == "google-vertex":
+		return true // its client ignores base URLs
+	case host == "":
+		return false
+	case providerName == provider.ProviderGitHubCopilot && strings.HasSuffix(host, ".githubcopilot.com"):
+		return true // depends on the account's plan
+	case providerName == "amazon-bedrock" && strings.HasPrefix(host, "bedrock-runtime.") && strings.HasSuffix(host, ".amazonaws.com"):
+		return true // any region
+	case host == defaultHosts[providerName]:
+		return true
 	}
 	return slices.ContainsFunc(provider.Catalog, func(m provider.Model) bool {
-		return m.Provider == providerName && m.BaseURL != "" && strings.TrimRight(m.BaseURL, "/") == baseURL
+		return m.Provider == providerName && urlHost(m.BaseURL) == host
 	})
+}
+
+// urlHost returns the lower-case host of rawURL, or "".
+func urlHost(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
 }
 
 // resolveEndpoint picks the base URL and keyless handling for a resolved
