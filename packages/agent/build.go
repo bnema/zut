@@ -332,7 +332,7 @@ func defaultModelForProvider(prov string) string {
 	case provider.ProviderXAI:
 		return "grok-4.5"
 	case provider.ProviderTogether:
-		return "Qwen/Qwen3-Coder-480B-A35B-Instruct"
+		return "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8"
 	case provider.ProviderHuggingFace:
 		return "moonshotai/Kimi-K2-Instruct"
 	case provider.ProviderOpenRouter:
@@ -568,6 +568,9 @@ func Resolve(args Args, requireCred bool) (Resolved, error) {
 	return resolve(args, requireCred, nil)
 }
 
+// errUnknownProvider reports a requested provider that zut does not have.
+var errUnknownProvider = errors.New("unknown provider")
+
 // resolve is Resolve with optional per-phase timing logs (nil logs nothing).
 func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error) {
 	timer.reset()
@@ -597,7 +600,7 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 	case isKnownProvider(provName):
 		ec = resolveEndpointCredential(context.Background(), provName, args.APIKey, argsGetenv(args))
 	case argProvider != "":
-		return Resolved{}, fmt.Errorf("unknown provider %q", args.Provider)
+		return Resolved{}, fmt.Errorf("%w %q", errUnknownProvider, args.Provider)
 	default:
 		providerErr = fmt.Errorf("unknown provider %q; pick another with /model", provName)
 		ec.err = providerErr
@@ -626,7 +629,15 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 		return Resolved{}, err
 	}
 	if provName == provider.ProviderGitHubCopilot && credErr == nil {
-		restoreCopilotModel(model, cred)
+		if args.strictModel {
+			if err := checkCopilotModel(model, cred); err != nil {
+				return Resolved{}, err
+			}
+			// The account decides for Copilot, not zut's list.
+			args.strictModel = false
+		} else {
+			restoreCopilotModel(model, cred)
+		}
 	}
 	var resolvedModel provider.Model
 	var modelNotice string

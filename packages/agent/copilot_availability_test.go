@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/bnema/zut/packages/agent/config"
+	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/provider"
 )
 
@@ -64,7 +65,7 @@ func stubCopilotDiscovery(t *testing.T, fail bool) *int {
 
 func resetCopilotFlags() {
 	copilotRestoreMu.Lock()
-	clear(copilotMisses)
+	clear(copilotResults)
 	copilotRestoreMu.Unlock()
 	copilotAccountMu.Lock()
 	copilotForegroundSnapshot = false
@@ -115,8 +116,8 @@ func TestResolveCopilotDiscoveryIsThrottled(t *testing.T) {
 	if *calls != 1 {
 		t.Fatalf("discovery ran %d times within the retry interval", *calls)
 	}
-	// Once the interval elapsed, the same missing model is retried.
-	ageCopilotMisses()
+	// Once the interval elapsed, the discovery is retried.
+	ageCopilotResults()
 	if _, err := Resolve(Args{}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -168,16 +169,9 @@ func TestResolveExplicitCopilotModelRunsDiscovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if *calls != 2 {
-		t.Fatalf("missing model triggered %d discoveries, want 2", *calls)
-	}
-}
-
-func ageCopilotMisses() {
-	copilotRestoreMu.Lock()
-	defer copilotRestoreMu.Unlock()
-	for key, at := range copilotMisses {
-		copilotMisses[key] = at.Add(-copilotDiscoveryRetry)
+	// The successful discovery answers for other missing models too.
+	if *calls != 1 {
+		t.Fatalf("missing model triggered %d discoveries, want 1", *calls)
 	}
 }
 
@@ -188,5 +182,109 @@ func TestCopilotDefaultUsesSonnet5(t *testing.T) {
 	}
 	if _, err := provider.FindModel("github-copilot", id); err != nil {
 		t.Fatalf("Copilot default missing from catalog: %v", err)
+	}
+}
+
+// copilotSession opens a daemon session on a listed Copilot model.
+func copilotSession(t *testing.T) selectionSession {
+	t.Helper()
+	return openSelectionSession(t, session.CreateSpec{
+		Env:  []string{"COPILOT_GITHUB_TOKEN=synthetic-copilot-token"},
+		Args: []string{"--provider", "github-copilot", "--model", "claude-sonnet-5"},
+	})
+}
+
+func setupCopilotSelection(t *testing.T, fail bool) *int {
+	t.Helper()
+	selectionHome(t)
+	saveSelection(t, config.Config{Provider: provider.ProviderGitHubCopilot, Model: "claude-sonnet-5"})
+	return stubCopilotDiscovery(t, fail)
+}
+
+// accountLessModel is in zut's static list but not in the stubbed account.
+func accountLessModel(t *testing.T) string {
+	t.Helper()
+	for _, m := range provider.Catalog {
+		if m.Provider == provider.ProviderGitHubCopilot && m.ID != "claude-sonnet-5" {
+			return m.ID
+		}
+	}
+	t.Fatal("no other static Copilot model")
+	return ""
+}
+
+func TestSessionChecksCopilotAccountOnSelection(t *testing.T) {
+	calls := setupCopilotSelection(t, false)
+	static := accountLessModel(t)
+	s := copilotSession(t)
+	for _, id := range []string{static, "copilot-typo"} {
+		s.requireRefused(t, `model "`+id+`" is not available for your GitHub Copilot account; an administrator may need to enable it`,
+			func() error { return s.ctrl.SetModel(s.ctx, provider.ProviderGitHubCopilot, id) })
+	}
+	if *calls != 1 {
+		t.Fatalf("discoveries = %d, want one reused result", *calls)
+	}
+	ageCopilotResults()
+	if err := s.ctrl.SetModel(s.ctx, provider.ProviderGitHubCopilot, copilotNewModelID); err != nil {
+		t.Fatal(err)
+	}
+	if *calls != 2 {
+		t.Fatalf("discoveries = %d, want one per selection", *calls)
+	}
+}
+
+func TestSessionAcceptsCopilotModelWhenDiscoveryFails(t *testing.T) {
+	calls := setupCopilotSelection(t, true)
+	static := accountLessModel(t)
+	s := copilotSession(t)
+	for i, id := range []string{static, "copilot-unknown"} {
+		if err := s.ctrl.SetModel(s.ctx, provider.ProviderGitHubCopilot, id); err != nil {
+			t.Fatal(err)
+		}
+		if *calls != i+1 {
+			t.Fatalf("discoveries = %d after %d selections", *calls, i+1)
+		}
+	}
+}
+
+func TestSessionAcceptsUserDefinedCopilotModel(t *testing.T) {
+	calls := setupCopilotSelection(t, false)
+	writeCatalogFile(t, UserModelsPath(), `{"providers":{"github-copilot":{"models":[{"id":"mine"}]}}}`)
+	s := copilotSession(t)
+	if err := s.ctrl.SetModel(s.ctx, provider.ProviderGitHubCopilot, "mine"); err != nil {
+		t.Fatal(err)
+	}
+	if *calls != 0 {
+		t.Fatalf("discoveries = %d for a user-defined model", *calls)
+	}
+}
+
+func TestCopilotAccountResultsAreScopedByCredential(t *testing.T) {
+	preserveProviderCatalog(t)
+	previous := discoverCopilotFn
+	resetCopilotFlags()
+	t.Cleanup(func() { discoverCopilotFn = previous; resetCopilotFlags() })
+	calls := 0
+	discoverCopilotFn = func(_ context.Context, cred string) (provider.CopilotDiscovery, error) {
+		calls++
+		return provider.CopilotDiscovery{Available: []string{"model-of-" + cred}}, nil
+	}
+	for _, cred := range []string{"a", "b", "a", "b"} {
+		found, err := copilotAccount(cred, false)
+		if err != nil || len(found.Available) != 1 || found.Available[0] != "model-of-"+cred {
+			t.Fatalf("account %s: %v %v", cred, found.Available, err)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("discoveries = %d, want one per credential", calls)
+	}
+}
+
+func ageCopilotResults() {
+	copilotRestoreMu.Lock()
+	defer copilotRestoreMu.Unlock()
+	for key, result := range copilotResults {
+		result.at = result.at.Add(-copilotDiscoveryRetry)
+		copilotResults[key] = result
 	}
 }

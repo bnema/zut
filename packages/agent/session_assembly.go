@@ -383,6 +383,7 @@ func (a *sessionAssembly) openSession(ctx, life context.Context, spec session.Cr
 	// Without credentials, a normal launch still starts a fresh conversation.
 	// Do not arm pending restoration requests whose transcript was not opened.
 	a.fresh = a.args.NoSess || (ag == nil && a.args.Session == "" && !a.args.Continue && !a.args.Resume)
+	notice := a.r.ModelNotice
 	if !a.args.NoSess && ag != nil {
 		sess, fresh, err := openOrCreateSessionState(ctx, a.args, a.r, ag, a.version)
 		if err != nil {
@@ -394,9 +395,9 @@ func (a *sessionAssembly) openSession(ctx, life context.Context, spec session.Cr
 			candidate, err := applySessionResume(sess, ag, a.r.Provider, a.r.Model,
 				strings.TrimSpace(a.args.Provider) != "", strings.TrimSpace(a.args.Model) != "",
 				func(p, m string) (*core.Agent, string, string, error) {
-					ag, p, m, resolvedMethod, err := a.buildFor(life, p, m, false)
-					method = resolvedMethod
-					return ag, p, m, err
+					ag, r, err := a.buildFor(life, p, m, false, false)
+					method, notice = r.AuthMethod, r.ModelNotice
+					return ag, r.Provider, r.Model, err
 				})
 			if err != nil {
 				return err
@@ -413,6 +414,7 @@ func (a *sessionAssembly) openSession(ctx, life context.Context, spec session.Cr
 		a.requested = requestedTranscript(ctx, a.args, a.r.CWD)
 	}
 	a.timer.phase("session file open/resume", "fresh", a.fresh)
+	a.notifyModel(notice)
 	a.wireAgentPersist(ag, method)
 	a.next = ag
 	announceSession(a.extMgr, a.sess)
@@ -652,9 +654,11 @@ func (a *sessionAssembly) liveAuthMethod() string {
 }
 
 // buildFor resolves a fresh agent. rescue drops launch-time key/base-url
-// overrides exactly as runInteractive's buildAgentForRescue.
-func (a *sessionAssembly) buildFor(ctx context.Context, providerOverride, modelOverride string, rescue bool) (*core.Agent, string, string, string, error) {
+// overrides exactly as runInteractive's buildAgentForRescue. strict refuses a
+// model that is not listed for the provider.
+func (a *sessionAssembly) buildFor(ctx context.Context, providerOverride, modelOverride string, rescue, strict bool) (*core.Agent, Resolved, error) {
 	next := a.args
+	next.strictModel = strict
 	if rescue {
 		next.APIKey, next.BaseURL = "", ""
 	}
@@ -666,7 +670,7 @@ func (a *sessionAssembly) buildFor(ctx context.Context, providerOverride, modelO
 	}
 	resolved, err := Resolve(syncDaemonCatalog(next), true)
 	if err != nil {
-		return nil, "", "", "", err
+		return nil, Resolved{}, err
 	}
 	resolved.UseSandbox(a.sandbox)
 	a.runtime.SetProvider(resolved.Provider)
@@ -676,7 +680,23 @@ func (a *sessionAssembly) buildFor(ctx context.Context, providerOverride, modelO
 	a.runtime.SetFastMode(resolved.FastMode)
 	resolved.MergeExtensionTools(a.extAdapter)
 	a.prepareResolvedRegistry(resolved.ToolRegistry, resolved.WebSearchPolicy)
-	return a.wireAgentExt(ctx, resolved.newInteractiveAgent()), resolved.Provider, resolved.Model, resolved.AuthMethod, nil
+	return a.wireAgentExt(ctx, resolved.newInteractiveAgent()), resolved, nil
+}
+
+// selectionChanges reports whether the requested pair differs from the
+// session's current one; an empty part keeps the current value.
+func (a *sessionAssembly) selectionChanges(providerName, model string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	providerName = canonicalProvider(providerName)
+	return (providerName != "" && providerName != a.provider) || (model != "" && model != a.model)
+}
+
+// notifyModel tells the user what Resolve assumed about the session's model.
+func (a *sessionAssembly) notifyModel(notice string) {
+	if notice != "" {
+		a.bind.hooks().Notify("model", "warning", notice)
+	}
 }
 
 func (a *sessionAssembly) cleanup() {
@@ -844,18 +864,20 @@ func (b sessionAgentBuilder) BuildAgent() (*core.Agent, string, string, error) {
 	if staged != nil {
 		return staged, providerName, model, nil
 	}
-	ag, p, m, method, err := a.buildFor(context.Background(), "", "", false)
-	return a.wireAgentPersist(ag, method), p, m, err
+	ag, r, err := a.buildFor(context.Background(), "", "", false, false)
+	return a.wireAgentPersist(ag, r.AuthMethod), r.Provider, r.Model, err
 }
 
 func (b sessionAgentBuilder) BuildAgentFor(providerOverride, modelOverride string) (*core.Agent, string, string, error) {
-	ag, p, m, method, err := b.a.buildFor(context.Background(), providerOverride, modelOverride, false)
-	return b.a.wireAgentPersist(ag, method), p, m, err
+	strict := b.a.selectionChanges(providerOverride, modelOverride)
+	ag, r, err := b.a.buildFor(context.Background(), providerOverride, modelOverride, false, strict)
+	return b.a.wireAgentPersist(ag, r.AuthMethod), r.Provider, r.Model, err
 }
 
 func (b sessionAgentBuilder) BuildAgentForRescue(providerOverride, modelOverride string) (*core.Agent, string, string, error) {
-	ag, p, m, method, err := b.a.buildFor(context.Background(), providerOverride, modelOverride, true)
-	return b.a.wireAgentPersist(ag, method), p, m, err
+	strict := b.a.selectionChanges(providerOverride, modelOverride)
+	ag, r, err := b.a.buildFor(context.Background(), providerOverride, modelOverride, true, strict)
+	return b.a.wireAgentPersist(ag, r.AuthMethod), r.Provider, r.Model, err
 }
 
 // sessionFileStore implements session.SessionStore over the open core.Session.
@@ -1016,10 +1038,11 @@ func (s sessionFileStore) LoadSession(path string) (loadErr error) {
 			loadErr = joinSessionCloseError(loadErr, candidate.session)
 		}
 	}()
+	notice := ""
 	build := func(p, m string) (*core.Agent, string, string, error) {
-		ag, p, m, resolvedMethod, err := a.buildFor(context.Background(), p, m, false)
-		method = resolvedMethod
-		return ag, p, m, err
+		ag, r, err := a.buildFor(context.Background(), p, m, false, false)
+		method, notice = r.AuthMethod, r.ModelNotice
+		return ag, r.Provider, r.Model, err
 	}
 	if workspaceChanged {
 		candidate, err = prepareSessionResumeForWorkspace(path, current, currentProvider, currentModel, build)
@@ -1059,6 +1082,7 @@ func (s sessionFileStore) LoadSession(path string) (loadErr error) {
 	committed = true
 	a.mu.Unlock()
 	a.wireAgentPersist(candidate.agent, method)
+	a.notifyModel(notice)
 	if candidate.agent != current {
 		closeAgentLSP(current)
 	}
@@ -1162,11 +1186,16 @@ func (s sessionFileStore) ChangeCWD(path string) error {
 		return errors.New("no agent running; log in first")
 	}
 	rollback := a.stageWorkspace(absPath, true)
-	newAg, newProvider, newModel, method, err := a.buildFor(context.Background(), "", "", false)
+	// Keep the running model: the launch flags or config.json may name another.
+	a.mu.Lock()
+	providerName, model := a.provider, a.model
+	a.mu.Unlock()
+	newAg, r, err := a.buildFor(context.Background(), providerName, model, false, false)
 	if err != nil {
 		rollback()
 		return fmt.Errorf("rebuild agent: %w", err)
 	}
+	newProvider, newModel, method := r.Provider, r.Model, r.AuthMethod
 	var newSess *core.Session
 	if !a.args.NoSess {
 		root := agentSessionsRoot(config.ZutHome(), a.args)

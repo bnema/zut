@@ -63,8 +63,13 @@ func TestResolveNeverReplacesRequestedModel(t *testing.T) {
 			require.Contains(t, r.ModelNotice, "sent as is")
 
 			_, err = Resolve(Args{APIKey: selectionKey, strictModel: true}, true)
-			require.ErrorContains(t, err, tc.model)
-			require.ErrorContains(t, err, tc.provider)
+			if tc.provider == provider.ProviderGitHubCopilot {
+				// Without an account answer, GitHub decides.
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.model)
+				require.ErrorContains(t, err, tc.provider)
+			}
 			require.Equal(t, before, configBytes(t))
 
 			before = saveSelection(t, config.Config{Provider: tc.provider})

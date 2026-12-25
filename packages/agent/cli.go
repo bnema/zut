@@ -302,6 +302,9 @@ func prepareSessionResumeWithOptions(path string, current *core.Agent, currentPr
 		if rebuilt != current {
 			closeAgentLSP(rebuilt)
 		}
+		if errors.Is(err, errUnknownProvider) {
+			err = fmt.Errorf("%w; resume with --provider and --model to choose another one", err)
+		}
 		return sessionResumeCandidate{}, fmt.Errorf("rebuild agent for session provider %q/model %q: %w", resumeProvider, resumeModel, err)
 	}
 	if rebuilt == nil {

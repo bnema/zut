@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,10 +23,10 @@ var (
 	discoverCopilotFn    = provider.DiscoverCopilotModels
 	modelCatalogMu       sync.Mutex
 	// copilotRestoreMu serializes the synchronous discoveries so concurrent
-	// resolutions share one result. It guards copilotMisses, the time of the
-	// last discovery that left a (credential, model) pair unresolved.
+	// resolutions share one result. It guards copilotResults, the last
+	// discovery of each credential, keyed by its hash.
 	copilotRestoreMu sync.Mutex
-	copilotMisses    = map[string]time.Time{}
+	copilotResults   = map[string]copilotResult{}
 	// copilotAccountMu orders snapshot writes between the startup restore and
 	// the background refresh. copilotForegroundSnapshot, guarded by it, marks a
 	// snapshot loaded with the credential resolution found (commands executed,
@@ -35,9 +36,14 @@ var (
 	copilotForegroundSnapshot bool
 )
 
-// copilotDiscoveryRetry is how long a still-missing Copilot model is not
-// looked up again.
+// copilotDiscoveryRetry is how long one account discovery is reused.
 const copilotDiscoveryRetry = 30 * time.Second
+
+type copilotResult struct {
+	at    time.Time
+	found provider.CopilotDiscovery
+	err   error
+}
 
 // catalogFileStamp identifies one version of a catalog file.
 type catalogFileStamp struct {
@@ -383,37 +389,54 @@ func refreshCopilotModelAvailability() {
 	applyCopilotSnapshot(false, found.Available, found.Models)
 }
 
+// copilotAccount returns what the account of cred can use, reusing a recent
+// discovery. reuseFailure also reuses a recent failure instead of retrying.
+func copilotAccount(cred string, reuseFailure bool) (provider.CopilotDiscovery, error) {
+	copilotRestoreMu.Lock()
+	defer copilotRestoreMu.Unlock()
+	key := credentialScope(cred)
+	if last, ok := copilotResults[key]; ok && time.Since(last.at) < copilotDiscoveryRetry && (last.err == nil || reuseFailure) {
+		return last.found, last.err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	found, err := discoverCopilotFn(ctx, cred)
+	copilotResults[key] = copilotResult{at: time.Now(), found: found, err: err}
+	return found, err
+}
+
 // restoreCopilotModel makes an account-discovered Copilot model, saved or
 // requested, resolvable before any background refresh. It uses the credential
-// that resolution already found. A model that stays missing is not looked up
-// again for copilotDiscoveryRetry. A failed discovery keeps the previous
+// that resolution already found. A failed discovery keeps the previous
 // snapshot.
 func restoreCopilotModel(model, cred string) {
 	if strings.TrimSpace(model) == "" || cred == "" {
 		return
 	}
-	missing := func() bool {
-		_, err := provider.FindModel(provider.ProviderGitHubCopilot, model)
-		return err != nil
-	}
-	if !missing() {
+	if _, err := provider.FindModel(provider.ProviderGitHubCopilot, model); err == nil {
 		return
 	}
-	copilotRestoreMu.Lock()
-	defer copilotRestoreMu.Unlock()
-	key := credentialScope(cred) + "\x00" + model
-	if !missing() || time.Since(copilotMisses[key]) < copilotDiscoveryRetry {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	found, err := discoverCopilotFn(ctx, cred)
-	if err == nil {
+	if found, err := copilotAccount(cred, true); err == nil {
 		applyCopilotSnapshot(true, found.Available, found.Models)
 	}
-	if missing() {
-		copilotMisses[key] = time.Now()
+}
+
+// checkCopilotModel rejects a selected model that the account of cred does not
+// offer, which zut's static list cannot tell. Models from models.json are not
+// checked, and a failed discovery leaves the decision to GitHub.
+func checkCopilotModel(model, cred string) error {
+	if m, err := provider.FindModel(provider.ProviderGitHubCopilot, model); err == nil && m.Source == "user" {
+		return nil
 	}
+	found, err := copilotAccount(cred, false)
+	if err != nil {
+		return nil
+	}
+	applyCopilotSnapshot(true, found.Available, found.Models)
+	if !slices.Contains(found.Available, model) {
+		return fmt.Errorf("model %q is not available for your GitHub Copilot account; an administrator may need to enable it", model)
+	}
+	return nil
 }
 
 // applyCopilotSnapshot publishes a Copilot account snapshot. A nil ids slice
