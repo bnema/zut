@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -702,11 +703,7 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 		return Resolved{}, providerErr
 	}
 	if credErr != nil && requireCred {
-		hint := "pass --api-key"
-		if name := envVarName(provName); name != "" {
-			hint = "set " + name + ", " + hint
-		}
-		return Resolved{}, fmt.Errorf("%w; %s, or run `zut` and /login", credErr, hint)
+		return Resolved{}, fmt.Errorf("%w; %s", credErr, credentialHint(provName))
 	}
 
 	timer.phase("resolve: model selection", "model", model)
@@ -1802,12 +1799,23 @@ func kimiCodeHeaders() map[string]string {
 	}
 }
 
-// envVarName names the variable resolveCredentialFullEnv reads for provider,
-// or "" when the environment cannot supply its credential.
+// credentialHint tells how to supply the missing credential of providerName.
+func credentialHint(providerName string) string {
+	const login = "run `zut` and /login"
+	switch providerName {
+	case "openai-codex":
+		// Subscription login only.
+		return login
+	case "google-vertex", provider.LlamaCPPProviderID:
+		// Vertex ignores --api-key, and llama.cpp needs a URL.
+		return "set " + envVarName(providerName) + ", or " + login
+	}
+	return "set " + envVarName(providerName) + ", pass --api-key, or " + login
+}
+
+// envVarName names the variables resolveCredentialFullEnv reads for provider.
 func envVarName(provider string) string {
 	switch provider {
-	case "openai-codex":
-		return ""
 	case "openai-responses":
 		return "OPENAI_API_KEY"
 	case "google":
@@ -1829,7 +1837,7 @@ func envVarName(provider string) string {
 	case "amazon-bedrock":
 		return "AWS_PROFILE, AWS_ACCESS_KEY_ID or AWS_BEARER_TOKEN_BEDROCK"
 	case "google-vertex":
-		return "GOOGLE_CLOUD_API_KEY"
+		return "GOOGLE_CLOUD_API_KEY or GOOGLE_APPLICATION_CREDENTIALS"
 	case "azure-openai-responses":
 		return "AZURE_OPENAI_API_KEY"
 	default:
@@ -1904,12 +1912,38 @@ func isOwnEndpoint(in endpointInput) bool {
 	switch {
 	case in.provider == provider.ProviderOllama || in.provider == provider.LlamaCPPProviderID:
 		return true
-	case !isBuiltinProvider(in.provider) || in.baseURL != "":
+	case !isBuiltinProvider(in.provider):
+		return true
+	case isOfficialURL(in.provider, firstNonEmpty(in.baseURL, in.model.BaseURL)):
+		// Also what a sub-agent gets as --base-url from its parent.
+		return false
+	case in.baseURL != "":
 		return true
 	case in.custom != nil && in.model.BaseURL == in.custom.BaseURL:
 		return true
 	}
 	return in.model.BaseURL == provider.UserModelBaseURL(in.provider, in.model.ID)
+}
+
+// isOfficialURL reports whether baseURL is one of the built-in provider's own
+// hosted endpoints.
+func isOfficialURL(providerName, baseURL string) bool {
+	baseURL = strings.TrimRight(baseURL, "/")
+	switch providerName {
+	case provider.ProviderOpenCodeGo:
+		// Its models are discovered; the static catalog has none.
+		if baseURL == provider.OpenCodeGoDefaultBaseURL {
+			return true
+		}
+	case provider.ProviderGitHubCopilot:
+		// The host depends on the account's plan.
+		if u, err := url.Parse(baseURL); err == nil && strings.HasSuffix(u.Hostname(), ".githubcopilot.com") {
+			return true
+		}
+	}
+	return slices.ContainsFunc(provider.Catalog, func(m provider.Model) bool {
+		return m.Provider == providerName && m.BaseURL != "" && strings.TrimRight(m.BaseURL, "/") == baseURL
+	})
 }
 
 // resolveEndpoint picks the base URL and keyless handling for a resolved
@@ -1939,10 +1973,13 @@ func resolveEndpoint(ctx context.Context, in endpointInput, ec *endpointCredenti
 		if configErr != nil {
 			return endpointResult{}, configErr
 		}
-		var baseErr error
-		out.baseURL, baseErr = provider.LlamaCPPInferenceURL(managementURL)
-		if baseErr != nil {
-			return endpointResult{}, baseErr
+		// Unconfigured, the lookup error says more than a URL error.
+		if managementURL != "" || ec.err == nil {
+			var baseErr error
+			out.baseURL, baseErr = provider.LlamaCPPInferenceURL(managementURL)
+			if baseErr != nil {
+				return endpointResult{}, baseErr
+			}
 		}
 	}
 

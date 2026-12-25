@@ -159,7 +159,7 @@ func resolveCredentialFullEnv(ctx context.Context, provider, explicit string, co
 	// normalizeCustomProviderEnvVar fallback below already maps
 	// provider "ollama" to OLLAMA_API_KEY before auth.json.
 	case "llama.cpp":
-		baseURL, apiKey, resolveErr := resolveLlamaCPPConfig(ctx, commandMode)
+		baseURL, apiKey, resolveErr := resolveLlamaCPPConfigEnv(ctx, commandMode, getenv)
 		if resolveErr != nil {
 			return "", "", "", resolveErr
 		}

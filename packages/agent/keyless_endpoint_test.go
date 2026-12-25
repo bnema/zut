@@ -19,7 +19,11 @@ func noCredentialEnv(t *testing.T) {
 		"DEEPSEEK_API_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY", "HF_TOKEN", "HUGGINGFACE_API_KEY",
 		"COPILOT_GITHUB_TOKEN", "GITHUB_COPILOT_TOKEN", "GITHUB_COPILOT_API_KEY",
 		"AWS_ACCESS_KEY_ID", "AWS_PROFILE", "AWS_BEARER_TOKEN_BEDROCK", "AMAZON_BEDROCK_API_KEY",
-		"OPENAI_API_KEY", "OLLAMA_API_KEY", "LAB_API_KEY",
+		"OPENAI_API_KEY", "OLLAMA_API_KEY", "LAB_API_KEY", "OPENCODE_API_KEY",
+		"LLAMA_BASE_URL", "LLAMA_API_KEY", "LLAMA.CPP_API_KEY",
+		"GOOGLE_CLOUD_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_VERTEX_API_KEY", "OPENAI_CODEX_API_KEY",
+		// Where the gcloud default credentials file is looked up on Windows.
+		"APPDATA",
 	} {
 		t.Setenv(name, "")
 	}
@@ -135,6 +139,88 @@ func TestOwnEndpointNeedsNoKey(t *testing.T) {
 			require.Equal(t, tc.credential, r.Credential)
 			_, err = Resolve(tc.args, true)
 			require.Equal(t, tc.keyless, err == nil, "err: %v", err)
+		})
+	}
+}
+
+// A sub-agent receives its parent's resolved URL as --base-url.
+func TestOfficialURLNeedsKey(t *testing.T) {
+	for _, tc := range []struct{ name, provider, model, url string }{
+		{"groq", "groq", "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1"},
+		{"trailing slash", "groq", "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1/"},
+		{"opencode sibling", "opencode", "", "https://opencode.ai/zen"},
+		{"opencode sibling v1", "opencode", "", "https://opencode.ai/zen/v1/"},
+		{"opencode-go", "opencode-go", "", provider.OpenCodeGoDefaultBaseURL},
+		{"copilot account host", "github-copilot", "", "https://api.business.githubcopilot.com"},
+	} {
+		model := func(t *testing.T) string {
+			if tc.model != "" {
+				return tc.model
+			}
+			if tc.provider == "opencode-go" {
+				return defaultModelForProvider(tc.provider)
+			}
+			return catalogModelWithURL(t, tc.provider)
+		}
+		t.Run(tc.name+"/--base-url", func(t *testing.T) {
+			noCredentialEnv(t)
+			args := Args{Provider: tc.provider, Model: model(t), BaseURL: tc.url}
+			r, err := Resolve(args, false)
+			require.NoError(t, err)
+			require.False(t, r.HasCredential())
+			require.Empty(t, r.Credential)
+			_, err = Resolve(args, true)
+			require.ErrorContains(t, err, "no credential for "+tc.provider)
+
+			args.APIKey = selectionKey
+			r, err = Resolve(args, true)
+			require.NoError(t, err)
+			require.Equal(t, selectionKey, r.Credential)
+		})
+		t.Run(tc.name+"/models.json", func(t *testing.T) {
+			noCredentialEnv(t)
+			require.NoError(t, config.Save(config.Config{}))
+			id := model(t)
+			loadTestModelsJSON(t, `{"providers":{"`+tc.provider+`":{"models":[{"id":"`+id+`","baseUrl":"`+tc.url+`"}]}}}`)
+			_, err := Resolve(Args{Provider: tc.provider, Model: id}, true)
+			require.ErrorContains(t, err, "no credential for "+tc.provider)
+		})
+	}
+}
+
+func TestLlamaCPPCredential(t *testing.T) {
+	t.Run("session env", func(t *testing.T) {
+		noCredentialEnv(t)
+		r, err := Resolve(Args{Provider: "llama.cpp", Model: "local", Env: []string{"LLAMA_BASE_URL=http://127.0.0.1:9"}}, true)
+		require.NoError(t, err)
+		require.Equal(t, "local", r.Credential)
+		require.Equal(t, "http://127.0.0.1:9/v1", r.BaseURL)
+	})
+	t.Run("unconfigured", func(t *testing.T) {
+		noCredentialEnv(t)
+		args := Args{Provider: "llama.cpp", Model: "local"}
+		r, err := Resolve(args, false)
+		require.NoError(t, err)
+		require.False(t, r.HasCredential())
+		_, err = Resolve(args, true)
+		require.ErrorContains(t, err, "no credential for llama.cpp; set LLAMA_BASE_URL, or run `zut` and /login")
+		// The session still opens, to /login.
+		s := openSelectionSession(t, session.CreateSpec{Args: []string{"--provider", "llama.cpp", "--model", "local"}})
+		require.Equal(t, "llama.cpp", s.ctrl.Info().Provider)
+	})
+}
+
+func TestCredentialHint(t *testing.T) {
+	for _, tc := range []struct{ provider, model, want string }{
+		{"google-vertex", "", "set GOOGLE_CLOUD_API_KEY or GOOGLE_APPLICATION_CREDENTIALS, or run `zut` and /login"},
+		{"openai-codex", "", "no credential for openai-codex; run `zut` and /login"},
+		{"llama.cpp", "local", "set LLAMA_BASE_URL, or run `zut` and /login"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			noCredentialEnv(t)
+			_, err := Resolve(Args{Provider: tc.provider, Model: tc.model}, true)
+			require.ErrorContains(t, err, tc.want)
+			require.NotContains(t, err.Error(), "--api-key")
 		})
 	}
 }
