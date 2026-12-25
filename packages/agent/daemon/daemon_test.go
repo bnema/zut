@@ -634,7 +634,7 @@ func TestCloseNotifiesEverySubscriber(t *testing.T) {
 }
 
 func TestClearArgsKeepsTerminator(t *testing.T) {
-	got := clearArgs([]string{"-c", "-r", "abc", "--model", "x", "--", "--provider"}, session.Info{Model: "m"})
+	got := clearArgs([]string{"-c", "-r", "abc", "--model", "x", "--", "--provider"}, session.Info{Model: "m"}, nil)
 	if strings.Join(got, " ") != "--model m -- --provider" {
 		t.Fatalf("clearArgs = %q", got)
 	}

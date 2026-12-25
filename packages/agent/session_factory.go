@@ -275,6 +275,12 @@ func (h *factoryHandle) Reconciled() <-chan struct{} { return h.reconciled }
 // RequestedTranscript implements daemon.TranscriptRequester.
 func (h *factoryHandle) RequestedTranscript() string { return h.requested }
 
+// OwnsLaunchKey implements daemon.LaunchKeyOwner. The owner is settled while
+// the session is assembled.
+func (h *factoryHandle) OwnsLaunchKey(providerName string) bool {
+	return h.store != nil && canonicalProvider(providerName) == canonicalProvider(h.store.a.launchProvider)
+}
+
 // TranscriptOpened implements daemon.LateTranscriptSource.
 func (h *factoryHandle) TranscriptOpened() <-chan struct{} { return h.lateOpened }
 

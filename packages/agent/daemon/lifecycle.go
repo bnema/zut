@@ -279,6 +279,13 @@ type Reconciler interface {
 	Reconciled() <-chan struct{}
 }
 
+// LaunchKeyOwner is optionally implemented by session handles that know which
+// provider the launch --api-key, --base-url and --insecure were given for.
+type LaunchKeyOwner interface {
+	// OwnsLaunchKey reports whether providerName is that provider.
+	OwnsLaunchKey(providerName string) bool
+}
+
 // LateTranscriptSource is optionally implemented by session handles that may
 // open their transcript after they are registered, such as a launch without
 // credentials.
@@ -703,7 +710,7 @@ func (d *Daemon) clear(c *client, id session.ID) (session.Info, error) {
 	if cwd == "" {
 		cwd = e.spec.CWD
 	}
-	spec := session.CreateSpec{CWD: cwd, Env: e.spec.Env, Args: clearArgs(e.spec.Args, old), Headless: e.spec.Headless, Zutfile: e.spec.Zutfile.WithoutPre(), NoAdvisor: e.spec.NoAdvisor, Jail: liveJail(old, e.spec.Jail)}
+	spec := session.CreateSpec{CWD: cwd, Env: e.spec.Env, Args: clearArgs(e.spec.Args, old, e.h), Headless: e.spec.Headless, Zutfile: e.spec.Zutfile.WithoutPre(), NoAdvisor: e.spec.NoAdvisor, Jail: liveJail(old, e.spec.Jail)}
 	info, err := d.createLocked(spec)
 	if err != nil {
 		return session.Info{}, err
@@ -761,7 +768,7 @@ func (d *Daemon) forkSpec(spec session.CreateSpec) (session.CreateSpec, error) {
 	if spec.CWD == "" {
 		spec.CWD = parent.spec.CWD
 	}
-	spec.Args = clearArgs(parent.spec.Args, info)
+	spec.Args = clearArgs(parent.spec.Args, info, parent.h)
 	spec.Env = append([]string(nil), parent.spec.Env...)
 	spec.Zutfile = parent.spec.Zutfile.WithoutPre()
 	// NoAdvisor only narrows: a fork keeps the client's opt-out and the
@@ -807,9 +814,44 @@ func normParentPath(p string) string {
 	return filepath.Clean(p)
 }
 
+// keepsLaunchKey reports whether the launch key and endpoint of args belong to
+// providerName. A handle that does not know the owner keeps them unless args
+// name another provider.
+func keepsLaunchKey(args []string, providerName string, h session.Handle) bool {
+	if owner, ok := h.(LaunchKeyOwner); ok {
+		return owner.OwnsLaunchKey(providerName)
+	}
+	named := ""
+	for i := 0; i < len(args) && args[i] != "--"; i++ {
+		switch {
+		case args[i] == "--provider" && i+1 < len(args):
+			named = args[i+1]
+			i++
+		case takesValue(args[i]):
+			i++
+		}
+	}
+	return named == "" || strings.EqualFold(strings.TrimSpace(named), providerName)
+}
+
+// takesValue reports whether the launch flag consumes the next argument,
+// whatever it looks like.
+func takesValue(flag string) bool {
+	switch flag {
+	case "--provider", "--model", "--reasoning", "--session", "--api-key", "--base-url",
+		"--system-prompt", "--append-system-prompt", "--ext", "-e", "--temperature",
+		"--stats", "--cwd", "--tools", "--max-steps":
+		return true
+	}
+	return false
+}
+
 // clearArgs drops resume/session selection and model flags from the launch
-// args and appends the session's current provider/model/reasoning.
-func clearArgs(args []string, info session.Info) []string {
+// args and appends the session's current provider/model/reasoning. The launch
+// key, endpoint and TLS setting stay only with the provider they were given
+// for.
+func clearArgs(args []string, info session.Info, h session.Handle) []string {
+	keepKey := keepsLaunchKey(args, info.Provider, h)
 	out := make([]string, 0, len(args)+6)
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -824,12 +866,26 @@ func clearArgs(args []string, info session.Info) []string {
 		case "--session", "--provider", "--model", "--reasoning":
 			i++
 			continue
+		case "--api-key", "--base-url":
+			if !keepKey {
+				i++
+				continue
+			}
+		case "--insecure":
+			if !keepKey {
+				continue
+			}
 		case "--":
 			out = append(out, args[i:]...)
 			i = len(args)
 			continue
 		}
 		out = append(out, a)
+		// A value is copied as is, even one that reads as a flag.
+		if takesValue(a) && i+1 < len(args) {
+			i++
+			out = append(out, args[i])
+		}
 	}
 	var over []string
 	if info.Provider != "" {
@@ -842,9 +898,12 @@ func clearArgs(args []string, info session.Info) []string {
 		over = append(over, "--reasoning", info.Reasoning)
 	}
 	// Overrides go before a "--" terminator so they stay flags.
-	for i, a := range out {
-		if a == "--" {
+	for i := 0; i < len(out); i++ {
+		if out[i] == "--" {
 			return append(append(append([]string{}, out[:i]...), over...), out[i:]...)
+		}
+		if takesValue(out[i]) {
+			i++
 		}
 	}
 	return append(out, over...)
