@@ -1020,6 +1020,8 @@ func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult)
 		i.resetSessionNoticesLocked()
 		i.statusOK = "switched to session " + string(res.id)
 		i.hydrateLocked(res.snap)
+		// Scrollback still shows the previous session.
+		i.requestRendererClear()
 		if selection := res.treeSelection; selection != nil {
 			i.ed.Clear()
 			i.clipboardImages = nil

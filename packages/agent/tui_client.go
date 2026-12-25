@@ -183,6 +183,11 @@ func runTUIWithClientLog(ctx context.Context, c *daemonclient.Client, attachID s
 	cfg.StartupOutput = preOutput
 	cfg.Detach = client.detacher(func() session.ID { return ui.SessionID() })
 	cfg.OnFirstFrame = func() { logPhase("first frame", "session", attachID) }
+	cfg.OnReplay = func(r tui.Replay) {
+		if tlog != nil {
+			tlog.Info("tui transcript replay", "cause", r.Cause, "images", r.Images, "bytes", r.Bytes, "session", ui.SessionID())
+		}
+	}
 	ui = modes.NewInteractive(cfg)
 	if err := ui.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		// The live session can close between the listing and the attach.

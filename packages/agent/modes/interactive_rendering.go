@@ -675,27 +675,6 @@ func (i *Interactive) redraw() {
 		suggest = fileSuggester.Render(currentInput, i.cfg.Theme, mainCols)
 	}
 
-	// Detect dialog close. Force a full redraw so the rows the floating
-	// pane occupied are guaranteed to be repainted from the chat below,
-	// instead of the diff path leaving stale dialog content behind.
-	// Equivalent to the user pressing ctrl+l.
-	//
-	// The slash and file popups are not dialogs: typing opens and closes
-	// them, and clearing then would replay the transcript under the
-	// user's cursor. They are part of the bottom band, which the renderer
-	// shrinks in place.
-	dialogOpen := len(dialog) > 0
-	if i.rend != nil && i.prevDialogOpen && !dialogOpen {
-		// On VS Code's terminal closing a dialog leaves the stale
-		// overlay rows in the retained scrollback (we can't drop them
-		// with the quiet in-place diff). Run the same full Clear() that
-		// Ctrl+L uses so the scrollback is purged and the conversation
-		// is repainted clean, matching what the user expects after
-		// dismissing a picker. Clear() is keepScrollback-aware and
-		// emits \x1b[3J there.
-		i.rend.Clear()
-	}
-	i.prevDialogOpen = dialogOpen
 	if len(suggest) > 0 {
 		// One blank row above the popup so it doesn't sit flush
 		// against the chat / welcome content above.

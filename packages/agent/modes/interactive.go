@@ -59,6 +59,9 @@ type InteractiveConfig struct {
 	Detach func()
 	// OnFirstFrame, when set, runs once after the first frame is drawn.
 	OnFirstFrame func()
+	// OnReplay, when set, runs after each paint of the whole transcript that
+	// sent inline images.
+	OnReplay func(tui.Replay)
 	// Client manages session lifecycle (clear/close/list/create/attach).
 	Client SessionClient
 
@@ -486,7 +489,6 @@ type Interactive struct {
 	modelRefresh      chan modelRefreshResult
 	modelRefreshing   bool
 	cancelTurn        context.CancelFunc
-	prevDialogOpen    bool
 	cursorDimmed      bool
 
 	// chatCache holds the built chat rows reused across frames
@@ -658,6 +660,7 @@ const initialResumeTailLimit = 80
 func NewInteractive(cfg InteractiveConfig) *Interactive {
 	renderer := tui.NewRenderer(cfg.Terminal)
 	renderer.SetTheme(cfg.Theme)
+	renderer.OnReplay(cfg.OnReplay)
 	startupAgentName := ""
 	startupContextPaths := []string(nil)
 	startupExtensionNames := []string(nil)
@@ -908,7 +911,11 @@ func (i *Interactive) Run(ctx context.Context) error {
 	i.renderScheduler.Store(renderScheduler)
 	go renderScheduler.run(func(req renderRequest) {
 		c, r := term.Size()
-		i.rend.Resize(c, r)
+		if req.resized {
+			i.rend.Resized(c, r)
+		} else {
+			i.rend.Resize(c, r)
+		}
 		if req.theme != nil {
 			i.rend.SetTheme(*req.theme)
 		}
@@ -928,7 +935,7 @@ func (i *Interactive) Run(ctx context.Context) error {
 		// Resize and redraw share the renderer owner. The owner reads the
 		// latest terminal size just before its next frame.
 		i.renderRevision.Add(1)
-		renderScheduler.request(false, false)
+		renderScheduler.requestResize()
 	})
 
 	if i.port != nil {

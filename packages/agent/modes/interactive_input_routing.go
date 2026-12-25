@@ -45,9 +45,6 @@ func (i *Interactive) toggleToolExpansion() {
 }
 func (i *Interactive) toggleBtwToolExpansion() {
 	i.btwDialog.ToggleToolExpansion()
-	i.mu.Lock()
-	i.requestRendererClear()
-	i.mu.Unlock()
 	i.invalidate()
 }
 func (i *Interactive) confirmChildActive() bool {

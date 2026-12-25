@@ -12,6 +12,7 @@ import (
 type renderRequest struct {
 	clear      bool
 	invalidate bool
+	resized    bool
 	theme      *tui.Theme
 }
 
@@ -22,6 +23,7 @@ type latestFrameScheduler struct {
 	mu         sync.Mutex
 	clear      bool
 	invalidate bool
+	resized    bool
 	theme      *tui.Theme
 	stopped    bool
 }
@@ -48,6 +50,15 @@ func (s *latestFrameScheduler) request(clear, invalidate bool) bool {
 	return true
 }
 
+// requestResize reports that the terminal changed size, which the next frame
+// cannot see when the size is back to what it was.
+func (s *latestFrameScheduler) requestResize() {
+	s.mu.Lock()
+	s.resized = true
+	s.mu.Unlock()
+	s.request(false, false)
+}
+
 func (s *latestFrameScheduler) requestTheme(theme tui.Theme) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -56,7 +67,8 @@ func (s *latestFrameScheduler) requestTheme(theme tui.Theme) bool {
 	}
 	// Theme changes repaint only the visible frame. Clear() emits 3J and
 	// destroys scrollback, which is never an acceptable side effect of a live
-	// terminal appearance update.
+	// terminal appearance update, except behind a floating pane: closing it
+	// then paints the transcript again.
 	s.invalidate = true
 	s.theme = &theme
 	select {
@@ -73,9 +85,10 @@ func (s *latestFrameScheduler) next() (renderRequest, bool) {
 	if s.stopped {
 		return renderRequest{}, false
 	}
-	req := renderRequest{clear: s.clear, invalidate: s.invalidate, theme: s.theme}
+	req := renderRequest{clear: s.clear, invalidate: s.invalidate, resized: s.resized, theme: s.theme}
 	s.clear = false
 	s.invalidate = false
+	s.resized = false
 	s.theme = nil
 	return req, true
 }

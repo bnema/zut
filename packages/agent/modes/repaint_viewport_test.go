@@ -228,3 +228,111 @@ func TestAppearancePollRepaintsOnlyWhenColorsChange(t *testing.T) {
 		})
 	}
 }
+
+// TestDialogCloseKeepsViewport covers closing a dialog with an image that only
+// scrollback shows, also when the reply went on behind it.
+func TestDialogCloseKeepsViewport(t *testing.T) {
+	const settle = 300 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		r := startImageRun(t, imageTranscript(t, 20, 20, tallImage))
+		for _, reply := range []string{"", "answered behind the dialog"} {
+			r.term.send("/settings\r")
+			require.Contains(t, stripANSIBytes(r.written(settle)), "settings")
+			if reply != "" {
+				r.agent(core.EvUserMessage{Message: portUserMessage("go on")})
+				r.agent(core.EvAssistantMessage{Message: provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: reply}}}})
+			}
+
+			r.term.send("\x1b")
+			closed := r.written(settle)
+
+			require.NotContains(t, closed, kittyImage)
+			require.NotContains(t, closed, tui.SeqClearScrollback)
+			require.NotContains(t, closed, "early answer 5")
+			screen, _, _ := portScreenCursor(r.term.String(), runRows, 80)
+			require.Contains(t, screen, "late answer 19")
+			require.Contains(t, screen, reply)
+			require.NotContains(t, screen, "settings", "the dialog is gone:\n%s", screen)
+		}
+	})
+}
+
+// TestSessionSwitchClearsScrollback covers scrollback that shows a session
+// which is no longer attached.
+func TestSessionSwitchClearsScrollback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newTypingSession(t, 20, 20, tallImage)
+		mark := len(s.term.String())
+
+		s.i.applySessionResult(s.ctx, sessionResult{kind: sessionResultSwitch, gen: s.i.sessionGen, port: s.i.port, id: "other", snap: session.Snapshot{
+			Info:     session.Info{ID: "other", Run: session.RunStateIdle},
+			Messages: []provider.Message{portUserMessage("other question")},
+		}})
+		s.redraw()
+
+		switched := s.term.String()[mark:]
+		require.Contains(t, switched, tui.SeqClearScrollback)
+		require.Contains(t, switched, "other question")
+	})
+}
+
+// TestChangesBehindDialogRepaintTranscript covers changes that make the rows in
+// scrollback out of date while a dialog hides them.
+func TestChangesBehindDialogRepaintTranscript(t *testing.T) {
+	for name, change := range map[string]func(*typingSession){
+		"theme": func(s *typingSession) { s.i.applyThemeSetting("light") },
+		"replaced messages": func(s *typingSession) {
+			s.i.applySessionResult(s.ctx, sessionResult{kind: sessionResultResnapshot, gen: s.i.sessionGen, snap: session.Snapshot{
+				Info: session.Info{ID: "typing", Run: session.RunStateIdle}, Messages: s.i.portMsgs, Seq: s.seq,
+			}})
+		},
+	} {
+		// The dialog may also open before the change is painted.
+		for _, opened := range []string{"before", "after"} {
+			t.Run(name+", opened "+opened, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					s := newTypingSession(t, 20, 20, tallImage)
+					mark := len(s.term.String())
+					if opened == "before" {
+						s.i.openSettingsDialog()
+						s.redraw()
+						change(s)
+					} else {
+						change(s)
+						s.i.openSettingsDialog()
+					}
+					s.redraw()
+					s.i.settingsDialog.Close()
+					s.redraw()
+
+					out := s.term.String()[mark:]
+					require.Contains(t, out, tui.SeqClearScrollback)
+					require.Contains(t, out, "early question 5")
+					require.Contains(t, s.screen(), "late answer 19")
+				})
+			})
+		}
+	}
+}
+
+// TestResizeBackBehindDialogRepaintsTranscript covers a terminal that is back to
+// its size before the next frame, having moved rows of the dialog.
+func TestResizeBackBehindDialogRepaintsTranscript(t *testing.T) {
+	const settle = 300 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		r := startImageRun(t, imageTranscript(t, 20, 20, tallImage))
+		r.term.send("/settings\r")
+		r.written(settle)
+
+		r.term.mu.Lock()
+		resized := r.term.onResize
+		r.term.mu.Unlock()
+		resized()
+		out := r.written(settle)
+		r.term.send("\x1b")
+		out += r.written(settle)
+
+		require.Contains(t, out, tui.SeqClearScrollback)
+		require.Contains(t, out, "early answer 5")
+	})
+}

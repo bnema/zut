@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"io"
 	"os"
 	"slices"
@@ -56,6 +57,13 @@ type Renderer struct {
 	logViewportTop   int
 	logHardwareRow   int
 	logInit          bool
+	// logHeightChanged is set by a height change until the next DrawLog.
+	logHeightChanged bool
+
+	// replayCause names what made the next frame paint the whole transcript;
+	// empty before the first paint.
+	replayCause string
+	onReplay    func(Replay)
 
 	// keepScrollback is true when we must NOT emit \x1b[3J
 	// (erase-in-display 3, "clear scrollback").
@@ -111,58 +119,55 @@ func (r *Renderer) SetTheme(th Theme) {
 	r.Invalidate()
 }
 
-// Resize tells the renderer the current terminal size.
-//
-// On a real size change we also issue a clear-screen so the next Draw
-// starts from a blank slate. Without the clear, characters from the
-// old (wider) layout linger past the new right edge and rows from
-// before the new bottom hang around as garbage.
 func (r *Renderer) ResetScrollRegion() {
 	if r.out != nil {
 		_, _ = io.WriteString(r.out, SeqResetScrollRegion)
 	}
 }
 
+// Resize tells the renderer the current terminal size.
+//
+// A new width wraps every row differently, so the screen and scrollback are
+// cleared and the next frame paints the transcript again. A new height keeps
+// the rows as they are: the next DrawLog decides whether the screen is enough.
+// With a floating pane open, the terminal may push rows of the pane into
+// scrollback, so a new height clears too.
 func (r *Renderer) Resize(cols, rows int) {
 	if cols != r.cols || rows != r.rows {
-		r.cols = cols
-		r.rows = rows
-		r.prev = nil
-		r.logChat = nil
-		r.logBottom = nil
-		r.logLines = nil
-		r.logViewportTop = 0
-		r.logHardwareRow = 0
-		r.logInit = false
-		if r.out != nil {
-			if r.keepScrollback {
-				// A resize is a discrete user action, like Ctrl+L: the
-				// old-width frame must be fully purged or the in-place
-				// viewport clear leaves the scrolled-away rows behind
-				// (the user otherwise has to press Ctrl+L to fix it).
-				// Emit \x1b[3J to drop the retained scrollback and
-				// repaint clean, accepting VS Code's viewport-snap the
-				// same way Clear does.
-				_, _ = io.WriteString(r.out, SeqDeleteKittyImages+SeqClearScreen+SeqClearScrollback+MoveTo(1, 1))
-			} else {
-				// Clear both screen and (where safe) scrollback so stale
-				// content from the old width doesn't bleed through. Move
-				// to (1,1) so the next DrawLog/writeFull starts from a
-				// clean slate. Use the no-home variant: the explicit
-				// MoveTo below sets the cursor without triggering VS
-				// Code's viewport-snap.
-				_, _ = io.WriteString(r.out, SeqDeleteKittyImages+SeqClearScreenNoHome+r.clearScrollbackSeq()+MoveTo(1, 1))
-			}
-		}
+		r.Resized(cols, rows)
 	}
+}
+
+// Resized is Resize for a terminal known to have changed size since the last
+// frame. It may be back to the size of that frame with its rows moved.
+func (r *Renderer) Resized(cols, rows int) {
+	heightOnly := cols == r.cols && r.logInit && !r.keepScrollback && !r.floatingActive
+	r.cols, r.rows = cols, rows
+	if !heightOnly {
+		r.clear("resize")
+		return
+	}
+	r.dropFrame()
+	r.logHeightChanged = true
+	// The terminal moves rows between the screen and scrollback by itself, how
+	// many is up to the terminal, and it may have had other heights since the
+	// last frame. Only the row of the cursor is sure to be on screen, so no row
+	// further up than one screen can be: the repaint repeats a few rows rather
+	// than losing one.
+	r.logViewportTop = max(0, r.logHardwareRow+1-rows)
 }
 
 // Clear forces a full repaint on the next Draw and clears the screen
 // plus scrollback. In main-screen flow mode this is required whenever
 // already-emitted transcript layout changes (for example ctrl+o
 // expand/collapse), because terminal scrollback cannot be edited
-// reliably once printed.
-func (r *Renderer) Clear() {
+// reliably once printed. The repaint sends every inline image again.
+func (r *Renderer) Clear() { r.clear("clear") }
+
+func (r *Renderer) clear(cause string) {
+	if r.logInit {
+		r.replayCause = cause
+	}
 	r.prev = nil
 	r.logChat = nil
 	r.logBottom = nil
@@ -170,6 +175,10 @@ func (r *Renderer) Clear() {
 	r.logViewportTop = 0
 	r.logHardwareRow = 0
 	r.logInit = false
+	r.logHeightChanged = false
+	if r.out == nil {
+		return
+	}
 	if r.keepScrollback {
 		// On VS Code's xterm.js the transcript is taller than the
 		// viewport, so an in-place clear (home + erase-to-end) only
@@ -177,19 +186,25 @@ func (r *Renderer) Clear() {
 		// viewport stays in the retained buffer and the next full
 		// repaint stacks a duplicate above the live frame.
 		//
-		// Clear() is an explicit user refresh (Ctrl+L), so here we do
-		// emit \x1b[3J to actually drop that scrollback, then home and
-		// repaint. This is the one place we accept VS Code's
-		// viewport-snap, because the user asked for a clean screen.
-		// (Implicit repaints, e.g. closing a dialog, deliberately
-		// avoid this path so they never snap the viewport.)
-		if r.out != nil {
-			_, _ = io.WriteString(r.out, SeqDeleteKittyImages+SeqClearScreen+SeqClearScrollback+MoveTo(1, 1))
-		}
+		// Ctrl+L, a resize and a closed dialog are discrete user actions,
+		// so here we do emit \x1b[3J to actually drop that scrollback, then
+		// home and repaint, accepting VS Code's viewport-snap.
+		_, _ = io.WriteString(r.out, SeqDeleteKittyImages+SeqClearScreen+SeqClearScrollback+MoveTo(1, 1))
 		return
 	}
 	_, _ = io.WriteString(r.out, SeqDeleteKittyImages+SeqClearScreenNoHome+r.clearScrollbackSeq()+MoveTo(1, 1))
 }
+
+// Replay describes a paint of the whole transcript that sent inline images,
+// which can be a very large write.
+type Replay struct {
+	Cause  string // "first paint", "resize" or "clear"
+	Images int
+	Bytes  int
+}
+
+// OnReplay registers fn, called after each such paint.
+func (r *Renderer) OnReplay(fn func(Replay)) { r.onReplay = fn }
 
 // clearScrollbackSeq returns the scrollback-clear escape, or the
 // empty string when we are running under a terminal where emitting
@@ -212,7 +227,19 @@ func (r *Renderer) KeepsScrollback() bool { return r.keepScrollback }
 // Invalidate forces a full repaint on the next Draw without clearing the
 // whole terminal first. Useful when the cached diff is unreliable but a
 // visible full-screen flash would be too distracting.
+//
+// Behind a floating pane it clears like Clear: the rows changed while they
+// could not be painted, so scrollback no longer matches them.
 func (r *Renderer) Invalidate() {
+	if r.floatingActive {
+		r.Clear()
+		return
+	}
+	r.dropFrame()
+}
+
+// dropFrame forgets the painted rows, so that the next frame repaints the screen.
+func (r *Renderer) dropFrame() {
 	r.prev = nil
 	r.logLines = nil
 }
@@ -278,6 +305,12 @@ func imageFootprintStart(lines []string, top int) int {
 		}
 	}
 	return top
+}
+
+// repaintStart returns the row a repaint of the screen starts from. It is above
+// the new screen when rows below the old one have never been in scrollback.
+func (r *Renderer) repaintStart(lines []string) int {
+	return max(0, min(len(lines)-r.rows, r.logViewportTop))
 }
 
 // paintBackgroundRow applies the optional theme background to a single
@@ -424,7 +457,7 @@ func truncateToWidth(s string, cols int) string {
 
 func (r *Renderer) Draw(lines []string, cursorRow, cursorCol int) {
 	if r.floatingActive && !r.drawingFloating {
-		r.Invalidate()
+		r.dropFrame()
 		r.floatingActive = false
 	}
 	if r.cols == 0 || r.rows == 0 {
@@ -479,7 +512,13 @@ func (r *Renderer) Draw(lines []string, cursorRow, cursorCol int) {
 		// the embedded \x1b[H would only serve to make VS Code snap
 		// its scrollbar to the top of the viewport on every image or
 		// selection-highlight frame.
-		w.WriteString(SeqClearScreenNoHome)
+		if r.drawingFloating {
+			// Some terminals push the screen into scrollback on \x1b[2J: every
+			// frame of an open pane would leave a copy there.
+			w.WriteString(MoveTo(1, 1) + SeqClearToEnd)
+		} else {
+			w.WriteString(SeqClearScreenNoHome)
+		}
 		if curHasKittyImage || r.prevHadKittyImage {
 			// Delete previously placed kitty images once per frame, before
 			// rewriting all rows. This also removes a former foreground image
@@ -549,8 +588,12 @@ func (r *Renderer) DrawFloating(pane FloatingPaneFrame, cursorRow, cursorCol int
 	if r.cols == 0 || r.rows == 0 {
 		return
 	}
+	if !r.floatingActive && r.logInit && len(r.logLines) == 0 {
+		// Invalidated and not painted since: as for Invalidate behind a pane.
+		r.Clear()
+	}
 	if !r.floatingActive || r.floatingRect != pane.Rect {
-		r.Invalidate()
+		r.dropFrame()
 	}
 	r.drawingFloating = true
 	r.Draw(pane.Background, -1, 0)
@@ -614,6 +657,19 @@ func (r *Renderer) drawLog(chat, bottom []string, cursorBottomRow, cursorCol int
 	if len(bottom) == 0 {
 		bottom = []string{""}
 	}
+	// A floating pane was painted over the screen at fixed positions, so
+	// scrollback still ends where the last DrawLog left it and only the screen
+	// is stale. VS Code keeps the pane's rows in scrollback, which only a full
+	// clear removes.
+	closedPane := r.floatingActive
+	if closedPane {
+		r.floatingActive = false
+		if r.keepScrollback {
+			r.Clear()
+		} else {
+			r.dropFrame()
+		}
+	}
 	if r.logRawFrameUnchanged(chat, bottom, cursorBottomRow, cursorCol) {
 		return false
 	}
@@ -652,6 +708,15 @@ func (r *Renderer) drawLog(chat, bottom []string, cursorBottomRow, cursorCol int
 		lines = []string{""}
 	}
 
+	if r.logHeightChanged {
+		r.logHeightChanged = false
+		// Painting the transcript again leaves scrollback without repeated
+		// rows. That is cheap, unless it sends images that are off screen.
+		if !slices.ContainsFunc(lines[:r.repaintStart(lines)], containsImageEscape) {
+			r.clear("resize")
+		}
+	}
+
 	cursorTargetRow := -1
 	if cursorBottomRow >= 0 && cursorBottomRow < len(bottomFrame) {
 		cursorTargetRow = len(chatFrame) + cursorBottomRow
@@ -675,6 +740,7 @@ func (r *Renderer) drawLog(chat, bottom []string, cursorBottomRow, cursorCol int
 	w.WriteString(SeqSynchronizedOn)
 	w.WriteString(SeqHideCursor)
 
+	images := 0 // sent by writeFull
 	writeFull := func(clear, purgeScrollback bool) {
 		// The initial paint emits the whole logical buffer so the terminal's
 		// retained scrollback receives the full transcript. Recovery repaints
@@ -688,7 +754,7 @@ func (r *Renderer) drawLog(chat, bottom []string, cursorBottomRow, cursorCol int
 		emit := lines
 		unseenImage := false
 		if clear && !purgeScrollback && len(lines) > r.rows {
-			start := min(len(lines)-r.rows, r.logViewportTop)
+			start := r.repaintStart(lines)
 			unseenImage = slices.ContainsFunc(lines[:start], containsImageEscape)
 			if unseenImage {
 				start = imageFootprintStart(lines, start)
@@ -697,14 +763,17 @@ func (r *Renderer) drawLog(chat, bottom []string, cursorBottomRow, cursorCol int
 		}
 		switch {
 		case !clear:
-		case unseenImage:
+		case unseenImage, closedPane && !purgeScrollback:
+			// Overwrite the screen in place. \x1b[2J makes some terminals push
+			// the screen, with a closed pane, into scrollback.
+			//
 			// An image above the repainted rows cannot be re-emitted without
 			// replaying the transcript, and some terminals drop it on \x1b[2J
-			// as well as on delete-all. Overwrite the screen in place, and
-			// delete images only when one is on screen or about to be: then a
-			// stable viewport wins over the images far up in scrollback.
+			// as well as on delete-all. Delete images only when one is on
+			// screen or about to be: then a stable viewport wins over the
+			// images far up in scrollback.
 			// logChat and logBottom survive Invalidate, unlike logLines.
-			if visibleTailHasImage(slices.Concat(r.logChat, r.logBottom), r.logViewportTop) ||
+			if closedPane && r.prevHadKittyImage || visibleTailHasImage(slices.Concat(r.logChat, r.logBottom), r.logViewportTop) ||
 				slices.ContainsFunc(emit, containsImageEscape) {
 				w.WriteString(SeqDeleteKittyImages)
 			}
@@ -742,6 +811,9 @@ func (r *Renderer) drawLog(chat, bottom []string, cursorBottomRow, cursorCol int
 			w.WriteString("\x1b[0m")
 			w.WriteString(SeqClearLine)
 			w.WriteString(line)
+			if containsImageEscape(line) {
+				images++
+			}
 		}
 		r.logHardwareRow = len(lines) - 1
 		r.logViewportTop = len(lines) - r.rows
@@ -1106,6 +1178,9 @@ func (r *Renderer) drawLog(chat, bottom []string, cursorBottomRow, cursorCol int
 	positionCursor()
 	w.WriteString(SeqSynchronizedOff)
 	_, _ = io.WriteString(r.out, w.String())
+	if !wasInitialized && images > 0 && r.onReplay != nil {
+		r.onReplay(Replay{Cause: cmp.Or(r.replayCause, "first paint"), Images: images, Bytes: w.Len()})
+	}
 
 	r.logChat = append(r.logChat[:0], chatFrame...)
 	r.logBottom = append(r.logBottom[:0], bottomFrame...)

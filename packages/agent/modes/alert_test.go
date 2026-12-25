@@ -27,6 +27,7 @@ type alertTestTerminal struct {
 	data []byte
 	// cols and rows override the default 80×24 size when set.
 	cols, rows int
+	onResize   func()
 }
 
 func (t *alertTestTerminal) Write(p []byte) (int, error) {
@@ -53,7 +54,11 @@ func (t *alertTestTerminal) Size() (int, int) {
 	}
 	return 80, 24
 }
-func (*alertTestTerminal) OnResize(func()) {}
+func (t *alertTestTerminal) OnResize(fn func()) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.onResize = fn
+}
 func (*alertTestTerminal) EnterRaw() (func() error, error) {
 	return func() error { return nil }, nil
 }
