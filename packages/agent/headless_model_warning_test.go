@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bnema/zut/packages/agent/config"
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/core"
 	"github.com/stretchr/testify/require"
@@ -27,8 +28,11 @@ func headlessModelRun(t *testing.T, home, cwd, baseURL, mode, prompt string, ext
 	t.Helper()
 	td := startFactoryDaemon(t, home, daemonTestSocket(t))
 	defer td.stop()
-	raw := append([]string{"--provider", "openai", "--api-key", "test-key", "--base-url", baseURL,
-		"--cwd", cwd, "--no-ext", "--no-mcp", "--no-lsp", "--no-context-files"}, extra...)
+	raw := append([]string{"--provider", "openai", "--cwd", cwd, "--no-ext", "--no-mcp", "--no-lsp", "--no-context-files"}, extra...)
+	// An empty baseURL leaves the hosted provider without any credential.
+	if baseURL != "" {
+		raw = append(raw, "--api-key", "test-key", "--base-url", baseURL)
+	}
 	switch mode {
 	case "print":
 		raw = append(raw, "-p", prompt)
@@ -120,6 +124,31 @@ func TestHeadlessModelWarningOnResume(t *testing.T) {
 	}
 }
 
+// Without a key the prompt is refused before any turn.
+func TestHeadlessModelWarningWithoutAPIKey(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("daemon tests use Unix sockets")
+	}
+	for _, mode := range []string{"print", "stream", "json", "rpc"} {
+		t.Run(mode, func(t *testing.T) {
+			noCredentialEnv(t)
+			stdout, stderr, err := headlessModelRun(t, config.ZutHome(), t.TempDir(), "", mode, headlessModelPrompt(mode), "--model", unlistedTestModel)
+			require.Equal(t, 1, strings.Count(stderr, unlistedTestWarning), "stderr: %s", stderr)
+			require.NotContains(t, stdout, "not in zut's list")
+			if mode != "rpc" {
+				require.ErrorContains(t, err, "submit prompt: ")
+				require.ErrorContains(t, err, "no credential for openai")
+				return
+			}
+			require.NoError(t, err)
+			frames := rpcFrames(t, stdout)
+			require.Len(t, frames, 3)
+			require.Equal(t, "error", frames[1]["type"])
+			require.Contains(t, frames[1]["message"], "no credential for openai")
+		})
+	}
+}
+
 // The provider's rejection is what the warning explains.
 func TestHeadlessModelWarningPrecedesProviderError(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -200,6 +229,7 @@ func TestHeadlessClientsShowOnlyModelWarnings(t *testing.T) {
 		{Level: "warning", Text: "[subagents] model restored"},
 		{Level: "info", Text: "[model] not a warning"},
 		{Level: "warning", Text: "[model] synthetic notice"},
+		{Level: "warning", Text: "[model] two\nlines \x1b[31mred\x1b[0m\r\x1b]0;title\a end"},
 	}
 	events := func() chan session.Event {
 		ch := make(chan session.Event, len(notes)+2)
@@ -211,7 +241,7 @@ func TestHeadlessClientsShowOnlyModelWarnings(t *testing.T) {
 		close(ch)
 		return ch
 	}
-	const want = "warning: synthetic notice\n"
+	const want = "warning: synthetic notice\nwarning: two lines red end\n"
 
 	var stderr bytes.Buffer
 	require.NoError(t, pumpHeadless(context.Background(), events(), &headlessWaiter{}, func(core.AgentEvent) {}, nil, &stderr))

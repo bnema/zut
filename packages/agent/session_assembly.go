@@ -27,6 +27,7 @@ import (
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/provider/auth"
+	"github.com/bnema/zut/packages/tui"
 )
 
 // NewSessionDeps assembles the terminal-free resources of one daemon-owned
@@ -901,7 +902,8 @@ func writeModelWarning(w io.Writer, ev session.Event) {
 		return
 	}
 	if notice, ok := strings.CutPrefix(n.Note.Text, "["+modelNoteSource+"] "); ok {
-		fmt.Fprintf(w, "warning: %s\n", notice)
+		// An extension may use this source too: print one clean line.
+		fmt.Fprintf(w, "warning: %s\n", strings.Join(strings.Fields(tui.SanitizePlainText(notice)), " "))
 	}
 }
 
