@@ -3,12 +3,14 @@ package modes
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
+	"github.com/bnema/zut/packages/provider"
+	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -24,8 +26,7 @@ func (f *btwFork) processed(t *testing.T, d *btwDialog, marker string) {
 	f.waitUpdate(t, marker, func() bool {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		return len(d.turns) > 0 && d.turns[len(d.turns)-1].Assistant != "" &&
-			d.turns[len(d.turns)-1].Assistant[len(d.turns[len(d.turns)-1].Assistant)-len(marker):] == marker
+		return len(d.turns) > 0 && strings.HasSuffix(d.turns[len(d.turns)-1].Assistant, marker)
 	})
 }
 
@@ -67,14 +68,88 @@ func TestBtwDeclinesRescue(t *testing.T) {
 		return nil
 	}).Once()
 	f.events <- session.Event{Kind: session.EvPending, Data: session.PendingEvent{Pending: session.PendingRequest{ID: "r1", Kind: "rescue"}}}
-	select {
-	case <-declined:
-	case <-time.After(5 * time.Second):
-		t.Fatal("rescue was not declined")
-	}
+	waitSignal(t, declined, "rescue decline")
 	// The turn then ends with its error.
 	f.agent(core.EvTurnEnd{Err: errors.New("declined by the filter")})
 	f.info(session.RunStateIdle)
 	f.waitIdle(t, d)
 	require.Equal(t, "declined by the filter", btwTurnErr(d))
+}
+
+// Core sends EvDone even when the turn ends without a final answer.
+func TestBtwDoneWithoutAnswerShowsError(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		events []core.AgentEvent
+		want   string
+	}{
+		{"empty", []core.AgentEvent{core.EvTurnEnd{}, core.EvTurnEnd{}}, "no answer received"},
+		{"blank_text", []core.AgentEvent{core.EvTextDelta{Delta: " \n"}}, "no answer received"},
+		{"blocked_turn", []core.AgentEvent{core.EvTurnEnd{Err: errors.New("turn blocked")}}, "turn blocked"},
+		{"answer", []core.AgentEvent{core.EvTurnStart{}, core.EvTextDelta{Delta: "yes"}, assistantEvent(provider.TextBlock{Text: "yes"}), core.EvTurnEnd{}}, ""},
+		{"answer_then_tool", []core.AgentEvent{
+			core.EvTurnStart{}, assistantEvent(provider.TextBlock{Text: "yes"}), core.EvToolCall{ID: "t1", Name: "echo"},
+			core.EvToolResult{ID: "t1", Result: echoResult()}, core.EvTurnEnd{},
+		}, ""},
+		{"image_only", []core.AgentEvent{core.EvTurnStart{}, assistantEvent(provider.ImageBlock{MimeType: "image/png"}), core.EvTurnEnd{}}, ""},
+		// Only the latest step counts, not what was said before the tool.
+		{"preamble_tool_then_empty", []core.AgentEvent{
+			core.EvTurnStart{}, core.EvTextDelta{Delta: "Let me check"}, assistantEvent(provider.TextBlock{Text: "Let me check"}),
+			core.EvToolCall{ID: "t1", Name: "echo"}, core.EvToolResult{ID: "t1", Result: echoResult()}, core.EvTurnEnd{},
+			core.EvTurnStart{}, core.EvTurnEnd{}, core.EvTurnStart{}, core.EvTurnEnd{},
+		}, "no answer received"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newBtwDialog()
+			f := openBtwFork(t, d, "question", nil)
+			for _, ev := range tc.events {
+				f.agent(ev)
+			}
+			f.agent(core.EvDone{})
+			f.waitIdle(t, d)
+			require.Equal(t, tc.want, btwTurnErr(d))
+		})
+	}
+}
+
+func assistantEvent(content ...provider.Content) core.AgentEvent {
+	return core.EvAssistantMessage{Message: provider.Message{Role: provider.RoleAssistant, Content: content}}
+}
+
+// A user abort is not a failure, however the turn then ends.
+func TestBtwAbortShowsNoError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  func(*btwFork)
+	}{
+		// Aborted while a tool ran, before any text.
+		{"during_tool", func(f *btwFork) {
+			f.agent(core.EvTurnEnd{})
+			f.agent(core.EvDone{})
+		}},
+		// Aborted while streaming: no EvDone follows.
+		{"during_stream", func(f *btwFork) {
+			f.agent(core.EvTurnEnd{Err: context.Canceled})
+			f.info(session.RunStateIdle)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testBtwAbort(t, tc.end) })
+	}
+}
+
+func testBtwAbort(t *testing.T, end func(*btwFork)) {
+	d := newBtwDialog()
+	f := openBtwFork(t, d, "question", nil)
+	aborted := make(chan struct{})
+	f.port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
+		close(aborted)
+		return nil
+	}).Once()
+	f.agent(core.EvTurnStart{})
+	f.agent(core.EvToolCall{ID: "t1", Name: "echo"})
+	d.HandleKey(tui.Key{Kind: tui.KeyEsc}, func() {})
+	waitSignal(t, aborted, "abort")
+	end(f)
+	f.waitIdle(t, d)
+	require.Empty(t, btwTurnErr(d))
 }

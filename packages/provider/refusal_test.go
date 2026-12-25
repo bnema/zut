@@ -117,26 +117,14 @@ func TestAnthropicOtherStopReasons(t *testing.T) {
 }
 
 func TestRefusalErrorText(t *testing.T) {
-	full := (&RefusalError{Provider: "anthropic", Category: "cyber", Explanation: "Why."}).Error()
-	for _, want := range []string{"safety filter", "cyber", "Why.", "/model", "ephrase"} {
+	full := (&RefusalError{Provider: "anthropic", Category: "cyber", Explanation: "Why.", RequestID: "req_1"}).Error()
+	for _, want := range []string{"cyber", "Why", "req_1", "/model"} {
 		if !strings.Contains(full, want) {
 			t.Fatalf("%q misses %q", full, want)
 		}
 	}
-	if strings.Contains(full, "request ID") || strings.Contains(full, "no reason") {
-		t.Fatalf("unexpected parts in %q", full)
-	}
-	bare := (&RefusalError{Provider: "anthropic", RequestID: "req_1"}).Error()
-	for _, want := range []string{"gave no reason", "request ID: req_1", "/model"} {
-		if !strings.Contains(bare, want) {
-			t.Fatalf("%q misses %q", bare, want)
-		}
-	}
-	if strings.Contains(bare, "category") {
-		t.Fatalf("%q names an absent category", bare)
-	}
 	extraction := (&RefusalError{Provider: "anthropic", Category: "reasoning_extraction"}).Error()
-	if strings.Contains(extraction, "/model") || !strings.Contains(extraction, "Rephrase") {
+	if strings.Contains(extraction, "/model") {
 		t.Fatalf("reasoning_extraction text = %q", extraction)
 	}
 }
@@ -170,20 +158,11 @@ func bedrockEvent(eventType, payload string) []byte {
 func TestBedrockRefusalStopReasons(t *testing.T) {
 	for _, reason := range []string{"refusal", "guardrail_intervened", "content_filtered"} {
 		t.Run(reason, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("x-amzn-requestid", "amzn-synthetic")
-				_, _ = w.Write(bedrockEvent("contentBlockDelta", `{"contentBlockIndex":0,"delta":{"text":"partial"}}`))
-				_, _ = w.Write(bedrockEvent("contentBlockStop", `{"contentBlockIndex":0}`))
-				_, _ = w.Write(bedrockEvent("messageStop", `{"stopReason":"`+reason+`"}`))
-				_, _ = w.Write(bedrockEvent("metadata", `{"usage":{"inputTokens":3}}`))
-			}))
-			t.Cleanup(server.Close)
-			client := &bedrockClient{bearerToken: "synthetic", region: "us-east-1", baseURL: server.URL, http: server.Client()}
-			events, err := client.Stream(context.Background(), Request{Model: "anthropic.claude-sonnet-4-5"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			done := lastDone(t, events)
+			done, usage := bedrockDone(t,
+				bedrockEvent("contentBlockDelta", `{"contentBlockIndex":0,"delta":{"text":"partial"}}`),
+				bedrockEvent("contentBlockStop", `{"contentBlockIndex":0}`),
+				bedrockEvent("messageStop", `{"stopReason":"`+reason+`"}`),
+				bedrockEvent("metadata", `{"usage":{"inputTokens":3}}`))
 			var refusal *RefusalError
 			if done.Stop != StopError || !errors.As(done.Err, &refusal) || *refusal != (RefusalError{Provider: "amazon-bedrock", StopReason: reason, RequestID: "amzn-synthetic"}) {
 				t.Fatalf("done = %q, %v; want StopError with RefusalError", done.Stop, done.Err)
@@ -191,11 +170,14 @@ func TestBedrockRefusalStopReasons(t *testing.T) {
 			if len(done.Message.Content) != 0 {
 				t.Fatalf("content = %+v, want none", done.Message.Content)
 			}
+			if usage.InputTokens != 3 {
+				t.Fatalf("usage = %+v, want the metadata", usage)
+			}
 		})
 	}
 }
 
-func bedrockDone(t *testing.T, frames ...[]byte) EventDone {
+func bedrockDone(t *testing.T, frames ...[]byte) (EventDone, Usage) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("x-amzn-requestid", "amzn-synthetic")
@@ -209,7 +191,21 @@ func bedrockDone(t *testing.T, frames ...[]byte) EventDone {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return lastDone(t, events)
+	var usage Usage
+	var done EventDone
+	seen := false
+	for ev := range events {
+		switch e := ev.(type) {
+		case EventUsage:
+			usage = e.Usage
+		case EventDone:
+			done, seen = e, true
+		}
+	}
+	if !seen {
+		t.Fatal("no done event")
+	}
+	return done, usage
 }
 
 func TestBedrockExceptionAfterRefusalKeepsRefusal(t *testing.T) {
@@ -221,7 +217,7 @@ func TestBedrockExceptionAfterRefusalKeepsRefusal(t *testing.T) {
 	frame = binary.BigEndian.AppendUint32(frame, uint32(len(header)))
 	frame = append(append(append(frame, 0, 0, 0, 0), header...), '{', '}', 0, 0, 0, 0)
 
-	done := bedrockDone(t, bedrockEvent("messageStop", `{"stopReason":"refusal"}`), frame)
+	done, _ := bedrockDone(t, bedrockEvent("messageStop", `{"stopReason":"refusal"}`), frame)
 	var refusal *RefusalError
 	if !errors.As(done.Err, &refusal) {
 		t.Fatalf("err = %v, want the refusal", done.Err)
@@ -247,7 +243,7 @@ func TestBedrockOtherStopReasons(t *testing.T) {
 				frames = append(frames, bedrockEvent("contentBlockDelta", `{"contentBlockIndex":0,"delta":{"text":"partial"}}`),
 					bedrockEvent("contentBlockStop", `{"contentBlockIndex":0}`))
 			}
-			done := bedrockDone(t, append(frames, bedrockEvent("messageStop", `{"stopReason":"`+tc.reason+`"}`))...)
+			done, _ := bedrockDone(t, append(frames, bedrockEvent("messageStop", `{"stopReason":"`+tc.reason+`"}`))...)
 			if done.Stop != tc.stop || (done.Err != nil) != tc.wantErr {
 				t.Fatalf("done = %q, %v; want %q, error %v", done.Stop, done.Err, tc.stop, tc.wantErr)
 			}

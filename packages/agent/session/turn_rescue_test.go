@@ -18,6 +18,13 @@ import (
 func rescueController(t *testing.T) (*Controller, context.Context, *mockgoalSeam, *mockconfirmSeam) {
 	t.Helper()
 	c, ctx := newTestController(t)
+	goal, confirm := mockRescueSeams(t, c, ctx)
+	return c, ctx, goal, confirm
+}
+
+// mockRescueSeams installs the seams of rescueController on c.
+func mockRescueSeams(t *testing.T, c *Controller, ctx context.Context) (*mockgoalSeam, *mockconfirmSeam) {
+	t.Helper()
 	goal := newMockgoalSeam(t)
 	goal.EXPECT().goalBeforeTurn(mock.Anything).Return().Maybe()
 	confirm := newMockconfirmSeam(t)
@@ -25,7 +32,7 @@ func rescueController(t *testing.T) (*Controller, context.Context, *mockgoalSeam
 		c.goalSeam, c.confirmSeam = goal, confirm
 		c.settings.title = "t"
 	}))
-	return c, ctx, goal, confirm
+	return goal, confirm
 }
 
 // rateLimitedAgent fails its single stream with a rescue-eligible error.

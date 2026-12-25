@@ -8,7 +8,7 @@ import "strings"
 // codes, error codes, and prose, so callers use this semantic classification
 // when deciding whether compaction is a safe recovery attempt.
 func IsContextOverflowError(err error) bool {
-	if err == nil || isProviderStopError(err) {
+	if err == nil || IsStopError(err) {
 		return false
 	}
 	msg := strings.ToLower(err.Error())

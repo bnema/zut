@@ -64,9 +64,10 @@ func requestIDSuffix(id string) string {
 	return " (request ID: " + id + ")"
 }
 
-// isProviderStopError reports whether err describes how a response ended.
-// Its text holds provider prose, which must not be read as another failure.
-func isProviderStopError(err error) bool {
+// IsStopError reports whether err describes how a response ended: a refusal
+// or an unexplained stop. Its text holds provider strings, which must not be
+// read as another failure.
+func IsStopError(err error) bool {
 	var refusal *RefusalError
 	var unknown *StopReasonError
 	return errors.As(err, &refusal) || errors.As(err, &unknown)

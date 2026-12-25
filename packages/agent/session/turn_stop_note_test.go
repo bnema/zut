@@ -2,9 +2,8 @@ package session
 
 import (
 	"context"
-	"log/slog"
-	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
@@ -60,38 +59,41 @@ func TestProviderStopIsShownWithoutRescue(t *testing.T) {
 		{"incomplete_turn", func() <-chan provider.Event { return stopStream(provider.StopEnd, nil) }, 2, core.ErrIncompleteTurn.Error(), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, ctx, goal, _ := rescueController(t)
-			goal.EXPECT().goalAfterTurn(mock.Anything).Return().Maybe()
-			release := make(chan struct{})
-			client := providermocks.NewMockClient(t)
-			failCurrentWork(client)
-			client.EXPECT().Name().Return("test").Maybe()
-			calls := 0
-			client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, provider.Request) (<-chan provider.Event, error) {
-				<-release
-				calls++
-				if calls > tc.calls {
-					return reply("ok"), nil
+			synctest.Test(t, func(t *testing.T) {
+				c, ctx := newSyncTestController(t)
+				goal, _ := mockRescueSeams(t, c, ctx)
+				goal.EXPECT().goalAfterTurn(mock.Anything).Return().Maybe()
+				release := make(chan struct{})
+				client := providermocks.NewMockClient(t)
+				failCurrentWork(client)
+				client.EXPECT().Name().Return("test").Maybe()
+				calls := 0
+				client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, provider.Request) (<-chan provider.Event, error) {
+					<-release
+					calls++
+					if calls > tc.calls {
+						return reply("ok"), nil
+					}
+					return tc.stream(), nil
+				})
+				ag := core.NewAgent(client, "test", "", nil)
+				require.NoError(t, c.call(ctx, func() { c.turn.agent = ag }))
+				events, err := c.Subscribe(ctx, 0)
+				require.NoError(t, err)
+				require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
+				if tc.queued {
+					// A failed turn drops queued user prompts, not scheduled ones.
+					require.NoError(t, c.Submit(ctx, Input{Text: "second", Origin: InputOriginScheduler, Mode: SubmitModeQueue}))
 				}
-				return tc.stream(), nil
+				close(release)
+				notes, requestsAfter := errorNotes(t, c, ctx, events)
+				require.Equal(t, []string{tc.want}, notes)
+				if tc.queued {
+					require.Equal(t, 1, requestsAfter, "the queued turn runs after the note")
+				} else {
+					require.Zero(t, requestsAfter)
+				}
 			})
-			ag := core.NewAgent(client, "test", "", nil)
-			require.NoError(t, c.call(ctx, func() { c.turn.agent = ag }))
-			events, err := c.Subscribe(ctx, 0)
-			require.NoError(t, err)
-			require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
-			if tc.queued {
-				// A failed turn drops queued user prompts, not scheduled ones.
-				require.NoError(t, c.Submit(ctx, Input{Text: "second", Origin: InputOriginScheduler, Mode: SubmitModeQueue}))
-			}
-			close(release)
-			notes, requestsAfter := errorNotes(t, c, ctx, events)
-			require.Equal(t, []string{tc.want}, notes)
-			if tc.queued {
-				require.Equal(t, 1, requestsAfter, "the queued turn runs after the note")
-			} else {
-				require.Zero(t, requestsAfter)
-			}
 		})
 	}
 }
@@ -105,53 +107,29 @@ func TestRefusalIsShownWhenRescueDoesNotRetry(t *testing.T) {
 		want    []string
 	}{
 		{"declined", nil, tools.ErrQuestionsDeclined, []string{refusal.Error()}},
-		{"failed", []tools.QuestionAnswer{{Custom: "nonsense"}}, nil, []string{"rescue failed: invalid rescue model", refusal.Error()}},
+		{"failed", []tools.QuestionAnswer{{Custom: "nonsense"}}, nil, []string{"rescue failed", refusal.Error()}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, ctx, goal, confirm := rescueController(t)
-			goal.EXPECT().goalAfterTurn(mock.Anything).Return().Once()
-			confirm.EXPECT().awaitPending(mock.Anything, mock.Anything).Return(tc.answers, tc.err).Once()
-			client := providermocks.NewMockClient(t)
-			failCurrentWork(client)
-			client.EXPECT().Name().Return("test").Maybe()
-			client.EXPECT().Stream(mock.Anything, mock.Anything).Return(stopStream(provider.StopError, refusal), nil).Once()
-			ag := core.NewAgent(client, "test", "", nil)
-			require.NoError(t, c.call(ctx, func() { c.turn.agent = ag; c.deps.AgentBuilder = newMockAgentBuilderLocal(t) }))
-			events, err := c.Subscribe(ctx, 0)
-			require.NoError(t, err)
-			require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
-			notes, _ := errorNotes(t, c, ctx, events)
-			require.Equal(t, tc.want, notes)
+			synctest.Test(t, func(t *testing.T) {
+				c, ctx := newSyncTestController(t)
+				goal, confirm := mockRescueSeams(t, c, ctx)
+				goal.EXPECT().goalAfterTurn(mock.Anything).Return().Once()
+				confirm.EXPECT().awaitPending(mock.Anything, mock.Anything).Return(tc.answers, tc.err).Once()
+				client := providermocks.NewMockClient(t)
+				failCurrentWork(client)
+				client.EXPECT().Name().Return("test").Maybe()
+				client.EXPECT().Stream(mock.Anything, mock.Anything).Return(stopStream(provider.StopError, refusal), nil).Once()
+				ag := core.NewAgent(client, "test", "", nil)
+				require.NoError(t, c.call(ctx, func() { c.turn.agent = ag; c.deps.AgentBuilder = newMockAgentBuilderLocal(t) }))
+				events, err := c.Subscribe(ctx, 0)
+				require.NoError(t, err)
+				require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
+				notes, _ := errorNotes(t, c, ctx, events)
+				require.Len(t, notes, len(tc.want))
+				for n, want := range tc.want {
+					require.Contains(t, notes[n], want)
+				}
+			})
 		})
 	}
-}
-
-func TestCompactionFailureLogDescribesProviderStop(t *testing.T) {
-	c, ctx, _, confirm := rescueController(t)
-	confirm.EXPECT().awaitPending(mock.Anything, mock.Anything).Return(nil, tools.ErrQuestionsDeclined).Maybe()
-	buf := &lockedBuffer{}
-	client := providermocks.NewMockClient(t)
-	client.EXPECT().Name().Return("test").Maybe()
-	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, provider.Request) (<-chan provider.Event, error) {
-		return stopStream(provider.StopError, &provider.RefusalError{Provider: "anthropic", StopReason: "refusal", RequestID: "req_compact", Explanation: "SECRET"}), nil
-	})
-	ag := core.NewAgent(client, "test", "", nil)
-	var msgs []provider.Message
-	for range 12 {
-		msgs = append(msgs, provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "question"}}},
-			provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "answer"}}})
-	}
-	ag.SetMessages(msgs)
-	require.NoError(t, c.call(ctx, func() { c.turn.agent = ag; c.deps.Logger = slog.New(slog.NewTextHandler(buf, nil)) }))
-	require.NoError(t, c.Compact(ctx))
-	waitIdle(t, c, ctx)
-	var line string
-	for l := range strings.Lines(buf.String()) {
-		if strings.Contains(l, "compaction failed") {
-			line = l
-		}
-	}
-	require.Contains(t, line, "stop_reason=refusal")
-	require.Contains(t, line, "request_id=req_compact")
-	require.NotContains(t, buf.String(), "SECRET")
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
+	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 )
 
@@ -85,6 +86,9 @@ type btwRemote struct {
 	// turnErr is the error of the current turn's last step. A provider error
 	// ends the turn with it and no EvDone, so the idle report completes it.
 	turnErr error
+	// answered reports that the latest step replied with text or an image,
+	// and aborted that the user cancelled the turn.
+	answered, aborted bool
 	// pending holds the dialog-local IDs of the fork's open requests.
 	pending    map[string]bool
 	invalidate func()
@@ -417,8 +421,20 @@ func (d *btwDialog) pumpRemote(rem *btwRemote, generation uint64, events <-chan 
 			d.mu.Lock()
 			rem.turnErr = e.Err
 			d.mu.Unlock()
+		case core.EvTurnStart:
+			d.mu.Lock()
+			rem.answered = false
+			d.mu.Unlock()
+			d.handleAgentEvent(turnIdx, generation, ev.Agent)
+		case core.EvAssistantMessage:
+			if isAnswer(e.Message) {
+				d.mu.Lock()
+				rem.answered = true
+				d.mu.Unlock()
+			}
+			d.handleAgentEvent(turnIdx, generation, ev.Agent)
 		case core.EvDone:
-			d.completeTurn(turnIdx, generation, "")
+			d.completeTurn(turnIdx, generation, d.missingAnswer(rem, turnIdx, generation))
 		case core.EvError:
 			msg := "turn failed"
 			if e.Err != nil {
@@ -434,19 +450,51 @@ func (d *btwDialog) pumpRemote(rem *btwRemote, generation uint64, events <-chan 
 	}
 }
 
+func isAnswer(msg provider.Message) bool {
+	for _, content := range msg.Content {
+		switch block := content.(type) {
+		case provider.TextBlock:
+			if strings.TrimSpace(block.Text) != "" {
+				return true
+			}
+		case provider.ImageBlock:
+			return true
+		}
+	}
+	return false
+}
+
+// missingAnswer explains a turn whose last step gave no answer, which would
+// otherwise show nothing. It is empty after an answer or a user abort.
+func (d *btwDialog) missingAnswer(rem *btwRemote, turnIdx int, generation uint64) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if generation != d.generation || rem.answered || rem.aborted {
+		return ""
+	}
+	if rem.turnErr != nil {
+		return rem.turnErr.Error()
+	}
+	return "no answer received"
+}
+
 // completeFailedTurn completes a running turn whose last step failed. A turn
 // without such an error may not have started yet: an idle report that predates
 // its submission leaves it alone.
 func (d *btwDialog) completeFailedTurn(rem *btwRemote, generation uint64) bool {
 	d.mu.Lock()
-	turnIdx, err := rem.turn, rem.turnErr
+	turnIdx, err, aborted := rem.turn, rem.turnErr, rem.aborted
 	rem.turnErr = nil
 	loading := d.loading && d.remote == rem
 	d.mu.Unlock()
 	if err == nil || !loading {
 		return false
 	}
-	d.completeTurn(turnIdx, generation, err.Error())
+	msg := err.Error()
+	if aborted {
+		msg = ""
+	}
+	d.completeTurn(turnIdx, generation, msg)
 	return true
 }
 
@@ -593,10 +641,13 @@ func (d *btwDialog) submitRemoteLocked(rem *btwRemote, question string, invalida
 	d.spin.Start()
 	d.turns = append(d.turns, btwTurn{User: question})
 	turnIdx := len(d.turns) - 1
-	rem.turn, rem.turnErr = turnIdx, nil
+	rem.turn, rem.turnErr, rem.answered, rem.aborted = turnIdx, nil, false, false
 	generation := d.generation
 	timeout := rem.timeout
 	d.cancel = func() {
+		d.mu.Lock()
+		rem.aborted = true
+		d.mu.Unlock()
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()

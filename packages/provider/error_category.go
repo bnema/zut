@@ -34,7 +34,7 @@ func ErrorCategory(err error) string {
 	if errors.As(err, &refusal) {
 		return ErrorCategoryRefusal
 	}
-	if isProviderStopError(err) {
+	if IsStopError(err) {
 		return ErrorCategoryOther
 	}
 	if IsContextOverflowError(err) {

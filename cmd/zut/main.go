@@ -3,12 +3,14 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"runtime/debug"
 	"strings"
 
 	"github.com/bnema/zut/packages/agent"
+	"github.com/bnema/zut/packages/tui"
 )
 
 // Injected at build time via -ldflags "-X main.version=... -X main.commit=... -X main.date=...".
@@ -37,9 +39,15 @@ func main() {
 		v = v + ")"
 	}
 	if err := agent.Run(os.Args[1:], v); err != nil {
-		fmt.Fprintln(os.Stderr, "zut:", err)
+		printError(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// printError writes a fatal error. Its text can quote a provider, so terminal
+// sequences are stripped.
+func printError(w io.Writer, err error) {
+	fmt.Fprintln(w, "zut:", tui.SanitizePlainText(err.Error()))
 }
 
 // resolvedVersion falls back to the module version embedded by Go when zut is

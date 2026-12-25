@@ -1141,7 +1141,7 @@ func (a *Agent) canRetryError(err error, attempt int) bool {
 		return false
 	}
 	// Checked before any text matching: these carry provider prose.
-	if isProviderStop(err) {
+	if provider.IsStopError(err) {
 		return false
 	}
 	var openErr *requestOpenError
@@ -1224,17 +1224,11 @@ func isRefusal(err error) bool {
 	return errors.As(err, &refusal)
 }
 
-// isProviderStop reports whether err describes how a response ended.
-func isProviderStop(err error) bool {
-	var unknown *provider.StopReasonError
-	return isRefusal(err) || errors.As(err, &unknown)
-}
-
 func classifyRetryReason(err error) RetryReason {
 	if err == nil {
 		return RetryReasonUnknown
 	}
-	if isProviderStop(err) {
+	if provider.IsStopError(err) {
 		return RetryReasonClient
 	}
 	msg := strings.ToLower(err.Error())

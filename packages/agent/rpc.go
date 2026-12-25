@@ -179,7 +179,8 @@ func (b *rpcBridge) pump(port session.Port, events <-chan session.Event, done ch
 				continue
 			}
 			b.mu.Lock()
-			if e, ok := ev.Agent.(core.EvTurnEnd); ok && e.Err != nil {
+			// The last step decides: a retry that succeeds clears the error.
+			if e, ok := ev.Agent.(core.EvTurnEnd); ok {
 				b.turnErr = e.Err
 			}
 			b.mu.Unlock()
@@ -248,7 +249,7 @@ func (b *rpcBridge) finishActive() {
 	b.active, b.turnErr = nil, nil
 	b.mu.Unlock()
 	if !compact {
-		if turnErr != nil && !errors.Is(turnErr, context.Canceled) && !strings.Contains(turnErr.Error(), context.Canceled.Error()) {
+		if turnErr != nil && !errors.Is(turnErr, context.Canceled) {
 			b.write(map[string]any{"type": "error", "message": turnErr.Error()})
 		}
 		b.write(map[string]any{"type": "done"})

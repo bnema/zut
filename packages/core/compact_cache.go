@@ -110,7 +110,7 @@ func cachedCompactionFallback(err error) bool {
 	}
 	// The serialized transcript words the request differently, so it may pass
 	// where the cached one was refused or ended for an unknown reason.
-	if isProviderStop(err) {
+	if provider.IsStopError(err) {
 		return true
 	}
 	switch provider.ErrorCategory(err) {

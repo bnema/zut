@@ -1235,9 +1235,7 @@ func (q *turnCallbacks) add(item turnCallback) {
 // silentTurnError reports whether err would end a turn with nothing on screen
 // to explain it: a refused or unexplained response, or no final answer.
 func silentTurnError(err error) bool {
-	var refusal *provider.RefusalError
-	var unknown *provider.StopReasonError
-	return errors.As(err, &refusal) || errors.As(err, &unknown) || errors.Is(err, core.ErrIncompleteTurn)
+	return provider.IsStopError(err) || errors.Is(err, core.ErrIncompleteTurn)
 }
 
 // rescueEligible mirrors modes.classifyRescueError: network, auth, permission,

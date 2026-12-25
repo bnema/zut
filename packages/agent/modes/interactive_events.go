@@ -221,13 +221,11 @@ func (i *Interactive) handleEvent(ev core.AgentEvent) {
 		// transcript anchor never outlives its request.
 		i.stream.Finish()
 		if e.Stop == provider.StopLength {
-			// The model hit its output-token cap mid-response, so the
-			// reply (often a long write/edit) is truncated. Surface it
-			// explicitly, otherwise the turn just ends and reads like
-			// the UI gave up. The agent already requests the model's
-			// full MaxOutput budget, so this means the response genuinely
-			// exceeded that ceiling; ask the user to continue.
-			i.statusErr = "response hit the model's output-token limit and was cut off, ask it to continue"
+			// The model hit its output-token cap or filled its context
+			// window mid-response, so the reply (often a long write/edit)
+			// is truncated. Surface it explicitly, otherwise the turn just
+			// ends and reads like the UI gave up.
+			i.statusErr = "response hit a model token limit and was cut off, ask it to continue"
 			i.statusOK = ""
 			return
 		}

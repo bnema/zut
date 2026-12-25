@@ -174,7 +174,7 @@ func (d *rescueDialog) Render(th tui.Theme, width, height int) []string {
 
 	// The picker keeps a bounded preview; the details view retains the entire
 	// diagnostic and owns its viewport rather than letting the pane clip it.
-	errorRows := wrapDialogTextRows(sanitizeSessionTreeText(d.reason), width)
+	errorRows := wrapDialogTextRows(sanitizeSessionTreeText(tui.SanitizePlainText(d.reason)), width)
 	if d.details {
 		hint := wrapDialogTextRows("↑/↓ or pgup/pgdn: scroll; tab/esc: back", width)
 		hint = hint[:min(len(hint), max(0, height-1))]
