@@ -62,6 +62,8 @@ func (c *Controller) replaceAgent(ag *core.Agent) {
 		ag.RestoreMessages(old.Messages())
 		ag.SeedCost(old.Cost())
 		ag.SeedLastTurnUsage(old.LastTurnUsage())
+		// A session file seeds them too, but there may be none.
+		ag.SetRetainedSkills(old.RetainedSkills())
 	}
 	c.settings.replaceErr = c.turnSeam.setAgent(ag)
 	if c.settings.replaceErr == nil {
@@ -303,6 +305,10 @@ func (c *Controller) ChangeCWD(ctx context.Context, path string) error {
 		// The store has staged a fresh agent. Do not carry the old transcript over.
 		if err := c.setAgent(nil); err != nil {
 			return err
+		}
+		// A held retry finds an empty transcript, so it sends its prompt again.
+		for i := range c.turn.queue {
+			c.turn.queue[i].Input.delivered = false
 		}
 		// Reports of the old directory's work do not follow it, waiting or later.
 		c.discardReports()

@@ -605,7 +605,6 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 	if len(c.turn.queue) != waiting {
 		c.publishQueue()
 	}
-	var skillPinsRaw *string
 	if !continuing {
 		ag.ResetRepetitionGuard()
 		c.applyScheduledGuard(ag, in.Origin)
@@ -616,7 +615,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 			var pinned []core.RetainedSkill
 			in.Text, pinned = c.consumeSkillPins(raw)
 			if in.Text != raw {
-				skillPinsRaw = &raw
+				in.skillPinsRaw = &raw
 			}
 			in.invokedSkills = appendInvokedSkills(in.invokedSkills, pinned...)
 		}
@@ -700,8 +699,8 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 			err = ag.Continue(ctx, sink)
 		} else {
 			var meta map[string]string
-			if skillPinsRaw != nil {
-				meta = map[string]string{SkillPinsRawMetaKey: *skillPinsRaw}
+			if in.skillPinsRaw != nil {
+				meta = map[string]string{SkillPinsRawMetaKey: *in.skillPinsRaw}
 			}
 			err = ag.PromptWithMeta(ctx, in.Text, in.Images, core.WithInvokedSkills(meta, in.invokedSkills), sink)
 		}

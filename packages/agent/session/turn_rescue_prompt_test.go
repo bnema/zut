@@ -102,14 +102,11 @@ func TestRescueSendsPromptOnce(t *testing.T) {
 // A retry that waits in the queue, such as after a stopped compaction, neither
 // repeats its prompt nor swallows the messages queued with it.
 func TestQueuedRescueRetryOnlyContinues(t *testing.T) {
-	for name, tc := range map[string]struct {
-		queue    []Input
-		requests int
-	}{
-		"alone":              {[]Input{{Text: "first", Origin: InputOriginUser, delivered: true}}, 1},
-		"with a new message": {[]Input{{Text: "first", Origin: InputOriginUser, delivered: true}, {Text: "second", Origin: InputOriginUser}}, 1},
+	for name, queue := range map[string][]Input{
+		"alone":              {{Text: "first", Origin: InputOriginUser, delivered: true}},
+		"with a new message": {{Text: "first", Origin: InputOriginUser, delivered: true}, {Text: "second", Origin: InputOriginUser}},
 		// Another turn answers the whole transcript: nothing is left to retry.
-		"behind another turn": {[]Input{{Text: "first", Origin: InputOriginScheduler, delivered: true}, {Text: "second", Origin: InputOriginUser}}, 1},
+		"behind another turn": {{Text: "first", Origin: InputOriginScheduler, delivered: true}, {Text: "second", Origin: InputOriginUser}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -119,15 +116,15 @@ func TestQueuedRescueRetryOnlyContinues(t *testing.T) {
 				ag, requests := scriptedAgent(t, c, ctx, nil, func(int) <-chan provider.Event { return textReply("ok") })
 				ag.AppendUserContext("first", nil)
 				require.NoError(t, c.call(ctx, func() {
-					for _, in := range tc.queue {
+					for _, in := range queue {
 						c.enqueue(in)
 					}
 					c.drainQueued()
 				}))
 				synctest.Wait()
-				require.Len(t, requests, tc.requests)
+				require.Len(t, requests, 1)
 				require.Equal(t, 1, textCount(ag.Messages(), "first"))
-				require.Equal(t, len(tc.queue)-1, textCount(ag.Messages(), "second"))
+				require.Equal(t, len(queue)-1, textCount(ag.Messages(), "second"))
 				require.Zero(t, textCount(ag.Messages(), rescueContinuePrompt))
 				require.NoError(t, c.call(ctx, func() { require.Empty(t, c.turn.queue) }))
 			})
