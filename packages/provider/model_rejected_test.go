@@ -23,6 +23,28 @@ func TestIsModelRejectedError(t *testing.T) {
 			t.Errorf("IsModelRejectedError(%v) = %v", tc.err, got)
 		}
 	}
+	for _, tc := range []struct {
+		model, message string
+		want           bool
+	}{
+		{"kimi", "kimi: http 404: page not found", false},
+		{"chat", `openai: http 404: no route for /v1/chat/completions`, false},
+		{"chat", "openai: http 404: POST /chat not found", false},
+		{"gpt-5", "openai: http 404: gpt-5-mini is unknown", false},
+		{"gpt-5", "openai: http 404: gpt-5.1 is unknown", false},
+		{"gpt-5", "openrouter: http 404: openai/gpt-5 is unknown", false},
+		{"openai/gpt-5", `openrouter: http 404: {"message":"No endpoints found for openai/gpt-5."}`, true},
+		{"openai/gpt-5", `openrouter: http 404: "openai/gpt-5"`, true},
+		{"llama3:8b", "ollama: http 404: model 'llama3:8b' not found", true},
+		{"my-model", "openai: http 404: unknown model my-model: check the name", true},
+		{"my-model", "openai: http 404: not-my-model, my-model, gone", true},
+		{"gemini-x", `google: http 404: {"message":"models/gemini-x is not found"}`, true},
+		{"gemini-x", "google: http 404: /v1beta/models/gemini-x:generateContent", false},
+	} {
+		if got := IsModelRejectedError(errors.New(tc.message), tc.model); got != tc.want {
+			t.Errorf("IsModelRejectedError(%q, %q) = %v", tc.message, tc.model, got)
+		}
+	}
 	if IsModelRejectedError(errors.New("openai: http 404: not found"), "") {
 		t.Error("a 404 without a model name says nothing about the model")
 	}

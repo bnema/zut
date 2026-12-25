@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"unicode/utf8"
 
 	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
@@ -106,54 +108,60 @@ func TestBlockedTurnSaysWhy(t *testing.T) {
 
 // The repetition guard explains its own stop.
 func TestRepetitiveLoopAddsNoErrorNote(t *testing.T) {
-	client := providermocks.NewMockClient(t)
-	failCurrentWork(client)
-	client.EXPECT().Name().Return("test").Maybe()
-	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, provider.Request) (<-chan provider.Event, error) {
-		ch := make(chan provider.Event, 1)
-		ch <- provider.EventDone{Stop: provider.StopContinue, Message: provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "again"}}}}
-		close(ch)
-		return ch, nil
-	})
-	c, ctx, goal, _ := rescueController(t)
-	goal.EXPECT().goalAfterTurn(mock.Anything).Return().Maybe()
-	require.NoError(t, c.call(ctx, func() { c.turn.agent = core.NewAgent(client, "test", "", nil) }))
-	events, err := c.Subscribe(ctx, 0)
-	require.NoError(t, err)
-	require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
-	notes, _ := errorNotes(t, c, ctx, events)
-	require.Empty(t, notes)
+	synctest.Test(t, func(t *testing.T) {
+		client := providermocks.NewMockClient(t)
+		failCurrentWork(client)
+		client.EXPECT().Name().Return("test").Maybe()
+		client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, provider.Request) (<-chan provider.Event, error) {
+			ch := make(chan provider.Event, 1)
+			ch <- provider.EventDone{Stop: provider.StopContinue, Message: provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "again"}}}}
+			close(ch)
+			return ch, nil
+		})
+		c, ctx := newSyncTestController(t)
+		goal, _ := mockRescueSeams(t, c, ctx)
+		goal.EXPECT().goalAfterTurn(mock.Anything).Return().Maybe()
+		require.NoError(t, c.call(ctx, func() { c.turn.agent = core.NewAgent(client, "test", "", nil) }))
+		events, err := c.Subscribe(ctx, 0)
+		require.NoError(t, err)
+		require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
+		notes, _ := errorNotes(t, c, ctx, events)
+		require.Empty(t, notes)
 
-	// A turn continued on the stopped agent has no guard event to explain it.
-	require.NoError(t, c.call(ctx, func() { err = c.runTurn(Input{}, true) }))
-	require.NoError(t, err)
-	notes, _ = errorNotes(t, c, ctx, events)
-	require.Len(t, notes, 1)
-	require.Contains(t, notes[0], core.ErrRepetitiveLoop.Error())
+		// A turn continued on the stopped agent has no guard event to explain it.
+		require.NoError(t, c.call(ctx, func() { err = c.runTurn(Input{}, true) }))
+		require.NoError(t, err)
+		notes, _ = errorNotes(t, c, ctx, events)
+		require.Len(t, notes, 1)
+		require.Contains(t, notes[0], core.ErrRepetitiveLoop.Error())
+	})
 }
 
 func TestCancelledTurnIsSilent(t *testing.T) {
-	c, ctx, goal, confirm := rescueController(t)
-	goal.EXPECT().goalAfterTurn(mock.Anything).Return().Maybe()
-	goal.EXPECT().goalOnAbort().Return().Once()
-	confirm.EXPECT().denyAllPending("turn cancelled").Return().Once()
-	started := make(chan struct{})
-	client := providermocks.NewMockClient(t)
-	failCurrentWork(client)
-	client.EXPECT().Name().Return("test").Maybe()
-	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, _ provider.Request) (<-chan provider.Event, error) {
-		close(started)
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}).Once()
-	require.NoError(t, c.call(ctx, func() { c.turn.agent = core.NewAgent(client, "test", "", nil) }))
-	events, err := c.Subscribe(ctx, 0)
-	require.NoError(t, err)
-	require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
-	recv(t, ctx, (<-chan struct{})(started))
-	require.NoError(t, c.call(ctx, c.cancelTurn))
-	notes, _ := errorNotes(t, c, ctx, events)
-	require.Empty(t, notes)
+	synctest.Test(t, func(t *testing.T) {
+		c, ctx := newSyncTestController(t)
+		goal, confirm := mockRescueSeams(t, c, ctx)
+		goal.EXPECT().goalAfterTurn(mock.Anything).Return().Maybe()
+		goal.EXPECT().goalOnAbort().Return().Once()
+		confirm.EXPECT().denyAllPending("turn cancelled").Return().Once()
+		started := make(chan struct{})
+		client := providermocks.NewMockClient(t)
+		failCurrentWork(client)
+		client.EXPECT().Name().Return("test").Maybe()
+		client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, _ provider.Request) (<-chan provider.Event, error) {
+			close(started)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}).Once()
+		require.NoError(t, c.call(ctx, func() { c.turn.agent = core.NewAgent(client, "test", "", nil) }))
+		events, err := c.Subscribe(ctx, 0)
+		require.NoError(t, err)
+		require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
+		recv(t, ctx, (<-chan struct{})(started))
+		require.NoError(t, c.call(ctx, c.cancelTurn))
+		notes, _ := errorNotes(t, c, ctx, events)
+		require.Empty(t, notes)
+	})
 }
 
 func TestRescueEligibleFailureNotesOnlyWithoutRetry(t *testing.T) {
@@ -170,34 +178,214 @@ func TestRescueEligibleFailureNotesOnlyWithoutRetry(t *testing.T) {
 		{name: "aborted", err: errors.New("turn cancelled"), abort: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, ctx, goal, confirm := rescueController(t)
-			goal.EXPECT().goalAfterTurn(mock.Anything).Return().Once()
-			asked, answer := make(chan struct{}), make(chan struct{})
-			confirm.EXPECT().awaitPending(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, PendingRequest) ([]tools.QuestionAnswer, error) {
-				close(asked)
-				<-answer
-				return tc.answers, tc.err
-			}).Once()
-			builder := newMockAgentBuilderLocal(t)
-			if tc.answers != nil {
-				builder.EXPECT().BuildAgentForRescue("openai", "new").Return(promptAgent(t, make(chan string, 2)), "openai", "new", nil).Once()
-			}
-			require.NoError(t, c.call(ctx, func() { c.turn.agent = rateLimitedAgent(t); c.deps.AgentBuilder = builder }))
-			events, err := c.Subscribe(ctx, 0)
-			require.NoError(t, err)
-			require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
-			recv(t, ctx, (<-chan struct{})(asked))
-			if tc.abort {
-				goal.EXPECT().goalOnAbort().Return().Once()
-				confirm.EXPECT().denyAllPending("turn cancelled").Return().Once()
-				require.NoError(t, c.call(ctx, c.cancelTurn))
-			}
-			close(answer)
-			notes, _ := errorNotes(t, c, ctx, events)
-			require.Len(t, notes, len(tc.want))
-			for i, want := range tc.want {
-				require.Contains(t, notes[i], want)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				c, ctx := newSyncTestController(t)
+				goal, confirm := mockRescueSeams(t, c, ctx)
+				goal.EXPECT().goalAfterTurn(mock.Anything).Return().Once()
+				asked, answer := make(chan struct{}), make(chan struct{})
+				confirm.EXPECT().awaitPending(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, PendingRequest) ([]tools.QuestionAnswer, error) {
+					close(asked)
+					<-answer
+					return tc.answers, tc.err
+				}).Once()
+				builder := newMockAgentBuilderLocal(t)
+				if tc.answers != nil {
+					builder.EXPECT().BuildAgentForRescue("openai", "new").Return(promptAgent(t, make(chan string, 2)), "openai", "new", nil).Once()
+				}
+				require.NoError(t, c.call(ctx, func() { c.turn.agent = rateLimitedAgent(t); c.deps.AgentBuilder = builder }))
+				events, err := c.Subscribe(ctx, 0)
+				require.NoError(t, err)
+				require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
+				recv(t, ctx, (<-chan struct{})(asked))
+				if tc.abort {
+					goal.EXPECT().goalOnAbort().Return().Once()
+					confirm.EXPECT().denyAllPending("turn cancelled").Return().Once()
+					require.NoError(t, c.call(ctx, c.cancelTurn))
+				}
+				close(answer)
+				notes, _ := errorNotes(t, c, ctx, events)
+				require.Len(t, notes, len(tc.want))
+				for i, want := range tc.want {
+					require.Contains(t, notes[i], want)
+				}
+			})
 		})
 	}
+}
+
+// A declined rescue of a rejected model still says how to change it.
+func TestDeclinedRescueOfRejectedModelHints(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, ctx := newSyncTestController(t)
+		goal, confirm := mockRescueSeams(t, c, ctx)
+		goal.EXPECT().goalAfterTurn(mock.Anything).Return().Once()
+		confirm.EXPECT().awaitPending(mock.Anything, mock.Anything).Return(nil, tools.ErrQuestionsDeclined).Once()
+		ag := erroringAgent(t, errors.New(`openai: http 403: {"error":{"code":"model_not_found"}}`))
+		require.NoError(t, c.call(ctx, func() { c.turn.agent = ag; c.deps.AgentBuilder = newMockAgentBuilderLocal(t) }))
+		events, err := c.Subscribe(ctx, 0)
+		require.NoError(t, err)
+		require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
+		notes, _ := errorNotes(t, c, ctx, events)
+		require.Len(t, notes, 1)
+		require.True(t, strings.HasSuffix(notes[0], modelHint), notes[0])
+		require.Equal(t, notes, snapshotErrors(t, c, ctx))
+	})
+}
+
+// erroringAgent fails its first stream with err and answers the next ones.
+func erroringAgent(t *testing.T, err error) *core.Agent {
+	client := providermocks.NewMockClient(t)
+	failCurrentWork(client)
+	client.EXPECT().Name().Return("openai").Maybe()
+	client.EXPECT().Stream(mock.Anything, mock.Anything).Return(nil, err).Once()
+	client.EXPECT().Stream(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, provider.Request) (<-chan provider.Event, error) {
+		return reply("ok"), nil
+	}).Maybe()
+	ag := core.NewAgent(client, "old", "", nil)
+	ag.MaxRetries = 0
+	return ag
+}
+
+func snapshotErrors(t *testing.T, c *Controller, ctx context.Context) []string {
+	t.Helper()
+	snap, err := c.Snapshot(ctx)
+	require.NoError(t, err)
+	var out []string
+	for _, n := range snap.Notes {
+		if n.Level == "error" {
+			out = append(out, n.Text)
+		}
+	}
+	return out
+}
+
+// failedOnce runs one turn that fails with a plain error.
+func failedOnce(t *testing.T) (*Controller, context.Context) {
+	t.Helper()
+	c, ctx := newSyncTestController(t)
+	goal, _ := mockRescueSeams(t, c, ctx)
+	goal.EXPECT().goalAfterTurn(mock.Anything).Return().Maybe()
+	ag := erroringAgent(t, errors.New("openai: http 400: nope"))
+	require.NoError(t, c.call(ctx, func() { c.turn.agent = ag }))
+	require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
+	waitIdle(t, c, ctx)
+	return c, ctx
+}
+
+func TestSnapshotKeepsLastTurnError(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		after func(t *testing.T, c *Controller, ctx context.Context)
+		kept  bool
+	}{
+		{name: "reattach", after: func(*testing.T, *Controller, context.Context) {}, kept: true},
+		{name: "next turn", after: func(t *testing.T, c *Controller, ctx context.Context) {
+			require.NoError(t, c.Submit(ctx, Input{Text: "again"}))
+			waitIdle(t, c, ctx)
+		}},
+		{name: "transcript cleared", after: func(t *testing.T, c *Controller, ctx context.Context) {
+			require.NoError(t, c.call(ctx, func() { require.NoError(t, c.setAgent(nil)) }))
+		}},
+		{name: "model switched", after: func(t *testing.T, c *Controller, ctx context.Context) {
+			builder := newMockAgentBuilderLocal(t)
+			builder.EXPECT().BuildAgentFor("openai", "new").Return(core.NewAgent(providermocks.NewMockClient(t), "new", "", nil), "openai", "new", nil).Once()
+			require.NoError(t, c.call(ctx, func() { c.deps.AgentBuilder = builder }))
+			require.NoError(t, c.SetModel(ctx, "openai", "new"))
+		}},
+		{name: "compacted", after: func(t *testing.T, c *Controller, ctx context.Context) {
+			require.NoError(t, c.call(ctx, func() {
+				var messages []provider.Message
+				for range 20 {
+					messages = append(messages,
+						provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "question"}}},
+						provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "answer"}}})
+				}
+				c.turn.agent.RestoreMessages(messages)
+			}))
+			events, err := c.Subscribe(ctx, 0)
+			require.NoError(t, err)
+			require.NoError(t, c.Compact(ctx))
+			nextKinds(t, ctx, events, EvMessagesReplaced)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, ctx := failedOnce(t)
+				require.Equal(t, []string{"openai: http 400: nope"}, snapshotErrors(t, c, ctx))
+				tc.after(t, c, ctx)
+				if tc.kept {
+					require.Equal(t, []string{"openai: http 400: nope"}, snapshotErrors(t, c, ctx))
+				} else {
+					require.Empty(t, snapshotErrors(t, c, ctx))
+				}
+			})
+		})
+	}
+}
+
+// Clients apply notes in order, so a retained extension note must not hide the
+// turn error.
+func TestSnapshotPutsTurnErrorLast(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, ctx := failedOnce(t)
+		require.NoError(t, c.call(ctx, func() {
+			c.ext.notes = append(c.ext.notes, ownedExtNote{note: Note{Level: "info", Text: "extension"}})
+		}))
+		snap, err := c.Snapshot(ctx)
+		require.NoError(t, err)
+		require.Equal(t, []Note{{Level: "info", Text: "extension"}, {Level: "error", Text: "openai: http 400: nope"}}, snap.Notes)
+	})
+}
+
+// A pending rescue keeps the session busy: no idle info may end an RPC prompt
+// before the failure is explained.
+func TestRescueStaysBusyUntilErrorNote(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, ctx := newSyncTestController(t)
+		goal, confirm := mockRescueSeams(t, c, ctx)
+		goal.EXPECT().goalAfterTurn(mock.Anything).Return().Once()
+		confirm.EXPECT().awaitPending(mock.Anything, mock.Anything).Return(nil, tools.ErrQuestionsDeclined).Once()
+		require.NoError(t, c.call(ctx, func() { c.turn.agent = rateLimitedAgent(t); c.deps.AgentBuilder = newMockAgentBuilderLocal(t) }))
+		events, err := c.Subscribe(ctx, 0)
+		require.NoError(t, err)
+		require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
+		requireNoteBeforeIdle(t, ctx, events)
+	})
+}
+
+func requireNoteBeforeIdle(t *testing.T, ctx context.Context, events <-chan Event) {
+	t.Helper()
+	running := false
+	for {
+		ev := recv(t, ctx, events)
+		if n, ok := ev.Data.(NoteEvent); ok && n.Note.Level == "error" {
+			return
+		}
+		if info, ok := ev.Data.(InfoEvent); ok {
+			require.False(t, running && info.Info.Run == RunStateIdle, "idle before the error note")
+			running = running || info.Info.Run == RunStateRunning
+		}
+	}
+}
+
+// An RPC client ends its prompt on the idle info, so the note comes first.
+func TestErrorNotePrecedesIdleInfo(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, ctx := failedOnce(t)
+		events, err := c.Subscribe(ctx, 0)
+		require.NoError(t, err)
+		requireNoteBeforeIdle(t, ctx, events)
+	})
+}
+
+func TestLongTurnErrorIsCutAndKeepsHint(t *testing.T) {
+	// The odd prefix puts a two-byte rune across the limit.
+	long := "x" + strings.Repeat("é", 4096)
+	got := turnErrorText(errors.New(long+" model_not_found"), "m")
+	text, hinted := strings.CutSuffix(got, modelHint)
+	require.True(t, hinted, "classified on the full error")
+	require.LessOrEqual(t, len(text), 4096)
+	require.Greater(t, len(text), 4090)
+	require.True(t, utf8.ValidString(text))
+	require.True(t, strings.HasPrefix(long, text))
 }

@@ -151,7 +151,7 @@ func (i *Interactive) dismissFadedErrorLocked(now time.Time) bool {
 // the previous session, so none of them is archived into the next one.
 // Caller holds i.mu.
 func (i *Interactive) resetSessionNoticesLocked() {
-	i.extNotes, i.retainedErrors = nil, nil
+	i.extNotes, i.retainedErrors, i.shownErrors = nil, nil, nil
 	i.statusErr, i.statusOK = "", ""
 	i.statusErrMsg, i.statusErrOverflow = "", false
 	i.statusErrAt = time.Time{}

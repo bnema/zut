@@ -207,6 +207,7 @@ func (c *Controller) beginCompact(next *Input) error {
 					c.deps.SessionStore.FlushSession()
 				}
 				c.publish(EvCompaction, CompactionEvent{Phase: "done", Summary: summary})
+				c.turn.lastError = ""
 				c.publish(EvMessagesReplaced, MessagesReplacedEvent{})
 			}
 			if declined {
@@ -271,13 +272,16 @@ func (c *Controller) rescueTurn(cause error, retry Input) {
 					c.turnSeam.holdUpdates()
 				}
 				// A user abort stays silent. Otherwise no retry follows, so
-				// say why the turn failed, unless the rescue note already did.
-				if !aborted {
-					if !declined {
-						c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: "rescue failed: " + err.Error()}})
-					}
-					if declined || !errors.Is(err, cause) {
-						c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: turnErrorText(cause, failedModel)}})
+				// say why the turn failed.
+				switch {
+				case aborted:
+				case declined:
+					c.publishTurnError(turnErrorText(cause, failedModel))
+				default:
+					c.publishTurnError(cutErrorText("rescue failed: " + err.Error()))
+					// Unless the rescue note already gave the cause.
+					if !errors.Is(err, cause) {
+						c.publishTurnError(turnErrorText(cause, failedModel))
 					}
 				}
 				// A failed rescue must not strand input queued behind the failed

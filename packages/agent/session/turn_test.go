@@ -593,6 +593,8 @@ func TestTurnRepetitionRebuildsQueueOnce(t *testing.T) {
 	require.Empty(t, queue)
 	events, err := c.Subscribe(ctx, before.Seq)
 	require.NoError(t, err)
+	// The turn error comes first, before anything that may report idle.
+	require.Equal(t, EvNote, (<-events).Kind)
 	first := (<-events)
 	require.Equal(t, EvQueue, first.Kind)
 	texts := []string{}

@@ -392,6 +392,10 @@ func (i *Interactive) hydrateLocked(snap session.Snapshot) {
 	i.goalHistory = append([]core.SessionGoal(nil), snap.GoalHistory...)
 	i.applyExtChromeLocked(snap.ExtChrome)
 	for _, n := range snap.Notes {
+		// A snapshot repeats errors already shown, maybe dismissed since.
+		if n.Level == "error" && i.shownErrors[n.Text] {
+			continue
+		}
 		i.applyNoteLocked(n)
 	}
 	// Live turn: rebuild streamed text and tool panels as of snap.Seq.
@@ -571,6 +575,10 @@ func (i *Interactive) applyNoteLocked(n session.Note) {
 	switch n.Level {
 	case "error":
 		i.statusErr, i.statusOK = n.Text, ""
+		if i.shownErrors == nil {
+			i.shownErrors = map[string]bool{}
+		}
+		i.shownErrors[n.Text] = true
 	case "warning", "warn":
 		i.extNotes = append(i.extNotes, warnNoteMark+tui.SanitizePlainText(n.Text))
 	default:
@@ -640,6 +648,8 @@ func (i *Interactive) handleSessionEvent(ctx context.Context, ev session.Event) 
 		case core.EvTurnStart:
 			i.dismissNextPromptLocked()
 			i.portTurnEnd = nil
+			// The same error from a new turn is news.
+			i.shownErrors = nil
 		case core.EvTurnEnd:
 			i.portTurnEnd = &e
 		}
@@ -734,6 +744,10 @@ func (i *Interactive) applySessionViewEventLocked(ev session.Event) {
 			}
 			i.alertGoalTransitionLocked(i.goalStatus, status)
 			wasBusy, end := i.busy, i.portTurnEnd
+			// A turn may fail before its start event.
+			if d.Info.Run == session.RunStateRunning && i.portInfo.Run != session.RunStateRunning {
+				i.shownErrors = nil
+			}
 			i.applyInfoLocked(d.Info)
 			if wasBusy && !i.busy {
 				i.maybeRequestNextPromptLocked(end)

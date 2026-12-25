@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
@@ -47,8 +48,19 @@ type turnState struct {
 	// loopStopShown records that the running turn's repetition guard stop
 	// already told the user why it ends.
 	loopStopShown bool
+	// lastError is the note that explains why the last turn failed, kept for
+	// clients that attach after it was published.
+	lastError string
 	// started is when the running turn began, for duration logging.
 	started time.Time
+}
+
+// errorInto adds the last turn error. It goes after the other notes, so none of
+// them replaces it on a client.
+func (s *turnState) errorInto(out *Snapshot) {
+	if s.lastError != "" {
+		out.Notes = append(out.Notes, Note{Level: "error", Text: s.lastError})
+	}
 }
 
 func (s *turnState) snapshotInto(out *Snapshot) {
@@ -461,6 +473,12 @@ func (c *Controller) publishTurnInfo() {
 func (c *Controller) publishError(text string) {
 	c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: text}})
 }
+
+// publishTurnError publishes why a turn failed and keeps it for snapshots.
+func (c *Controller) publishTurnError(text string) {
+	c.turn.lastError = text
+	c.publishError(text)
+}
 func (c *Controller) startTurn(in Input) error { return c.runTurn(in, false) }
 
 // steerable reports whether a busy Submit of in would steer the running turn
@@ -624,6 +642,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 	c.turn.end = core.EvTurnEnd{}
 	c.turn.endSeen = false
 	c.turn.loopStopShown = false
+	c.turn.lastError = ""
 	c.turn.started = c.deps.Clock()
 	c.logger().Info("turn started", "origin", logOrigin(in.Origin), "continuing", continuing)
 	c.turn.input = nil
@@ -705,8 +724,24 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 	if c.deps.SessionStore != nil {
 		c.deps.SessionStore.FlushSession()
 	}
+	// Baseline offers a model rescue for recoverable provider failures and
+	// retries the prompt, so those are not reported here.
+	rescue := err != nil && ctx.Err() == nil && failed != nil && rescueEligible(err)
+	// Clients do not show a turn's error by themselves. Said here, before the
+	// idle info that ends an RPC prompt and before a queued turn starts. A
+	// blocked turn reports it on its end event only.
+	cause := err
+	if cause == nil {
+		cause = c.turn.end.Err
+	}
+	shown := c.turn.loopStopShown && errors.Is(cause, core.ErrRepetitiveLoop)
+	if !rescue && cause != nil && ctx.Err() == nil && !errors.Is(cause, context.Canceled) && !shown {
+		c.publishTurnError(turnErrorText(cause, c.turn.agent.Model))
+	}
 	// Apply tools that became available during the turn before the next.
 	c.flushToolRefresh()
+	// Clients see the session busy while the rescue holds the queue.
+	c.turn.rescuing = rescue
 	// Match interactive_turn: repetition stops autonomous work but preserves
 	// explicit prompts; ordinary errors preserve host evidence without running
 	// it immediately; cancellation discards both. Scheduled work is separate.
@@ -765,30 +800,16 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 		c.withdrawCurrentWork(discarded...)
 	}
 	c.publishTurnInfo()
-	// Baseline offers a model rescue for recoverable provider failures and
-	// retries the prompt; it is not a terminal goal error. rescueTurn waits off
-	// the actor; input that would steer joins the retried turn, the rest runs
-	// after it.
-	if err != nil && ctx.Err() == nil && failed != nil && rescueEligible(err) {
-		c.turn.rescuing = true
+	// A rescued failure is not a terminal goal error. rescueTurn waits off the
+	// actor; input that would steer joins the retried turn, the rest runs after
+	// it.
+	if rescue {
 		c.turn.rescueEnd = c.turn.end
 		c.turn.rescueEnd.Err = err
-		// Clients see the session busy while the rescue holds the queue.
-		c.publishTurnInfo()
 		// A turn started by an update already injected it, or holds it.
 		failed.updateDelivered = hostUpdate(failed.HostEvent, failed.Origin)
 		c.compactSeam.rescueTurn(err, *failed)
 		return
-	}
-	// Clients do not show a turn's error by themselves. Said here, before a
-	// queued turn starts. A blocked turn reports it on its end event only.
-	cause := err
-	if cause == nil {
-		cause = c.turn.end.Err
-	}
-	shown := c.turn.loopStopShown && errors.Is(cause, core.ErrRepetitiveLoop)
-	if cause != nil && ctx.Err() == nil && !errors.Is(cause, context.Canceled) && !shown {
-		c.publishError(turnErrorText(cause, c.turn.agent.Model))
 	}
 	if len(c.turn.queue) > 0 {
 		c.startQueued()
@@ -1142,6 +1163,10 @@ func (c *Controller) setAgent(ag *core.Agent) error {
 	c.cancelPrediction()
 	old := c.turn.agent
 	c.turn.agent = ag
+	if old != ag {
+		// The error belongs to the replaced model or transcript.
+		c.turn.lastError = ""
+	}
 	if old != nil && old != ag {
 		held := len(c.turn.held)
 		for _, message := range old.DrainQueuedMessages() {
@@ -1245,12 +1270,29 @@ func (q *turnCallbacks) add(item turnCallback) {
 	}
 }
 
+// maxErrorTextBytes bounds an error note: a provider may answer with a whole
+// HTML page.
+const maxErrorTextBytes = 4 << 10
+
+// cutErrorText shortens text to maxErrorTextBytes without splitting a rune.
+func cutErrorText(text string) string {
+	if len(text) <= maxErrorTextBytes {
+		return text
+	}
+	end := maxErrorTextBytes
+	for end > 0 && !utf8.RuneStart(text[end]) {
+		end--
+	}
+	return text[:end]
+}
+
 // turnErrorText is what the user reads about a turn that failed on model.
 func turnErrorText(err error, model string) string {
+	text := cutErrorText(err.Error())
 	if provider.IsModelRejectedError(err, model) {
-		return err.Error() + "; pick another model with /model"
+		text += "; pick another model with /model"
 	}
-	return err.Error()
+	return text
 }
 
 // rescueEligible mirrors modes.classifyRescueError: network, auth, permission,

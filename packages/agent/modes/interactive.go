@@ -619,6 +619,8 @@ type Interactive struct {
 	// retainedErrors are long errors whose capped notice was dismissed. Their
 	// full text stays in the scrolling chat until /clear or a session switch.
 	retainedErrors []string
+	// shownErrors are the error notes shown since the last turn started.
+	shownErrors map[string]bool
 
 	// The overlay stays active until the subscription applies its context message.
 	shellRunning bool

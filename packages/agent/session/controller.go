@@ -425,6 +425,7 @@ func (c *Controller) Snapshot(ctx context.Context) (Snapshot, error) {
 		c.res.snapshotInto(&out)
 		c.compact.snapshotInto(&out)
 		c.settings.snapshotInto(&out)
+		c.turn.errorInto(&out)
 		if buildErr != nil {
 			out.Notes = append(out.Notes, Note{Level: "error", Text: "session history unavailable: " + buildErr.Error()})
 		}
