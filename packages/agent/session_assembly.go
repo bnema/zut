@@ -894,14 +894,13 @@ func (a *sessionAssembly) notifyModel(notice string) {
 	}
 }
 
-// writeModelWarning prints ev on w when it is a note from notifyModel. Clients
+// writeModelWarning prints note on w when it is from notifyModel. Clients
 // without a note display use it, so that the warning is not lost. w may be nil.
-func writeModelWarning(w io.Writer, ev session.Event) {
-	n, ok := ev.Data.(session.NoteEvent)
-	if w == nil || !ok || n.Note.Level != "warning" {
+func writeModelWarning(w io.Writer, note session.Note) {
+	if w == nil || note.Level != "warning" {
 		return
 	}
-	if notice, ok := strings.CutPrefix(n.Note.Text, "["+modelNoteSource+"] "); ok {
+	if notice, ok := strings.CutPrefix(note.Text, "["+modelNoteSource+"] "); ok {
 		// An extension may use this source too: print one clean line.
 		fmt.Fprintf(w, "warning: %s\n", strings.Join(strings.Fields(tui.SanitizePlainText(notice)), " "))
 	}

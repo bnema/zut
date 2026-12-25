@@ -336,7 +336,9 @@ func pumpHeadless(ctx context.Context, events <-chan session.Event, w *headlessW
 					handle(ev.Agent)
 				}
 			case session.EvNote:
-				writeModelWarning(warnings, ev)
+				if n, ok := ev.Data.(session.NoteEvent); ok {
+					writeModelWarning(warnings, n.Note)
+				}
 			case session.EvPending:
 				if p, ok := ev.Data.(session.PendingEvent); ok && pending != nil {
 					pending(p.Pending)
@@ -358,27 +360,17 @@ func pumpHeadless(ctx context.Context, events <-chan session.Event, w *headlessW
 	}
 }
 
-// writePublishedModelWarning reads the events the session has published so
-// far and prints the model warning among them. Failures are ignored: the
-// caller already has an error to report.
-func writePublishedModelWarning(port session.Port, events <-chan session.Event, warnings io.Writer) {
-	ctx, cancel := context.WithTimeout(context.Background(), headlessShutdownTimeout)
+// writePublishedModelWarning prints the model warning the session has already
+// published. Failures are ignored: the caller already has an error to report.
+func writePublishedModelWarning(ctx context.Context, port session.Port, warnings io.Writer) {
+	ctx, cancel := context.WithTimeout(ctx, headlessShutdownTimeout)
 	defer cancel()
 	snap, err := port.Snapshot(ctx)
 	if err != nil {
 		return
 	}
-	for seq := uint64(0); seq < snap.Seq; {
-		select {
-		case ev, ok := <-events:
-			if !ok {
-				return
-			}
-			writeModelWarning(warnings, ev)
-			seq = ev.Seq
-		case <-ctx.Done():
-			return
-		}
+	for _, note := range snap.Notes {
+		writeModelWarning(warnings, note)
 	}
 }
 
@@ -450,7 +442,7 @@ func runHeadlessClient(parent context.Context, hio headlessIO, mode Mode, args A
 	started := time.Now()
 	if err := h.port.Submit(ctx, session.Input{Text: prompt, Origin: session.InputOriginUser}); err != nil {
 		// The model warning may explain the refusal.
-		writePublishedModelWarning(h.port, events, hio.stderr)
+		writePublishedModelWarning(ctx, h.port, hio.stderr)
 		return fmt.Errorf("submit prompt: %w", err)
 	}
 	w := &headlessWaiter{orchestrate: args.Orchestrate}

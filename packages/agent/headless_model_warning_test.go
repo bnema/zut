@@ -14,7 +14,9 @@ import (
 
 	"github.com/bnema/zut/packages/agent/config"
 	"github.com/bnema/zut/packages/agent/session"
+	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/core"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -221,6 +223,19 @@ func TestHeadlessModelWarningAfterRPCClear(t *testing.T) {
 	require.NoError(t, ctx.Err())
 	require.Equal(t, strings.Repeat(unlistedTestWarning+"\n", 2), stderr.String())
 	requireCleanStdout(t, "rpc", stdout.String())
+}
+
+// Ctrl+C on a stuck daemon must not wait for the warning.
+func TestPublishedModelWarningStopsWithTheRun(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	port := sessionmocks.NewMockPort(t)
+	port.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(ctx context.Context) (session.Snapshot, error) {
+		return session.Snapshot{Notes: []session.Note{{Level: "warning", Text: "[model] late"}}}, ctx.Err()
+	}).Once()
+	var stderr bytes.Buffer
+	writePublishedModelWarning(ctx, port, &stderr)
+	require.Empty(t, stderr.String())
 }
 
 func TestHeadlessClientsShowOnlyModelWarnings(t *testing.T) {

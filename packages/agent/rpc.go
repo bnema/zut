@@ -211,8 +211,11 @@ func (b *rpcBridge) pump(port session.Port, events <-chan session.Event, done ch
 				}
 			}
 		case session.EvNote:
-			writeModelWarning(b.errOut, ev)
-			if n, ok := ev.Data.(session.NoteEvent); ok && n.Note.Level == "error" {
+			n, ok := ev.Data.(session.NoteEvent)
+			if ok {
+				writeModelWarning(b.errOut, n.Note)
+			}
+			if ok && n.Note.Level == "error" {
 				b.mu.Lock()
 				compacting := b.active != nil && b.compact
 				b.mu.Unlock()
