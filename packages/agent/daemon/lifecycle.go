@@ -846,12 +846,34 @@ func takesValue(flag string) bool {
 	return false
 }
 
+// dropLaunchKey removes the launch key, endpoint and TLS setting from args.
+func dropLaunchKey(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--":
+			return append(out, args[i:]...)
+		case a == "--api-key" || a == "--base-url":
+			i++
+		case a == "--insecure":
+		case takesValue(a) && i+1 < len(args):
+			out = append(out, a, args[i+1])
+			i++
+		default:
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 // clearArgs drops resume/session selection and model flags from the launch
 // args and appends the session's current provider/model/reasoning. The launch
 // key, endpoint and TLS setting stay only with the provider they were given
 // for.
 func clearArgs(args []string, info session.Info, h session.Handle) []string {
-	keepKey := keepsLaunchKey(args, info.Provider, h)
+	if !keepsLaunchKey(args, info.Provider, h) {
+		args = dropLaunchKey(args)
+	}
 	out := make([]string, 0, len(args)+6)
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -866,15 +888,6 @@ func clearArgs(args []string, info session.Info, h session.Handle) []string {
 		case "--session", "--provider", "--model", "--reasoning":
 			i++
 			continue
-		case "--api-key", "--base-url":
-			if !keepKey {
-				i++
-				continue
-			}
-		case "--insecure":
-			if !keepKey {
-				continue
-			}
 		case "--":
 			out = append(out, args[i:]...)
 			i = len(args)
