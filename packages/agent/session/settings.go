@@ -403,13 +403,45 @@ func (c *Controller) ToggleSkillPin(ctx context.Context, name string, global boo
 
 // ReloadCredentials rebuilds through assembly, which owns credential
 // resolution. The swap detaches the active profile instead of autosaving.
+// When the credential is gone, the session keeps its state but sends nothing
+// more with the old one.
 func (c *Controller) ReloadCredentials(ctx context.Context) error {
 	info := c.Info()
 	return c.settingsCall(ctx, func() error {
 		if err := c.swapModel(info.Provider, info.Model); err != nil {
+			if errors.Is(err, provider.ErrNoCredential) && c.deps.Provider == info.Provider {
+				c.signOut(err)
+			}
 			return err
 		}
 		c.settings.activeProfile = 0
 		return nil
 	})
 }
+
+// signOut makes every further request of the live agent fail with cause. It
+// builds no agent: one built now would resolve current credentials.
+func (c *Controller) signOut(cause error) {
+	ag := c.turn.agent
+	if ag == nil {
+		return
+	}
+	c.cancelPrediction()
+	ag.SetClient(signedOutClient{name: ag.Client.Name(), err: cause})
+	c.turn.projection.Limits = provider.SubscriptionLimits{}
+}
+
+// signedOutClient is the client of a provider whose credential was removed.
+type signedOutClient struct {
+	name string
+	err  error
+}
+
+func (c signedOutClient) Name() string { return c.name }
+
+func (c signedOutClient) Stream(context.Context, provider.Request) (<-chan provider.Event, error) {
+	return nil, c.err
+}
+
+// SupportsSidePrediction skips the best-effort requests, which could only fail.
+func (signedOutClient) SupportsSidePrediction() bool { return false }

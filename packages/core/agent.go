@@ -650,6 +650,15 @@ func (a *Agent) SetTools(reg Registry) {
 	a.mu.Unlock()
 }
 
+// SetClient swaps the provider client. Call it only while no turn or
+// compaction runs. A prediction, or a cancelled turn still opening its stream,
+// keeps the client it started with.
+func (a *Agent) SetClient(client provider.Client) {
+	a.mu.Lock()
+	a.Client = client
+	a.mu.Unlock()
+}
+
 // SetSystemPrompt replaces the system prompt used for subsequent turns.
 func (a *Agent) SetSystemPrompt(system string) {
 	a.mu.Lock()
@@ -1481,8 +1490,13 @@ func (a *Agent) buildTurnRequest(fastMode bool) provider.Request {
 }
 
 func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent), turnContext string, requestContext provider.RequestContext, attempt, maxAttempts int) (provider.StopReason, provider.Message, error) {
+	// The goroutine opening the stream can outlive the turn: one client for the
+	// whole request.
+	a.mu.Lock()
+	client := a.Client
+	a.mu.Unlock()
 	fastMode := a.FastModeEnabled()
-	if err := provider.ValidateFastMode(a.Client.Name(), fastMode); err != nil {
+	if err := provider.ValidateFastMode(client.Name(), fastMode); err != nil {
 		return provider.StopError, provider.Message{}, err
 	}
 	req := a.buildTurnRequest(fastMode)
@@ -1494,14 +1508,14 @@ func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent), turnContext 
 	requestLifecycle := &requestLifecycleSink{
 		sink:     sink,
 		observe:  a.fireRetryLifecycle,
-		provider: a.Client.Name(),
+		provider: client.Name(),
 		model:    a.Model,
 	}
 	defer requestLifecycle.close()
 	req.Lifecycle = requestLifecycle
 	req.Context = requestContext
 	sink(EvRequestStarted{
-		Provider:    a.Client.Name(),
+		Provider:    client.Name(),
 		Model:       a.Model,
 		Scope:       RetryScopeAgent,
 		Attempt:     attempt + 1,
@@ -1524,7 +1538,7 @@ func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent), turnContext 
 	var stream <-chan provider.Event
 	var err error
 	if a.StreamIdleTimeout <= 0 || ctx.Err() != nil {
-		stream, err = a.Client.Stream(streamCtx, req)
+		stream, err = client.Stream(streamCtx, req)
 	} else {
 		type openResult struct {
 			stream <-chan provider.Event
@@ -1534,7 +1548,7 @@ func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent), turnContext 
 		// Stream can block waiting for response headers; keep cancellation and
 		// the idle deadline observable while the provider opens the request.
 		go func() {
-			stream, err := a.Client.Stream(streamCtx, req)
+			stream, err := client.Stream(streamCtx, req)
 			select {
 			case opened <- openResult{stream, err}:
 			case <-streamCtx.Done():
@@ -1604,7 +1618,7 @@ func (a *Agent) oneTurn(ctx context.Context, sink func(AgentEvent), turnContext 
 		case provider.EventDone:
 			stop = e.Stop
 			finalErr = e.Err
-			finalMsg = provider.WithMessageOrigin(e.Message, a.Client.Name(), req.Model)
+			finalMsg = provider.WithMessageOrigin(e.Message, client.Name(), req.Model)
 			return true
 		}
 		return false
@@ -1682,7 +1696,7 @@ streamDone:
 		a.messages = append(a.messages, finalMsg)
 		// Set with the reply, before callbacks that may replace the transcript.
 		if finalErr == nil {
-			a.promptCache = newPromptCacheState(a.Client.Name(), req, sentAt, usage, stop)
+			a.promptCache = newPromptCacheState(client.Name(), req, sentAt, usage, stop)
 		}
 		a.rev++
 		a.mu.Unlock()

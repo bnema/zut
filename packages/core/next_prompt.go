@@ -36,14 +36,17 @@ Guess the next message I am most likely to type to you now.
 // tools, or updates usage. It returns "" with a nil error when the model has
 // no confident prediction.
 func (a *Agent) PredictNextPrompt(ctx context.Context) (string, error) {
-	if a.Client == nil {
+	a.mu.Lock()
+	client := a.Client
+	a.mu.Unlock()
+	if client == nil {
 		return "", fmt.Errorf("next prompt prediction: provider client is nil")
 	}
-	if !provider.SupportsSidePrediction(a.Client) {
+	if !provider.SupportsSidePrediction(client) {
 		return "", nil
 	}
 	fastMode := a.FastModeEnabled()
-	if err := provider.ValidateFastMode(a.Client.Name(), fastMode); err != nil {
+	if err := provider.ValidateFastMode(client.Name(), fastMode); err != nil {
 		return "", fmt.Errorf("next prompt prediction: %w", err)
 	}
 	req := a.buildTurnRequest(fastMode)
@@ -67,7 +70,7 @@ func (a *Agent) PredictNextPrompt(ctx context.Context) (string, error) {
 	// generating on the provider side.
 	streamCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := a.Client.Stream(streamCtx, req)
+	stream, err := client.Stream(streamCtx, req)
 	if err != nil {
 		return "", fmt.Errorf("next prompt prediction request: %w", err)
 	}

@@ -334,7 +334,7 @@ func resolveCredentialFullEnv(ctx context.Context, provider, explicit string, co
 			return c.GithubCopilot.OAuth.AccessToken, "oauth", "", nil
 		}
 	}
-	return "", "", "", fmt.Errorf("no credential for %s", provider)
+	return "", "", "", fmt.Errorf("%w for %s", providerpkg.ErrNoCredential, provider)
 }
 
 // CredentialAvailable reports whether a provider has a configured credential

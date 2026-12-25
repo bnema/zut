@@ -8,10 +8,14 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// ErrNoCredential reports that nothing supplies a provider's credential.
+var ErrNoCredential = errors.New("no credential")
 
 // Role is the speaker of a Message.
 type Role string
