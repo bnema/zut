@@ -279,6 +279,18 @@ type Reconciler interface {
 	Reconciled() <-chan struct{}
 }
 
+// LateTranscriptSource is optionally implemented by session handles that may
+// open their transcript after they are registered, such as a launch without
+// credentials.
+type LateTranscriptSource interface {
+	// TranscriptOpened closes once such a transcript exists.
+	TranscriptOpened() <-chan struct{}
+	// TranscriptPath is the transcript the session writes now.
+	TranscriptPath() string
+	// ReportTranscriptError tells the session's user about err.
+	ReportTranscriptError(err error)
+}
+
 // PreOutputSource is optionally implemented by session handles that captured
 // zutfile entry.pre output during creation.
 type PreOutputSource interface {
@@ -415,6 +427,10 @@ func (d *Daemon) register(h session.Handle, s session.CreateSpec, requested stri
 		close(d.opened)
 	})
 	d.goLoop(func(ctx context.Context) { d.watch(ctx, e) })
+	if src, ok := h.(LateTranscriptSource); ok {
+		opened := src.TranscriptOpened()
+		d.goLoop(func(ctx context.Context) { d.watchTranscript(ctx, e, src, opened) })
+	}
 	return nil
 }
 
@@ -426,6 +442,52 @@ func (d *Daemon) watch(ctx context.Context, e *entry) {
 	case <-e.h.Done():
 		d.forget(e, e.h.CloseReason())
 	}
+}
+
+// watchTranscript takes up the transcript a session opens after it was
+// registered. It runs on a daemon goroutine, never
+// on the session actor, which lifecycle operations wait for under opMu.
+func (d *Daemon) watchTranscript(ctx context.Context, e *entry, src LateTranscriptSource, opened <-chan struct{}) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-e.h.Done():
+		return
+	case <-opened:
+	}
+	d.opMu.Lock()
+	defer d.opMu.Unlock()
+	if d.isStopping() || d.lookup(e.id) != e {
+		return
+	}
+	if err := d.moveTranscript(e, src.TranscriptPath()); err != nil {
+		d.log.Warn("lock new session file", "session", e.id, "err", err)
+		src.ReportTranscriptError(fmt.Errorf("lock session file: %w", err))
+	}
+}
+
+// moveTranscript records that e now writes path: it registers it as the live
+// fork parent and moves the file lock there. The old lock is released even
+// when the new one cannot be taken, so the registry never points at a closed
+// file. It returns why path is not locked. Callers hold opMu.
+func (d *Daemon) moveTranscript(e *entry, path string) error {
+	parentPath := normParentPath(path)
+	if parentPath == e.parentPath {
+		return nil
+	}
+	d.generation.Add(1)
+	// A transcript requested at launch is locked before it exists.
+	if e.lock != nil && normParentPath(strings.TrimSuffix(e.lock.Path(), ".lock")) == parentPath {
+		e.parentPath = parentPath
+		return nil
+	}
+	lock, lockErr := lockSessionFile(path)
+	old := e.lock
+	e.lock, e.parentPath = lock, parentPath
+	if err := old.Close(); err != nil {
+		d.log.Warn("release previous session file lock", "session", e.id, "err", err)
+	}
+	return lockErr
 }
 
 // forget drops a session that ended on its own (for example /exit).
@@ -612,21 +674,7 @@ func (d *Daemon) changeCWD(ctx context.Context, c *client, id session.ID, path s
 	// ChangeCWD can also report a tool refresh error after switching files.
 	err := e.h.ChangeCWD(context.WithoutCancel(ctx), path)
 	defer d.generation.Add(1)
-	newPath := e.h.Info().SessionPath
-	parentPath := normParentPath(newPath)
-	if parentPath == e.parentPath {
-		return err
-	}
-	// The session now writes newPath: register it as the live fork parent and
-	// release the old transcript even when the new lock cannot be taken, so
-	// the registry never points at a closed file.
-	lock, lockErr := lockSessionFile(newPath)
-	old := e.lock
-	e.lock, e.parentPath = lock, parentPath
-	if closeErr := old.Close(); closeErr != nil {
-		d.log.Warn("release previous session file lock", "session", id, "err", closeErr)
-	}
-	if lockErr != nil {
+	if lockErr := d.moveTranscript(e, e.h.Info().SessionPath); lockErr != nil {
 		d.log.Warn("lock session file after changing directory", "session", id, "err", lockErr)
 		if err != nil {
 			return fmt.Errorf("%w; directory changed, but lock session file: %w", err, lockErr)

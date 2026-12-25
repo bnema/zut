@@ -112,8 +112,8 @@ func TestResolveCopilotDiscoveryIsThrottled(t *testing.T) {
 			t.Fatal(err)
 		}
 		// An offline launch keeps the saved model.
-		if resolved.Model != copilotNewModelID || resolved.ModelNotice == "" {
-			t.Fatalf("resolved %q (notice %q)", resolved.Model, resolved.ModelNotice)
+		if resolved.Model != copilotNewModelID || resolved.modelNotice == "" {
+			t.Fatalf("resolved %q (notice %q)", resolved.Model, resolved.modelNotice)
 		}
 	}
 	if *calls != 1 {
@@ -300,8 +300,8 @@ func TestResolveKeepsCopilotModelWhenDiscoveryFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Model != model || r.ContextWindow != 128000 || r.MaxOutput != 16384 || !strings.Contains(r.ModelNotice, "sent as is") {
-		t.Fatalf("resolved %s (%d/%d): %q", r.Model, r.ContextWindow, r.MaxOutput, r.ModelNotice)
+	if r.Model != model || r.ContextWindow != 128000 || r.MaxOutput != 16384 || !strings.Contains(r.modelNotice, "sent as is") {
+		t.Fatalf("resolved %s (%d/%d): %q", r.Model, r.ContextWindow, r.MaxOutput, r.modelNotice)
 	}
 	// Without an account answer, GitHub decides even on a selection.
 	if _, err := Resolve(Args{APIKey: selectionKey, strictModel: true}, true); err != nil {

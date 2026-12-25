@@ -273,8 +273,8 @@ func zutfileCatalogSelection(args Args, m ZutfileManifest, userModels []provider
 		if providerName == "" {
 			providerName = canonicalProvider(cfg.Provider)
 		}
-		if modelID == "" {
-			modelID = strings.TrimSpace(cfg.Model)
+		if saved := strings.TrimSpace(cfg.Model); modelID == "" && modelFollows(args.Provider, cfg.Provider, saved, nil) {
+			modelID = saved
 		}
 	}
 	if providerName == "" {
@@ -343,8 +343,13 @@ func applyZutfileModelRequirements(args *Args, m ZutfileManifest) error {
 	cfg, _ := config.Load()
 	applyActiveModelProfile(&cfg)
 	providerName := firstNonEmpty(canonicalProvider(args.Provider), canonicalProvider(cfg.Provider))
-	// A chosen model, by flag or saved, is never swapped for a pick.
-	if chosen := firstNonEmpty(strings.TrimSpace(args.Model), strings.TrimSpace(cfg.Model)); chosen != "" {
+	// A chosen model, by flag or saved for this provider, is never swapped for
+	// a pick.
+	saved := strings.TrimSpace(cfg.Model)
+	if !modelFollows(args.Provider, cfg.Provider, saved, nil) {
+		saved = ""
+	}
+	if chosen := firstNonEmpty(strings.TrimSpace(args.Model), saved); chosen != "" {
 		model, err := provider.FindModel(providerName, chosen)
 		if err != nil {
 			model, err = provider.FindModel("", chosen)

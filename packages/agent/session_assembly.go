@@ -82,7 +82,7 @@ func newSessionDepsTimed(ctx context.Context, spec session.CreateSpec, version s
 	args.NoAdvisor = spec.NoAdvisor
 	timer.phase("parse args")
 
-	a := &sessionAssembly{args: args, version: version, bind: newSessionBindings(), timer: timer, mcpPool: pool, cacheTTL: sessionCacheTTL(spec)}
+	a := &sessionAssembly{args: args, version: version, bind: newSessionBindings(), timer: timer, mcpPool: pool, cacheTTL: sessionCacheTTL(spec), lateOpened: make(chan struct{})}
 	ok := false
 	defer func() {
 		if !ok {
@@ -182,14 +182,17 @@ type sessionAssembly struct {
 	launchProvider string
 	// unsavedNotified records that the user was told why nothing is saved.
 	unsavedNotified bool
-	baseline        int
-	fresh           bool
-	live            *core.Agent
-	next            *core.Agent
-	provider        string
-	model           string
-	authMethod      string
-	planSnaps       map[string]core.PlanUpdate
+	// lateOpened closes, once, when a session file is created after assembly.
+	lateOpened chan struct{}
+	lateSignal sync.Once
+	baseline   int
+	fresh      bool
+	live       *core.Agent
+	next       *core.Agent
+	provider   string
+	model      string
+	authMethod string
+	planSnaps  map[string]core.PlanUpdate
 
 	webSearchAllowed                                                   bool
 	autoAllowed, autoStatusAllowed, autoStopAllowed, autoResumeAllowed bool
@@ -363,6 +366,14 @@ func (a *sessionAssembly) resolveLaunch(ctx context.Context, spec session.Create
 		}
 		return stored, nil
 	}
+	// With --provider, the transcript still gives the model when it was saved
+	// for that provider.
+	if args.Model == "" {
+		stored, model := a.transcriptSelection(ctx, spec)
+		if args.Provider != "" && model != "" && modelFollows(args.Provider, stored, model, args.modelCatalog) {
+			args.Model = model
+		}
+	}
 	return resolve(args, false, a.timer)
 }
 
@@ -370,7 +381,16 @@ func (a *sessionAssembly) resolveLaunch(ctx context.Context, spec session.Create
 // launch asks for. It is empty when --provider was given, or when there is no
 // readable transcript with both.
 func (a *sessionAssembly) storedSelection(ctx context.Context, spec session.CreateSpec) (string, string) {
-	if a.args.NoSess || strings.TrimSpace(a.args.Provider) != "" {
+	if strings.TrimSpace(a.args.Provider) != "" {
+		return "", ""
+	}
+	return a.transcriptSelection(ctx, spec)
+}
+
+// transcriptSelection returns the provider and model stored in the requested
+// transcript, whatever the flags say.
+func (a *sessionAssembly) transcriptSelection(ctx context.Context, spec session.CreateSpec) (string, string) {
+	if a.args.NoSess {
 		return "", ""
 	}
 	path := requestedTranscript(ctx, a.args, a.args.CWD)
@@ -468,6 +488,9 @@ func (a *sessionAssembly) createLateSession(providerName, model string) (sess *c
 		return nil, false, errors.Join(err, sess.Close())
 	}
 	a.sess = sess
+	if a.lateOpened != nil {
+		a.lateSignal.Do(func() { close(a.lateOpened) })
+	}
 	return sess, false, nil
 }
 
@@ -535,7 +558,7 @@ func (a *sessionAssembly) openSession(ctx, life context.Context, spec session.Cr
 	// Without credentials, a normal launch still starts a fresh conversation.
 	// Do not arm pending restoration requests whose transcript was not opened.
 	a.fresh = a.args.NoSess || (ag == nil && a.args.Session == "" && !a.args.Continue && !a.args.Resume)
-	notice := a.r.ModelNotice
+	notice := a.r.modelNotice
 	if !a.args.NoSess && ag != nil {
 		sess, fresh, err := openOrCreateSessionState(ctx, a.args, a.r, ag, a.version)
 		if err != nil {
@@ -548,7 +571,7 @@ func (a *sessionAssembly) openSession(ctx, life context.Context, spec session.Cr
 				strings.TrimSpace(a.args.Provider) != "", strings.TrimSpace(a.args.Model) != "",
 				func(p, m string) (*core.Agent, string, string, error) {
 					ag, r, err := a.buildFor(life, p, m, false, false)
-					method, notice = r.AuthMethod, r.ModelNotice
+					method, notice = r.AuthMethod, r.modelNotice
 					return ag, r.Provider, r.Model, err
 				})
 			if err != nil {
@@ -1187,7 +1210,7 @@ func (s sessionFileStore) LoadSession(path string) (loadErr error) {
 	notice := ""
 	build := func(p, m string) (*core.Agent, string, string, error) {
 		ag, r, err := a.buildFor(context.Background(), p, m, false, false)
-		method, notice = r.AuthMethod, r.ModelNotice
+		method, notice = r.AuthMethod, r.modelNotice
 		return ag, r.Provider, r.Model, err
 	}
 	if workspaceChanged {

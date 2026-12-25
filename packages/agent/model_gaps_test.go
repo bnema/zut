@@ -303,7 +303,7 @@ func TestBuiltinOverrideStrictness(t *testing.T) {
 			args := Args{Provider: "openai", Model: "gpt-nonexistent-9", APIKey: "synthetic"}
 			r, err := Resolve(args, true)
 			require.NoError(t, err)
-			require.Equal(t, tc.ownEndpoint, r.ModelNotice == "")
+			require.Equal(t, tc.ownEndpoint, r.modelNotice == "")
 			args.strictModel = true
 			_, err = Resolve(args, true)
 			if tc.ownEndpoint {

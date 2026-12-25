@@ -56,9 +56,9 @@ func TestResolveNeverReplacesRequestedModel(t *testing.T) {
 			require.Equal(t, tc.model, r.Model)
 			require.Equal(t, 128000, r.ContextWindow)
 			require.Equal(t, 16384, r.MaxOutput)
-			require.Contains(t, r.ModelNotice, tc.model)
-			require.Contains(t, r.ModelNotice, tc.provider)
-			require.Contains(t, r.ModelNotice, "sent as is")
+			require.Contains(t, r.modelNotice, tc.model)
+			require.Contains(t, r.modelNotice, tc.provider)
+			require.Contains(t, r.modelNotice, "sent as is")
 
 			_, err = Resolve(Args{APIKey: selectionKey, strictModel: true}, true)
 			require.ErrorContains(t, err, tc.model)
@@ -69,7 +69,7 @@ func TestResolveNeverReplacesRequestedModel(t *testing.T) {
 			r, err = Resolve(Args{APIKey: selectionKey, strictModel: true}, true)
 			require.NoError(t, err)
 			require.Equal(t, defaultModelForProvider(tc.provider), r.Model)
-			require.Empty(t, r.ModelNotice)
+			require.Empty(t, r.modelNotice)
 			require.Equal(t, before, configBytes(t))
 		})
 	}
@@ -81,7 +81,7 @@ func TestModelNoticeNamesTheProviderThatListsTheModel(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "anthropic", r.Provider)
 	require.Equal(t, "deepseek-v4-pro", r.Model)
-	require.Contains(t, r.ModelNotice, "--provider deepseek")
+	require.Contains(t, r.modelNotice, "--provider deepseek")
 }
 
 func TestUnlistedModelReachesProvider(t *testing.T) {

@@ -309,8 +309,8 @@ func TestResolveKeepsUnknownOpenCodeGoModelAfterDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.Model != model || resolved.ModelNotice == "" {
-		t.Fatalf("unknown model resolved to %q (notice %q)", resolved.Model, resolved.ModelNotice)
+	if resolved.Model != model || resolved.modelNotice == "" {
+		t.Fatalf("unknown model resolved to %q (notice %q)", resolved.Model, resolved.modelNotice)
 	}
 	// The request reaches the provider on the wire API of the model family.
 	events, err := resolved.NewClient().Stream(context.Background(), provider.Request{Model: resolved.Model,

@@ -286,7 +286,9 @@ func prepareSessionResumeWithOptions(path string, current *core.Agent, currentPr
 		resumeProvider = currentProvider
 	}
 	resumeModel := storedModel
-	if explicitModel {
+	// The stored model belongs to the stored provider: on another one, the
+	// model resolved for it stands unless it lists the stored one too.
+	if explicitModel || (explicitProvider && !modelFollows(currentProvider, storedProvider, storedModel, nil)) {
 		resumeModel = currentModel
 	}
 	if !forceRebuild && resumeProvider == currentProvider && resumeModel == currentModel {

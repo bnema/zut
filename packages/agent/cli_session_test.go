@@ -960,7 +960,7 @@ func TestPrepareSessionResumeHonorsExplicitProviderModelFields(t *testing.T) {
 		wantBuild        bool
 	}{
 		{name: "both", explicitProvider: true, explicitModel: true, wantProvider: "current-provider", wantModel: "current-model"},
-		{name: "provider-only", explicitProvider: true, wantProvider: "current-provider", wantModel: "stored-model", wantBuild: true},
+		{name: "provider-only", explicitProvider: true, wantProvider: "current-provider", wantModel: "current-model"},
 		{name: "model-only", explicitModel: true, wantProvider: "stored-provider", wantModel: "current-model", wantBuild: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

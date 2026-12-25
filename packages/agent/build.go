@@ -31,9 +31,9 @@ type ContextFile struct {
 
 // Resolved is the effective configuration after merging CLI, config, defaults.
 type Resolved struct {
-	// ModelNotice says that the requested model is not in zut's list for the
+	// modelNotice says that the requested model is not in zut's list for the
 	// provider and is sent as is. It is empty otherwise.
-	ModelNotice string
+	modelNotice string
 	// unlistedModel is the assumed metadata of a model zut does not list;
 	// clients that need metadata for a request are given it.
 	unlistedModel   *provider.Model
@@ -743,7 +743,7 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 	return Resolved{
 		Provider:                  provName,
 		Model:                     model,
-		ModelNotice:               modelNotice,
+		modelNotice:               modelNotice,
 		unlistedModel:             unlisted,
 		Credential:                cred,
 		AuthMethod:                method,
@@ -844,10 +844,13 @@ func initialModel(args Args, cfg config.Config, provName string) (string, error)
 	// caller's Args value. Treat whitespace-only values as missing so a
 	// configured fallback can still be selected.
 	model := strings.TrimSpace(args.Model)
-	if model == "" {
-		model = strings.TrimSpace(cfg.Model)
+	if saved := strings.TrimSpace(cfg.Model); model == "" && modelFollows(args.Provider, cfg.Provider, saved, args.modelCatalog) {
+		model = saved
 	}
 	if model == "" {
+		if switchesProvider(args.Provider, cfg.Provider) && !hasDefaultModel(provName) {
+			return "", fmt.Errorf("--provider %s has no default model, pass --model: config.json selects provider %q", provName, cfg.Provider)
+		}
 		if provName == "ollama" || provName == provider.LlamaCPPProviderID {
 			return "", fmt.Errorf("%s requires --model or a model selected from its manager", provName)
 		}
@@ -860,6 +863,32 @@ func initialModel(args Args, cfg config.Config, provName string) (string, error)
 		}
 	}
 	return model, nil
+}
+
+// switchesProvider reports whether requested names another provider than the
+// one saved, so that what was saved does not speak for it.
+func switchesProvider(requested, saved string) bool {
+	requested, saved = canonicalProvider(requested), canonicalProvider(saved)
+	return requested != "" && saved != "" && requested != saved
+}
+
+// modelFollows reports whether model, chosen for the saved provider, may be
+// used with the requested one: it is the same provider, or lists it too.
+func modelFollows(requested, saved, model string, scopedCatalog []provider.Model) bool {
+	if !switchesProvider(requested, saved) {
+		return true
+	}
+	_, err := findModelForResolve(canonicalProvider(requested), model, scopedCatalog)
+	return err == nil
+}
+
+// hasDefaultModel reports whether defaultModelForProvider returns a model of
+// providerName itself.
+func hasDefaultModel(providerName string) bool {
+	if providerName == provider.ProviderOllama || providerName == provider.LlamaCPPProviderID {
+		return false
+	}
+	return isBuiltinProvider(providerName) || len(provider.ModelsForProvider(providerName)) > 0
 }
 
 // unlistedModelText says that zut does not list model for provName and, when

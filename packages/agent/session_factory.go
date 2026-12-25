@@ -164,6 +164,7 @@ func (f *sessionFactory) build(ctx context.Context, spec session.CreateSpec, opt
 	h := &factoryHandle{Controller: ctrl, f: f, id: opts.ID, cleanup: cleanup, done: make(chan struct{}), preOutput: preOutput}
 	if store, ok := deps.SessionStore.(sessionFileStore); ok {
 		h.reconciled, h.requested = store.a.reloadDone, store.a.requested
+		h.store, h.lateOpened = &store, store.a.lateOpened
 	}
 	confirmer, asker := ctrl.HookBindings()
 	sessionsAsker.Store(&asker)
@@ -263,6 +264,9 @@ type factoryHandle struct {
 	// daemon.TranscriptRequester.
 	reconciled <-chan struct{}
 	requested  string
+	// store and lateOpened back daemon.LateTranscriptSource.
+	store      *sessionFileStore
+	lateOpened <-chan struct{}
 }
 
 // Reconciled implements daemon.Reconciler.
@@ -270,6 +274,23 @@ func (h *factoryHandle) Reconciled() <-chan struct{} { return h.reconciled }
 
 // RequestedTranscript implements daemon.TranscriptRequester.
 func (h *factoryHandle) RequestedTranscript() string { return h.requested }
+
+// TranscriptOpened implements daemon.LateTranscriptSource.
+func (h *factoryHandle) TranscriptOpened() <-chan struct{} { return h.lateOpened }
+
+// TranscriptPath implements daemon.LateTranscriptSource. It does not wait for
+// the session actor.
+func (h *factoryHandle) TranscriptPath() string {
+	if h.store == nil {
+		return ""
+	}
+	return h.store.CurrentSessionPath()
+}
+
+// ReportTranscriptError implements daemon.LateTranscriptSource.
+func (h *factoryHandle) ReportTranscriptError(err error) {
+	h.ExtensionHooks().Notify("session", "error", err.Error())
+}
 
 // PreOutput implements daemon.PreOutputSource. It returns the output once
 // and clears it; the daemon calls it under opMu right after Create.
