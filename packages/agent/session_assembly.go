@@ -340,11 +340,25 @@ func (a *sessionAssembly) build(ctx context.Context, spec session.CreateSpec) er
 // unless --provider names another.
 func (a *sessionAssembly) resolveLaunch(ctx context.Context, spec session.CreateSpec) (Resolved, error) {
 	// The launch key, base URL and TLS exception belong to --provider, else to
-	// the saved default, even an unknown one, else to anthropic: never to a
-	// transcript's provider. Every later resolution inherits the owner and
-	// never reassigns it.
+	// the saved default, even an unknown one. Every later resolution inherits
+	// the owner and never reassigns it.
 	named := effectiveCatalogProvider(a.args.Provider)
 	a.args.launchOwner = firstNonEmpty(named, "anthropic")
+	// With no provider named and no key, the provider this launch finds a
+	// credential for, stored in the transcript or by automatic fallback, owns
+	// the base URL and TLS exception: it resolves without an owner. A launch
+	// that finds none leaves them to anthropic.
+	unowned := named == "" && a.args.APIKey == ""
+	settle := func(args Args) (Resolved, error) {
+		if unowned {
+			args.launchOwner = ""
+		}
+		r, err := resolve(args, false, a.timer)
+		if unowned && err == nil && r.HasCredential() {
+			a.args.launchOwner = canonicalProvider(r.Provider)
+		}
+		return r, err
+	}
 	args := syncDaemonCatalog(a.args)
 	providerName, model := a.storedSelection(ctx, spec)
 	a.providerUnchosen = providerName == "" && named == ""
@@ -355,14 +369,14 @@ func (a *sessionAssembly) resolveLaunch(ctx context.Context, spec session.Create
 		}
 		next := a.args
 		next.Provider, next.Model = providerName, firstNonEmpty(strings.TrimSpace(a.args.Model), model)
-		stored, err := resolve(syncDaemonCatalog(next), false, a.timer)
+		stored, err := settle(syncDaemonCatalog(next))
 		if err != nil || stored.HasCredential() {
 			return stored, err
 		}
 		// Neither may be usable: wait for a login on the stored provider.
 		// A usable default is kept, so that resuming reports what the stored
 		// selection is missing.
-		r, err := resolve(syncDaemonCatalog(a.args), false, a.timer)
+		r, err := settle(syncDaemonCatalog(a.args))
 		if err == nil && r.HasCredential() {
 			_ = tools.CloseLSPManagers(stored.ToolRegistry)
 			return r, nil
@@ -380,18 +394,7 @@ func (a *sessionAssembly) resolveLaunch(ctx context.Context, spec session.Create
 			args.Model = model
 		}
 	}
-	// With no provider named and no key, the launch's own automatic fallback
-	// picks the owner of the base URL and TLS exception, so it resolves
-	// without one. A launch that finds no credential leaves them to anthropic.
-	unowned := a.providerUnchosen && a.args.APIKey == ""
-	if unowned {
-		args.launchOwner = ""
-	}
-	r, err := resolve(args, false, a.timer)
-	if unowned && err == nil && r.HasCredential() {
-		a.args.launchOwner = canonicalProvider(r.Provider)
-	}
-	return r, err
+	return settle(args)
 }
 
 // storedSelection returns the provider and model stored in the transcript the

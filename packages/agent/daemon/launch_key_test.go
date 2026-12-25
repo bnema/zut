@@ -68,3 +68,9 @@ func TestForkDropsLaunchKeyOfAnotherProvider(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"--provider", "openai"}, spec.Args)
 }
+
+// Reasoning turned off in the session is not brought back by the launch flag.
+func TestClearArgsDropsLaunchReasoningTurnedOff(t *testing.T) {
+	got := clearArgs(strings.Fields("--reasoning high --no-mcp"), session.Info{Provider: "openai", Model: "m"}, nil)
+	require.Equal(t, "--no-mcp --provider openai --model m", strings.Join(got, " "))
+}

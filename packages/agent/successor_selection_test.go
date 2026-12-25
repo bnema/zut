@@ -27,11 +27,11 @@ func telegramStub(t *testing.T) (string, <-chan struct{}) {
 	t.Helper()
 	started := make(chan struct{}, 8)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/botT/getMe":
+		switch r.URL.Path {
+		case "/botT/getMe":
 			started <- struct{}{}
 			_, _ = io.WriteString(w, `{"ok":true,"result":{"id":99,"is_bot":true,"username":"zutbot"}}`)
-		case r.URL.Path == "/botT/getUpdates":
+		case "/botT/getUpdates":
 			_, _ = io.Copy(io.Discard, r.Body)
 			<-r.Context().Done()
 		default:
@@ -197,4 +197,29 @@ func TestClearOfUnsettledSelectionKeepsLaunchKeyFromNewDefault(t *testing.T) {
 	require.Equal(t, "otherlab/o", info.Provider+"/"+info.Model)
 	require.Equal(t, "Bearer stored-other-key", got[0])
 	requireStoredKey(t)
+}
+
+// A chosen provider that disappeared is not a placeholder: /clear reports it
+// instead of going back to the launch flags.
+func TestClearReportsRemovedProvider(t *testing.T) {
+	home := sessionAssemblyEnv(t)
+	preserveProviderCatalog(t)
+	writeCatalogFile(t, UserModelsPath(), `{"providers":{"mylab":{"baseUrl":"http://127.0.0.1:1/v1","api":"openai","models":[{"id":"m"}]}}}`)
+	require.NoError(t, AuthStoreFor().SetAPIKey("mylab", "stored-lab-key"))
+	td := startFactoryDaemon(t, home, daemonTestSocket(t))
+	c := dialTestDaemon(t, td.socket)
+	ctx := factoryTestCtx(t)
+	first, err := c.Create(ctx, session.CreateSpec{CWD: t.TempDir(), Env: []string{},
+		Args: []string{"--no-ext", "--no-mcp", "--provider", "openai", "--model", "gpt-5", "--api-key", "launch-key"}})
+	require.NoError(t, err)
+	_, err = c.Attach(ctx, session.ID(first.ID), 0, true)
+	require.NoError(t, err)
+	require.NoError(t, c.Port(session.ID(first.ID), true).SetModel(ctx, "mylab", "m"))
+
+	writeCatalogFile(t, UserModelsPath(), `{"providers":{}}`)
+	// Another session makes the daemon read the change.
+	_, err = c.Create(ctx, session.CreateSpec{CWD: t.TempDir(), Env: []string{}, Args: []string{"--no-ext", "--no-mcp", "--provider", "openai", "--model", "gpt-5"}})
+	require.NoError(t, err)
+	_, err = c.Clear(ctx, session.ID(first.ID))
+	require.ErrorContains(t, err, `unknown provider "mylab"`)
 }

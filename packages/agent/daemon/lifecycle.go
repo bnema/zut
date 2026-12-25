@@ -934,8 +934,12 @@ func clearArgs(args []string, info session.Info, h session.Handle) []string {
 	args = withoutFlags(args, "-c", "--continue", "-r", "--resume", "--session")
 	settled := selectionSettled(h)
 	args = successorArgs(args, info, h)
-	if settled && info.Reasoning != "" {
-		args = withFlags(withoutFlags(args, "--reasoning"), "--reasoning", info.Reasoning)
+	if !settled {
+		return args
+	}
+	args = withoutFlags(args, "--reasoning")
+	if info.Reasoning != "" {
+		args = withFlags(args, "--reasoning", info.Reasoning)
 	}
 	return args
 }

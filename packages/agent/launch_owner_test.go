@@ -232,3 +232,28 @@ func TestChildNeverSplitsLaunchKeyFromItsEndpoint(t *testing.T) {
 		requireLaunchSettings(t, s, subagents.ResidentChildSpec{Provider: "lab", Model: "m", BaseURL: "http://127.0.0.1:7/v1"})
 	})
 }
+
+// Resuming without a named or saved provider keeps the launch endpoint, as a
+// fresh launch does.
+func TestResumeOwnsURLAndInsecureWhenNothingIsNamed(t *testing.T) {
+	for name, how := range map[string]func(path string) []string{
+		"--continue": func(string) []string { return []string{"--continue"} },
+		"--session":  func(path string) []string { return []string{"--session", path} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			selectionHome(t)
+			cwd := t.TempDir()
+			path := storeTranscript(t, cwd, "openai", "gpt-5")
+			s := openSelectionSession(t, session.CreateSpec{CWD: cwd, Env: openAIEnv,
+				Args: append([]string{"--base-url", flagEndpoint, "--insecure"}, how(path)...)})
+			require.Equal(t, "openai", s.ctrl.Info().Provider)
+			require.Contains(t, s.sessionFile(t), "stored prompt")
+			a := s.deps.AgentBuilder.(sessionAgentBuilder).a
+			require.NoError(t, sessionToolRefresher{a}.RefreshTools())
+			got := a.runtime.snapshotConfiguration()
+			require.Equal(t, flagEndpoint, got.baseURL)
+			require.True(t, got.insecureTLS)
+			require.Equal(t, "openai", a.launchProvider)
+		})
+	}
+}
