@@ -70,13 +70,18 @@ func TestCatalogIsNotScopedWithAnotherProvidersLaunchKey(t *testing.T) {
 	}
 }
 
-func TestAutoFallbackDropsLaunchSettings(t *testing.T) {
-	selectionHome(t)
-	require.NoError(t, AuthStoreFor().SetAPIKey("deepseek", "stored-deepseek"))
-	r, err := Resolve(Args{BaseURL: flagEndpoint, launchOwner: "anthropic"}, true)
-	require.NoError(t, err)
-	require.Equal(t, "deepseek", r.Provider)
-	require.NotEqual(t, flagEndpoint, r.BaseURL)
+// An unowned launch lets its fallback keep the settings; a settled owner does
+// not.
+func TestAutoFallbackAndLaunchSettings(t *testing.T) {
+	for owner, kept := range map[string]bool{"": true, "anthropic": false} {
+		selectionHome(t)
+		require.NoError(t, AuthStoreFor().SetAPIKey("deepseek", "stored-deepseek"))
+		r, err := Resolve(Args{BaseURL: flagEndpoint, InsecureTLS: true, launchOwner: owner}, true)
+		require.NoError(t, err)
+		require.Equal(t, "deepseek", r.Provider)
+		require.Equal(t, kept, r.BaseURL == flagEndpoint, owner)
+		require.Equal(t, kept, r.InsecureTLS, owner)
+	}
 }
 
 func TestLaunchKeyOfUnknownProviderNeverFollowsConfig(t *testing.T) {
@@ -100,17 +105,40 @@ func TestLaunchURLDoesNotFollowALaterLogin(t *testing.T) {
 	require.NotEqual(t, flagEndpoint, sessionRuntime(s).snapshotConfiguration().baseURL)
 }
 
-// A fallback at launch leaves the settings behind for good.
-func TestLaunchURLDoesNotFollowAutomaticFallback(t *testing.T) {
-	selectionHome(t)
-	require.NoError(t, AuthStoreFor().SetAPIKey("deepseek", "stored-deepseek"))
-	s := openSelectionSession(t, session.CreateSpec{Args: []string{"--base-url", flagEndpoint}})
-	require.Equal(t, "deepseek", s.ctrl.Info().Provider)
-	a := s.deps.AgentBuilder.(sessionAgentBuilder).a
-	require.NoError(t, sessionToolRefresher{a}.RefreshTools())
-	require.NotEqual(t, flagEndpoint, a.runtime.snapshotConfiguration().baseURL)
-	require.NoError(t, s.ctrl.ReloadCredentials(s.ctx))
-	require.NotEqual(t, flagEndpoint, a.runtime.snapshotConfiguration().baseURL)
+// The provider picked by the launch's own fallback owns --base-url and
+// --insecure from then on.
+func TestLaunchFallbackOwnsURLAndInsecure(t *testing.T) {
+	for name, model := range map[string][]string{"default model": nil, "--model": {"--model", "gpt-5"}} {
+		t.Run(name, func(t *testing.T) {
+			selectionHome(t)
+			require.NoError(t, AuthStoreFor().SetAPIKey("deepseek", "stored-deepseek"))
+			s := openSelectionSession(t, session.CreateSpec{Env: openAIEnv,
+				Args: append([]string{"--base-url", flagEndpoint, "--insecure"}, model...)})
+			require.Equal(t, "openai", s.ctrl.Info().Provider)
+			require.Equal(t, "gpt-5", s.ctrl.Info().Model)
+			a := s.deps.AgentBuilder.(sessionAgentBuilder).a
+			requireRoute := func(url string, tls bool) {
+				t.Helper()
+				got := a.runtime.snapshotConfiguration()
+				require.Equal(t, url, got.baseURL)
+				require.Equal(t, tls, got.insecureTLS)
+			}
+			requireRoute(flagEndpoint, true)
+			require.NoError(t, sessionToolRefresher{a}.RefreshTools())
+			requireRoute(flagEndpoint, true)
+			require.NoError(t, s.ctrl.ReloadCredentials(s.ctx))
+			requireRoute(flagEndpoint, true)
+			spec := childSpec(t, s, tools.ResidentSpawnRequest{Task: "review", Model: "gpt-5"})
+			child, err := Resolve(residentChildArgs(a.runtime.args, a.runtime.credentialProvider, spec), true)
+			require.NoError(t, err)
+			require.Equal(t, flagEndpoint, child.BaseURL)
+			require.True(t, child.InsecureTLS)
+
+			require.NoError(t, s.ctrl.SetModel(s.ctx, "deepseek", "deepseek-v4-pro"))
+			require.NotEqual(t, flagEndpoint, a.runtime.snapshotConfiguration().baseURL)
+			require.False(t, a.runtime.snapshotConfiguration().insecureTLS)
+		})
+	}
 }
 
 func TestChildOfTheOwnerKeepsItsInsecureException(t *testing.T) {
