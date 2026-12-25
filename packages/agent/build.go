@@ -619,7 +619,7 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 		return Resolved{}, err
 	}
 	if provName == provider.ProviderGitHubCopilot && credErr == nil {
-		restoreCopilotSavedModel(args, model, cred)
+		restoreCopilotModel(model, cred)
 	}
 	resolvedModel, model, repairConfigDelta, err := resolveModelEntry(args, cfg, provName, model, customProviderConfig)
 	if err != nil {

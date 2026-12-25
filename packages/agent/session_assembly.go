@@ -219,7 +219,7 @@ func (a *sessionAssembly) build(ctx context.Context, spec session.CreateSpec) er
 	a.args.mcpStartupErrors = append(a.args.mcpStartupErrors, mcpErrs...)
 	timer.phase("mcp startup (required servers)")
 
-	a.r, err = resolve(a.args, false, timer)
+	a.r, err = resolve(syncDaemonCatalog(a.args), false, timer)
 	if err != nil {
 		return err
 	}
@@ -664,7 +664,7 @@ func (a *sessionAssembly) buildFor(ctx context.Context, providerOverride, modelO
 	if modelOverride != "" {
 		next.Model = modelOverride
 	}
-	resolved, err := Resolve(next, true)
+	resolved, err := Resolve(syncDaemonCatalog(next), true)
 	if err != nil {
 		return nil, "", "", "", err
 	}

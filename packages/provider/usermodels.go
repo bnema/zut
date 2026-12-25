@@ -2,7 +2,9 @@ package provider
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"strings"
@@ -133,6 +135,10 @@ func LoadUserModels(path string) []Model {
 func LoadUserModelsWithWarnings(path string) ([]Model, []string) {
 	var warnings []string
 	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		setCustomProviders(map[string]CustomProviderConfig{})
+		return nil, nil
+	}
 	if err != nil {
 		return nil, nil
 	}
@@ -143,10 +149,9 @@ func LoadUserModelsWithWarnings(path string) ([]Model, []string) {
 	}
 
 	var out []Model
-	customProvidersMu.Lock()
-	defer customProvidersMu.Unlock()
-	// Reset custom providers on each load so removed entries don't linger.
-	customProviders = map[string]CustomProviderConfig{}
+	// Build a fresh registry so removed entries don't linger, and publish it
+	// in one step so concurrent readers never see it partially filled.
+	registry := map[string]CustomProviderConfig{}
 	for providerName, prov := range file.Providers {
 		if providerName == "" {
 			warnings = append(warnings, "models.json: empty provider key skipped")
@@ -216,7 +221,7 @@ func LoadUserModelsWithWarnings(path string) ([]Model, []string) {
 				warnings = append(warnings, fmt.Sprintf("models.json: provider %q has unknown api %q; defaulting to openai", providerName, prov.API))
 				api = "openai"
 			}
-			customProviders[normalized] = CustomProviderConfig{
+			registry[normalized] = CustomProviderConfig{
 				BaseURL:  prov.BaseURL,
 				API:      api,
 				NoAuth:   auth == "none",
@@ -251,7 +256,7 @@ func LoadUserModelsWithWarnings(path string) ([]Model, []string) {
 				modelBaseURL = prov.BaseURL
 			}
 			modelAPI := ""
-			if cfg, ok := customProviders[normalized]; ok && (prov.API != "" || !isBuiltinProviderID(normalized)) {
+			if cfg, ok := registry[normalized]; ok && (prov.API != "" || !isBuiltinProviderID(normalized)) {
 				// A built-in provider without an explicit api keeps its own
 				// protocol routing; the openai default is for custom providers.
 				modelAPI = cfg.API
@@ -278,7 +283,14 @@ func LoadUserModelsWithWarnings(path string) ([]Model, []string) {
 			out = append(out, m)
 		}
 	}
+	setCustomProviders(registry)
 	return out, warnings
+}
+
+func setCustomProviders(registry map[string]CustomProviderConfig) {
+	customProvidersMu.Lock()
+	defer customProvidersMu.Unlock()
+	customProviders = registry
 }
 
 // SetUserModels replaces the durable user-model overlay. User models take

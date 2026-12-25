@@ -92,7 +92,7 @@ func newResidentChildRunner(args Args, spec subagents.ResidentChildSpec, journal
 	if strings.TrimSpace(spec.SessionID) == "" {
 		return nil, fmt.Errorf("resident child %q has no session identity", spec.ID)
 	}
-	resolved, err := Resolve(args, true)
+	resolved, err := Resolve(syncDaemonCatalog(args), true)
 	if err != nil {
 		return nil, fmt.Errorf("resolve resident child %q: %w", spec.ID, err)
 	}

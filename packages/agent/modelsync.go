@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -21,9 +22,11 @@ var (
 	discoverOllamaFn     = provider.DiscoverOllama
 	discoverCopilotFn    = provider.DiscoverCopilotModels
 	modelCatalogMu       sync.Mutex
-	// copilotRestoreAttempted limits the synchronous startup discovery to one
-	// attempt per process; later resolutions rely on the background refresh.
-	copilotRestoreAttempted atomic.Bool
+	// copilotRestoreMu serializes the synchronous discoveries so concurrent
+	// resolutions share one result. It guards copilotMisses, the time of the
+	// last discovery that left a (credential, model) pair unresolved.
+	copilotRestoreMu sync.Mutex
+	copilotMisses    = map[string]time.Time{}
 	// copilotDiscovered reports that a Copilot discovery succeeded in this
 	// process, so a still-missing saved model is genuinely unavailable.
 	copilotDiscovered atomic.Bool
@@ -35,6 +38,62 @@ var (
 	copilotAccountMu          sync.Mutex
 	copilotForegroundSnapshot bool
 )
+
+// copilotDiscoveryRetry is how long a still-missing Copilot model is not
+// looked up again.
+const copilotDiscoveryRetry = 30 * time.Second
+
+// catalogFileStamp identifies one version of a catalog file.
+type catalogFileStamp struct {
+	path    string
+	exists  bool
+	size    int64
+	modTime int64
+}
+
+func stampCatalogFile(path string) catalogFileStamp {
+	stamp := catalogFileStamp{path: path}
+	if info, err := os.Stat(path); err == nil {
+		stamp.exists, stamp.size, stamp.modTime = true, info.Size(), info.ModTime().UnixNano()
+	}
+	return stamp
+}
+
+// daemonCatalog records what syncDaemonCatalog last published, so unchanged
+// files are not parsed again. It is guarded by modelCatalogMu.
+var daemonCatalog struct {
+	userFile   catalogFileStamp
+	userModels []provider.Model
+	cacheFile  catalogFileStamp
+	scopes     map[string]string
+}
+
+// syncDaemonCatalog brings the process catalog up to date with models.json and
+// models-cache.json before a daemon-side resolution: the daemon outlives both
+// files, which clients rewrite. It never touches config.json or the network,
+// and, like the model picker, runs no api-key command.
+//
+// The returned args carry the OpenCode Go catalog scoped to this session's
+// credential, so another session cannot swap it before Resolve reads it.
+func syncDaemonCatalog(args Args) Args {
+	providerName := effectiveCatalogProvider(args.Provider)
+
+	modelCatalogMu.Lock()
+	defer modelCatalogMu.Unlock()
+	if stamp := stampCatalogFile(UserModelsPath()); stamp != daemonCatalog.userFile {
+		daemonCatalog.userModels = LoadUserModels()
+		daemonCatalog.userFile = stamp
+	}
+	baseURL := effectiveCatalogBaseURL(providerName, args.Model, args.BaseURL, daemonCatalog.userModels)
+	scopes := modelProviderScopesEnv(providerName, args.APIKey, baseURL, argsGetenv(args))
+	if stamp := stampCatalogFile(ModelCachePath()); stamp != daemonCatalog.cacheFile || !maps.Equal(scopes, daemonCatalog.scopes) {
+		loadCachedModels(scopes)
+		daemonCatalog.cacheFile, daemonCatalog.scopes = stamp, scopes
+	}
+	args.modelCatalog = append([]provider.Model{}, provider.ModelsForProvider(provider.ProviderOpenCodeGo)...)
+	args.modelCatalogAuthoritative = provider.IsProviderCatalogAuthoritative(provider.ProviderOpenCodeGo)
+	return args
+}
 
 // ModelCachePath returns the on-disk location of the merged model cache.
 func ModelCachePath() string {
@@ -125,14 +184,18 @@ func currentModelProviderScopes() map[string]string {
 }
 
 func currentModelProviderScopesForBaseURL(openCodeGoBaseURL string) map[string]string {
+	return currentModelProviderScopesEnv(openCodeGoBaseURL, os.Getenv)
+}
+
+func currentModelProviderScopesEnv(openCodeGoBaseURL string, getenv func(string) string) map[string]string {
 	scopes := make(map[string]string)
 	if token := loadOAuthToken("openai"); token != nil && token.AccountID != "" {
 		scopes["openai-codex"] = token.AccountID
 	}
-	if key, method, _, err := resolveCredentialFull(context.Background(), provider.ProviderOpenCodeGo, "", apiKeyCommandSkip); err == nil && method == "apikey" && key != "" {
+	if key, method, _, err := resolveCredentialFullEnv(context.Background(), provider.ProviderOpenCodeGo, "", apiKeyCommandSkip, getenv); err == nil && method == "apikey" && key != "" {
 		scopes[provider.ProviderOpenCodeGo] = credentialScopeForEndpoint(key, openCodeGoBaseURL)
 	}
-	if key, method, _, err := resolveCredentialFull(context.Background(), provider.ProviderOllama, "", apiKeyCommandSkip); err == nil && method == "apikey" && key != "" {
+	if key, method, _, err := resolveCredentialFullEnv(context.Background(), provider.ProviderOllama, "", apiKeyCommandSkip, getenv); err == nil && method == "apikey" && key != "" {
 		scopes[provider.ProviderOllama] = credentialScopeForEndpoint(key, provider.OllamaCloudBaseURL)
 	}
 	return scopes
@@ -154,11 +217,15 @@ func credentialScopeForEndpoint(credential, baseURL string) string {
 }
 
 func modelProviderScopes(explicitProvider, explicitAPIKey, explicitBaseURL string) map[string]string {
+	return modelProviderScopesEnv(explicitProvider, explicitAPIKey, explicitBaseURL, os.Getenv)
+}
+
+func modelProviderScopesEnv(explicitProvider, explicitAPIKey, explicitBaseURL string, getenv func(string) string) map[string]string {
 	openCodeGoBaseURL := ""
 	if explicitProvider == provider.ProviderOpenCodeGo {
 		openCodeGoBaseURL = explicitBaseURL
 	}
-	scopes := currentModelProviderScopesForBaseURL(openCodeGoBaseURL)
+	scopes := currentModelProviderScopesEnv(openCodeGoBaseURL, getenv)
 	if explicitProvider == provider.ProviderOpenCodeGo && explicitAPIKey != "" {
 		scopes[provider.ProviderOpenCodeGo] = credentialScopeForEndpoint(explicitAPIKey, firstNonEmpty(explicitBaseURL, provider.OpenCodeGoDefaultBaseURL))
 	}
@@ -401,28 +468,37 @@ func refreshCopilotModelAvailability() {
 	applyCopilotSnapshot(false, found.Available, found.Models)
 }
 
-// restoreCopilotSavedModel makes a saved, account-discovered Copilot model
-// resolvable before the background refresh finishes. It uses the credential
-// that resolution already found, runs only for the persisted selection (not an
-// explicit --model), and at most once per process. A failed discovery keeps
-// the previous snapshot.
-func restoreCopilotSavedModel(args Args, model, cred string) {
-	if strings.TrimSpace(args.Model) != "" || strings.TrimSpace(model) == "" || cred == "" {
+// restoreCopilotModel makes an account-discovered Copilot model, saved or
+// requested, resolvable before any background refresh. It uses the credential
+// that resolution already found. A model that stays missing is not looked up
+// again for copilotDiscoveryRetry. A failed discovery keeps the previous
+// snapshot.
+func restoreCopilotModel(model, cred string) {
+	if strings.TrimSpace(model) == "" || cred == "" {
 		return
 	}
-	if _, err := provider.FindModel(provider.ProviderGitHubCopilot, model); err == nil {
+	missing := func() bool {
+		_, err := provider.FindModel(provider.ProviderGitHubCopilot, model)
+		return err != nil
+	}
+	if !missing() {
 		return
 	}
-	if !copilotRestoreAttempted.CompareAndSwap(false, true) {
+	copilotRestoreMu.Lock()
+	defer copilotRestoreMu.Unlock()
+	key := credentialScope(cred) + "\x00" + model
+	if !missing() || time.Since(copilotMisses[key]) < copilotDiscoveryRetry {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	found, err := discoverCopilotFn(ctx, cred)
-	if err != nil {
-		return
+	if err == nil {
+		applyCopilotSnapshot(true, found.Available, found.Models)
 	}
-	applyCopilotSnapshot(true, found.Available, found.Models)
+	if missing() {
+		copilotMisses[key] = time.Now()
+	}
 }
 
 // applyCopilotSnapshot publishes a Copilot account snapshot. A nil ids slice

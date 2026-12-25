@@ -34,8 +34,8 @@ func TestRefreshCopilotAvailabilityWithoutCredentials(t *testing.T) {
 
 const copilotNewModelID = "copilot-new-model"
 
-// stubCopilotDiscovery swaps the discovery seam and resets the once-per-process
-// startup guard so each test observes its own attempt.
+// stubCopilotDiscovery swaps the discovery seam and resets the retry state so
+// each test observes its own attempts.
 func stubCopilotDiscovery(t *testing.T, fail bool) *int {
 	t.Helper()
 	previous := discoverCopilotFn
@@ -62,7 +62,9 @@ func stubCopilotDiscovery(t *testing.T, fail bool) *int {
 }
 
 func resetCopilotFlags() {
-	copilotRestoreAttempted.Store(false)
+	copilotRestoreMu.Lock()
+	clear(copilotMisses)
+	copilotRestoreMu.Unlock()
 	copilotDiscovered.Store(false)
 	copilotAccountMu.Lock()
 	copilotForegroundSnapshot = false
@@ -104,7 +106,7 @@ func TestResolveRestoresDiscoveredCopilotModel(t *testing.T) {
 	}
 }
 
-func TestResolveCopilotStartupDiscoveryRunsOnce(t *testing.T) {
+func TestResolveCopilotDiscoveryIsThrottled(t *testing.T) {
 	setupCopilotHome(t)
 	calls := stubCopilotDiscovery(t, true)
 	provider.SetAccountModels(provider.ProviderGitHubCopilot, []string{"previous"}, []provider.Model{{Provider: provider.ProviderGitHubCopilot, ID: "previous", ContextWindow: 1000, MaxOutput: 100}})
@@ -115,7 +117,15 @@ func TestResolveCopilotStartupDiscoveryRunsOnce(t *testing.T) {
 		}
 	}
 	if *calls != 1 {
-		t.Fatalf("startup discovery ran %d times", *calls)
+		t.Fatalf("discovery ran %d times within the retry interval", *calls)
+	}
+	// Once the interval elapsed, the same missing model is retried.
+	ageCopilotMisses()
+	if _, err := Resolve(Args{}, false); err != nil {
+		t.Fatal(err)
+	}
+	if *calls != 2 {
+		t.Fatalf("discovery ran %d times after the retry interval", *calls)
 	}
 	// A failed discovery keeps the previous account snapshot.
 	if _, err := provider.FindModel(provider.ProviderGitHubCopilot, "previous"); err != nil {
@@ -152,14 +162,31 @@ func TestBackgroundRefreshKeepsForegroundCopilotSnapshot(t *testing.T) {
 	}
 }
 
-func TestResolveExplicitCopilotModelSkipsStartupDiscovery(t *testing.T) {
+func TestResolveExplicitCopilotModelRunsDiscovery(t *testing.T) {
 	setupCopilotHome(t)
 	calls := stubCopilotDiscovery(t, false)
-	if _, err := Resolve(Args{Provider: provider.ProviderGitHubCopilot, Model: "typo-model"}, false); err != nil {
+	resolved, err := Resolve(Args{Provider: provider.ProviderGitHubCopilot, Model: copilotNewModelID}, false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if *calls != 0 {
-		t.Fatalf("explicit --model triggered %d discoveries", *calls)
+	if resolved.Model != copilotNewModelID || *calls != 1 {
+		t.Fatalf("resolved %s after %d discoveries", resolved.Model, *calls)
+	}
+	for range 2 {
+		if _, err := Resolve(Args{Provider: provider.ProviderGitHubCopilot, Model: "typo-model"}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if *calls != 2 {
+		t.Fatalf("missing model triggered %d discoveries, want 2", *calls)
+	}
+}
+
+func ageCopilotMisses() {
+	copilotRestoreMu.Lock()
+	defer copilotRestoreMu.Unlock()
+	for key, at := range copilotMisses {
+		copilotMisses[key] = at.Add(-copilotDiscoveryRetry)
 	}
 }
 

@@ -423,7 +423,7 @@ func (rt *subagentRuntime) buildResidentChildSpec(_ context.Context, request too
 	}
 	probeArgs := residentChildArgs(rt.args, rt.credentialProvider, spec)
 	probeArgs.residentCodemode = true
-	resolved, err := residentProbeResolve(probeArgs, false)
+	resolved, err := residentProbeResolve(syncDaemonCatalog(probeArgs), false)
 	if err != nil {
 		return subagents.ResidentChildSpec{}, fmt.Errorf("resolve resident child model: %w", err)
 	}
