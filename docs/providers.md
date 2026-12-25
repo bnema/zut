@@ -2,6 +2,11 @@
 
 Built-in providers and catalog models can be inspected with `zut --list-models` and switched via `/model` or `--provider` / `--model`. Private providers and model overrides live in `$ZUT_HOME/models.json`.
 
+zut never replaces the model or provider you chose, and never rewrites that choice in `config.json`. A provider's default model is used only when you chose none.
+
+- **`/model`** refuses a model that zut does not list for the provider and keeps the current one. For GitHub Copilot, it checks your account's model list: an administrator may need to enable the model. If that list cannot be read, GitHub decides on the first request.
+- **At launch or resume**, a model that zut does not list is sent as is, with a warning in the TUI, and the provider accepts or rejects it. zut assumes a 128k context and no reasoning for it; declare the model in `models.json` to set its real limits.
+
 ## Credential resolution
 
 Resolved per request in order:
