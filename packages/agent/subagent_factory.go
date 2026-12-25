@@ -347,6 +347,7 @@ func residentChildArgs(args Args, parentProvider string, spec subagents.Resident
 	next.BaseURL = spec.BaseURL
 	next.InsecureTLS = spec.InsecureTLS
 	next.Model = spec.Model
+	next.inheritedModel = spec.InheritedModel
 	next.Reasoning = spec.Reasoning
 	next.FastMode = spec.FastMode
 	next.FastModeSet = true

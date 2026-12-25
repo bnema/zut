@@ -374,6 +374,7 @@ func (rt *subagentRuntime) buildResidentChildSpec(_ context.Context, request too
 	rt.settingsMu.RLock()
 	activeProvider := strings.TrimSpace(rt.provider)
 	providerID, model, reasoning := activeProvider, rt.model, rt.reasoning
+	activeModel := strings.TrimSpace(rt.model)
 	baseURL, insecureTLS := rt.baseURL, rt.insecureTLS
 	workspace, rootCacheID := rt.repoRoot, rt.activeSession
 	parentSession := rootCacheID
@@ -414,6 +415,8 @@ func (rt *subagentRuntime) buildResidentChildSpec(_ context.Context, request too
 		RepositoryRoot: workspace, Workspace: workspace, WorkspaceMode: workspaceMode, Required: request.Required,
 		Title: request.Title,
 	}
+	// The spawn tool fills in the parent's pair when none is requested.
+	spec.InheritedModel = spec.Provider == activeProvider && spec.Model == activeModel
 	if request.Profile != nil {
 		spec.Profile = request.Profile.Name
 		spec.SystemPrompt = request.Profile.SystemPrompt

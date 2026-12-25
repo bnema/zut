@@ -129,6 +129,9 @@ type ResidentChildSpec struct {
 	// Title is the short label given at spawn, for display. The child does not
 	// receive it.
 	Title string `json:"title,omitempty"`
+	// InheritedModel records that Provider and Model were the parent's running
+	// pair, accepted even when unlisted. Absent in older journals: strict.
+	InheritedModel bool `json:"inherited_model,omitempty"`
 }
 
 type residentRecord struct {

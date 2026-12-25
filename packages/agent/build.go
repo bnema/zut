@@ -628,8 +628,10 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 	if err != nil {
 		return Resolved{}, err
 	}
+	// A provider-level base URL is the user's own endpoint.
+	ownEndpoint := customProviderConfig != nil && strings.TrimSpace(customProviderConfig.BaseURL) != ""
 	if provName == provider.ProviderGitHubCopilot && credErr == nil {
-		if args.strictModel {
+		if args.strictModel && !ownEndpoint {
 			if err := checkCopilotModel(model, cred); err != nil {
 				return Resolved{}, err
 			}
@@ -798,14 +800,9 @@ func autoFallbackCredential(args Args, cfg config.Config, provName, cred, method
 		// knownProviders defines fallback priority. Local providers without a
 		// default model are skipped because selecting either one here would
 		// fail before the user can choose a model.
-		for _, other := range knownProviders {
+		for _, other := range fallbackCandidates(args, requestedModel) {
 			if other == provName || other == "ollama" || other == provider.LlamaCPPProviderID {
 				continue
-			}
-			if requestedModel != "" {
-				if _, err := findModelForResolve(other, requestedModel, args.modelCatalog); err != nil {
-					continue
-				}
 			}
 			if !credentialAvailableEnv(other, argsGetenv(args)) {
 				continue
@@ -819,6 +816,24 @@ func autoFallbackCredential(args Args, cfg config.Config, provName, cred, method
 		}
 	}
 	return provName, cred, method, accountID, credErr
+}
+
+// fallbackCandidates orders the providers automatic fallback may pick. For a
+// requested model those that list it come first, then those that accept it
+// unlisted.
+func fallbackCandidates(args Args, model string) []string {
+	if model == "" {
+		return knownProviders
+	}
+	var listed, accepting []string
+	for _, name := range knownProviders {
+		if _, err := findModelForResolve(name, model, args.modelCatalog); err == nil {
+			listed = append(listed, name)
+		} else if acceptsUnlistedModel(name, args) || (isGatewayProvider(name) && isGatewayRoutedModelID(model)) {
+			accepting = append(accepting, name)
+		}
+	}
+	return append(listed, accepting...)
 }
 
 func initialModel(args Args, cfg config.Config, provName string) (string, error) {
@@ -899,8 +914,10 @@ func resolveModelEntry(args Args, provName, model string, customProviderConfig *
 		listed = true
 	}
 	// Custom providers are open-catalogue like ollama: any model id the
-	// endpoint understands is valid. Use the provider-level base URL.
-	if err != nil && customProviderConfig != nil {
+	// endpoint understands is valid. So is a built-in provider pointed at the
+	// user's own base URL; other overrides of it keep zut's list.
+	if err != nil && customProviderConfig != nil &&
+		(!isBuiltinProvider(provName) || strings.TrimSpace(customProviderConfig.BaseURL) != "") {
 		resolvedModel, err = unlistedModel(provName, model, customProviderConfig.BaseURL, "user"), nil
 	}
 	if err == nil {
@@ -923,9 +940,9 @@ func resolveModelEntry(args Args, provName, model string, customProviderConfig *
 			Source:        "gateway",
 		}, true, "", nil
 	}
-	// Resident children have the model in their spec, and a strict caller
-	// wants a mistyped id reported rather than sent.
-	if args.ResidentChild || args.strictModel {
+	// Resident children have the model in their spec unless they inherit the
+	// parent's, and a strict caller wants a mistyped id reported, not sent.
+	if (args.ResidentChild && !args.inheritedModel) || args.strictModel {
 		return provider.Model{}, false, "", errors.New(unlistedModelText(provName, model, ""))
 	}
 	// Otherwise the provider decides whether the id exists.

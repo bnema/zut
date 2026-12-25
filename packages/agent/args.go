@@ -51,6 +51,9 @@ type Args struct {
 	// strictModel makes Resolve reject a model zut does not list for the
 	// provider instead of sending the id as is.
 	strictModel bool
+	// inheritedModel marks a resident child running its parent's model, which
+	// is accepted even when zut does not list it.
+	inheritedModel bool
 	// NoAdvisor keeps the advisor (client tool and native server tool) out
 	// of this runtime regardless of config: /btw side chats and SDK
 	// embedders must not inherit the user's advisor.

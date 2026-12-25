@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/bnema/zut/packages/agent/config"
@@ -286,5 +287,35 @@ func ageCopilotResults() {
 	for key, result := range copilotResults {
 		result.at = result.at.Add(-copilotDiscoveryRetry)
 		copilotResults[key] = result
+	}
+}
+
+func TestResolveKeepsCopilotModelWhenDiscoveryFails(t *testing.T) {
+	const model = "copilot-unlisted-model"
+	selectionHome(t)
+	stubCopilotDiscovery(t, true)
+	before := saveSelection(t, config.Config{Provider: provider.ProviderGitHubCopilot, Model: model})
+	r, err := Resolve(Args{APIKey: selectionKey}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Model != model || r.ContextWindow != 128000 || r.MaxOutput != 16384 || !strings.Contains(r.ModelNotice, "sent as is") {
+		t.Fatalf("resolved %s (%d/%d): %q", r.Model, r.ContextWindow, r.MaxOutput, r.ModelNotice)
+	}
+	// Without an account answer, GitHub decides even on a selection.
+	if _, err := Resolve(Args{APIKey: selectionKey, strictModel: true}, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := configBytes(t); !bytes.Equal(got, before) {
+		t.Fatalf("Resolve rewrote config.json: %s", got)
+	}
+}
+
+func TestOwnCopilotEndpointSkipsAccountCheck(t *testing.T) {
+	setupCopilotSelection(t, false)
+	writeCatalogFile(t, UserModelsPath(), `{"providers":{"github-copilot":{"baseUrl":"http://127.0.0.1:1"}}}`)
+	LoadUserModels()
+	if _, err := Resolve(Args{Provider: provider.ProviderGitHubCopilot, Model: "own-model", APIKey: selectionKey, strictModel: true}, true); err != nil {
+		t.Fatal(err)
 	}
 }

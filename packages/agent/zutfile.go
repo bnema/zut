@@ -340,10 +340,14 @@ func applyZutfileModelRequirements(args *Args, m ZutfileManifest) error {
 	if minCtx <= 0 && len(requires) == 0 {
 		return nil
 	}
-	if args.Model != "" {
-		model, err := provider.FindModel(args.Provider, args.Model)
+	cfg, _ := config.Load()
+	applyActiveModelProfile(&cfg)
+	providerName := firstNonEmpty(canonicalProvider(args.Provider), canonicalProvider(cfg.Provider))
+	// A chosen model, by flag or saved, is never swapped for a pick.
+	if chosen := firstNonEmpty(strings.TrimSpace(args.Model), strings.TrimSpace(cfg.Model)); chosen != "" {
+		model, err := provider.FindModel(providerName, chosen)
 		if err != nil {
-			model, err = provider.FindModel("", args.Model)
+			model, err = provider.FindModel("", chosen)
 		}
 		if err != nil {
 			return nil
@@ -353,25 +357,22 @@ func applyZutfileModelRequirements(args *Args, m ZutfileManifest) error {
 		}
 		return nil
 	}
-	cfg, _ := config.Load()
-	if cfg.Model != "" {
-		model, err := provider.FindModel(cfg.Provider, cfg.Model)
-		if err == nil && compatible(model) {
-			return nil
+	pick := func(model provider.Model) {
+		if args.Provider == "" {
+			args.Provider = model.Provider
 		}
+		args.Model = model.ID
 	}
 	for _, id := range m.Model.Preferred {
-		model, err := provider.FindModel("", id)
+		model, err := provider.FindModel(providerName, id)
 		if err == nil && compatible(model) {
-			args.Provider = model.Provider
-			args.Model = model.ID
+			pick(model)
 			return nil
 		}
 	}
 	for _, model := range provider.Active() {
-		if compatible(model) {
-			args.Provider = model.Provider
-			args.Model = model.ID
+		if (providerName == "" || model.Provider == providerName) && compatible(model) {
+			pick(model)
 			return nil
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -176,15 +177,19 @@ type sessionAssembly struct {
 	mu         sync.Mutex
 	sess       *core.Session
 	// requested is the transcript the launch asked for and did not open.
-	requested  string
-	baseline   int
-	fresh      bool
-	live       *core.Agent
-	next       *core.Agent
-	provider   string
-	model      string
-	authMethod string
-	planSnaps  map[string]core.PlanUpdate
+	requested string
+	// launchProvider is the provider the launch key and base URL belong to.
+	launchProvider string
+	// unsavedNotified records that the user was told why nothing is saved.
+	unsavedNotified bool
+	baseline        int
+	fresh           bool
+	live            *core.Agent
+	next            *core.Agent
+	provider        string
+	model           string
+	authMethod      string
+	planSnaps       map[string]core.PlanUpdate
 
 	webSearchAllowed                                                   bool
 	autoAllowed, autoStatusAllowed, autoStopAllowed, autoResumeAllowed bool
@@ -219,7 +224,7 @@ func (a *sessionAssembly) build(ctx context.Context, spec session.CreateSpec) er
 	a.args.mcpStartupErrors = append(a.args.mcpStartupErrors, mcpErrs...)
 	timer.phase("mcp startup (required servers)")
 
-	a.r, err = resolve(syncDaemonCatalog(a.args), false, timer)
+	a.r, err = a.resolveLaunch(ctx, spec)
 	if err != nil {
 		return err
 	}
@@ -239,6 +244,9 @@ func (a *sessionAssembly) build(ctx context.Context, spec session.CreateSpec) er
 		}
 	}
 	a.provider, a.model = a.r.Provider, a.r.Model
+	if a.launchProvider == "" {
+		a.launchProvider = a.r.Provider
+	}
 	timer.phase("auth manager")
 
 	a.attachQuestionAsker(a.r.ToolRegistry)
@@ -317,6 +325,150 @@ func (a *sessionAssembly) build(ctx context.Context, spec session.CreateSpec) er
 	}
 	timer.phase("zutfile entry.pre", "ran", a.args.StartupPre != "")
 	return nil
+}
+
+// resolveLaunch resolves the launch selection. A requested transcript brings
+// its own provider and model, which count when the saved default is unusable,
+// unless --provider names another.
+func (a *sessionAssembly) resolveLaunch(ctx context.Context, spec session.CreateSpec) (Resolved, error) {
+	args := syncDaemonCatalog(a.args)
+	providerName, model := a.storedSelection(ctx, spec)
+	if providerName != "" {
+		if !isKnownProvider(providerName) {
+			return Resolved{}, fmt.Errorf("rebuild agent for session provider %q/model %q: %w %q; resume with --provider and --model to choose another one",
+				providerName, model, errUnknownProvider, providerName)
+		}
+		next := a.args
+		next.Provider, next.Model = providerName, firstNonEmpty(strings.TrimSpace(a.args.Model), model)
+		// A launch key or base URL belongs to the saved default provider.
+		owner := firstNonEmpty(effectiveCatalogProvider(""), "anthropic")
+		if isKnownProvider(owner) && owner != canonicalProvider(providerName) {
+			next.APIKey, next.BaseURL = "", ""
+			a.launchProvider = owner
+		}
+		stored, err := resolve(syncDaemonCatalog(next), false, a.timer)
+		if err != nil || stored.HasCredential() {
+			return stored, err
+		}
+		// Neither may be usable: wait for a login on the stored provider.
+		// A usable default is kept, so that resuming reports what the stored
+		// selection is missing.
+		r, err := resolve(syncDaemonCatalog(a.args), false, a.timer)
+		if err == nil && r.HasCredential() {
+			_ = tools.CloseLSPManagers(stored.ToolRegistry)
+			return r, nil
+		}
+		if err == nil {
+			_ = tools.CloseLSPManagers(r.ToolRegistry)
+		}
+		return stored, nil
+	}
+	return resolve(args, false, a.timer)
+}
+
+// storedSelection returns the provider and model stored in the transcript the
+// launch asks for. It is empty when --provider was given, or when there is no
+// readable transcript with both.
+func (a *sessionAssembly) storedSelection(ctx context.Context, spec session.CreateSpec) (string, string) {
+	if a.args.NoSess || strings.TrimSpace(a.args.Provider) != "" {
+		return "", ""
+	}
+	path := requestedTranscript(ctx, a.args, a.args.CWD)
+	if spec.Fork != nil {
+		path = spec.Fork.ParentPath
+	}
+	if path == "" {
+		return "", ""
+	}
+	// Opening it reports a transcript that cannot be read.
+	snapshot, err := core.ReadSessionSnapshotContext(ctx, path)
+	if err != nil {
+		return "", ""
+	}
+	providerName, model := strings.TrimSpace(snapshot.Meta.Provider), strings.TrimSpace(snapshot.Meta.Model)
+	if providerName == "" || model == "" {
+		return "", ""
+	}
+	return providerName, model
+}
+
+// argsFor returns the launch args aimed at providerName and model; an empty
+// one keeps the launch value. The launch key and base URL stay with the
+// provider they were given for.
+func (a *sessionAssembly) argsFor(providerName, model string) Args {
+	next := a.args
+	if providerName != "" {
+		next.Provider = providerName
+		if canonicalProvider(providerName) != a.launchProvider {
+			next.APIKey, next.BaseURL = "", ""
+		}
+	}
+	if model != "" {
+		next.Model = model
+	}
+	return next
+}
+
+// adoptAgent wires a newly built agent. The first one after a launch without
+// a credential also opens the session file.
+func (a *sessionAssembly) adoptAgent(ag *core.Agent, r Resolved) *core.Agent {
+	if ag != nil {
+		a.openLateSession(ag, r.Provider, r.Model)
+	}
+	return a.wireAgentPersist(ag, r.AuthMethod)
+}
+
+func (a *sessionAssembly) openLateSession(ag *core.Agent, providerName, model string) {
+	sess, unsaved, err := a.createLateSession(providerName, model)
+	switch {
+	case err != nil:
+		a.bind.hooks().Notify("session", "error", "this conversation is not saved: "+err.Error())
+	case unsaved:
+		a.bind.hooks().Notify("session", "warning", "this conversation is not saved: the requested session was not opened; resume it with /resume or start a new one")
+	}
+	if sess == nil {
+		return
+	}
+	if err := ag.BindSessionID(sess.Meta.ID); err != nil {
+		a.bind.hooks().Notify("session", "error", err.Error())
+	}
+	a.runtime.SetActiveSession(context.Background(), sess)
+	a.extMgr.EmitSessionEvent("session_opened", sessionContext(sess), nil)
+}
+
+// createLateSession creates the session file of a launch that opened none. A
+// requested transcript that exists is neither overwritten nor shadowed by
+// another; unsaved then asks the caller to say so, once.
+func (a *sessionAssembly) createLateSession(providerName, model string) (sess *core.Session, unsaved bool, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sess != nil || a.args.NoSess {
+		return nil, false, nil
+	}
+	path := a.requested
+	exists := false
+	if path != "" {
+		_, statErr := os.Lstat(path)
+		exists = !errors.Is(statErr, fs.ErrNotExist)
+	}
+	// An unresolved --resume names a transcript zut could not identify.
+	if exists || (path == "" && a.args.Resume) {
+		unsaved, a.unsavedNotified = !a.unsavedNotified, true
+		return nil, unsaved, nil
+	}
+	if path != "" {
+		sess, err = core.NewSessionAtPath(path, a.args.CWD, providerName, model, a.version)
+	} else {
+		sess, err = core.NewSession(agentSessionsRoot(config.ZutHome(), a.args), a.args.CWD, providerName, model, a.version)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if err := sess.AddDaemonID(a.daemonID); err != nil {
+		return nil, false, errors.Join(err, sess.Close())
+	}
+	a.sess = sess
+	return sess, false, nil
 }
 
 // applyZutfileSpec copies `zut run` settings onto args parsed from the spec.
@@ -657,16 +809,10 @@ func (a *sessionAssembly) liveAuthMethod() string {
 // overrides exactly as runInteractive's buildAgentForRescue. strict refuses a
 // model that is not listed for the provider.
 func (a *sessionAssembly) buildFor(ctx context.Context, providerOverride, modelOverride string, rescue, strict bool) (*core.Agent, Resolved, error) {
-	next := a.args
+	next := a.argsFor(providerOverride, modelOverride)
 	next.strictModel = strict
 	if rescue {
 		next.APIKey, next.BaseURL = "", ""
-	}
-	if providerOverride != "" {
-		next.Provider = providerOverride
-	}
-	if modelOverride != "" {
-		next.Model = modelOverride
 	}
 	resolved, err := Resolve(syncDaemonCatalog(next), true)
 	if err != nil {
@@ -865,19 +1011,19 @@ func (b sessionAgentBuilder) BuildAgent() (*core.Agent, string, string, error) {
 		return staged, providerName, model, nil
 	}
 	ag, r, err := a.buildFor(context.Background(), "", "", false, false)
-	return a.wireAgentPersist(ag, r.AuthMethod), r.Provider, r.Model, err
+	return a.adoptAgent(ag, r), r.Provider, r.Model, err
 }
 
 func (b sessionAgentBuilder) BuildAgentFor(providerOverride, modelOverride string) (*core.Agent, string, string, error) {
 	strict := b.a.selectionChanges(providerOverride, modelOverride)
 	ag, r, err := b.a.buildFor(context.Background(), providerOverride, modelOverride, false, strict)
-	return b.a.wireAgentPersist(ag, r.AuthMethod), r.Provider, r.Model, err
+	return b.a.adoptAgent(ag, r), r.Provider, r.Model, err
 }
 
 func (b sessionAgentBuilder) BuildAgentForRescue(providerOverride, modelOverride string) (*core.Agent, string, string, error) {
 	strict := b.a.selectionChanges(providerOverride, modelOverride)
 	ag, r, err := b.a.buildFor(context.Background(), providerOverride, modelOverride, true, strict)
-	return b.a.wireAgentPersist(ag, r.AuthMethod), r.Provider, r.Model, err
+	return b.a.adoptAgent(ag, r), r.Provider, r.Model, err
 }
 
 // sessionFileStore implements session.SessionStore over the open core.Session.
@@ -1313,7 +1459,13 @@ func (s sessionSkillStore) ToggleSkillPin(cwd, name string, global bool) error {
 type sessionToolRefresher struct{ a *sessionAssembly }
 
 func (t sessionToolRefresher) RefreshTools() error {
-	policy, err := refreshAgentToolsAndPrompt(t.a.args, t.a.sandbox, t.a.extAdapter, t.a.liveAgent(), t.a.prepareRegistry)
+	// Resolve the running selection, not the launch one. a.mu is released
+	// first: resolution takes the catalog lock and may run key commands.
+	t.a.mu.Lock()
+	providerName, model := t.a.provider, t.a.model
+	t.a.mu.Unlock()
+	args := syncDaemonCatalog(t.a.argsFor(providerName, model))
+	policy, err := refreshAgentToolsAndPrompt(args, t.a.sandbox, t.a.extAdapter, t.a.liveAgent(), t.a.prepareRegistry)
 	if err != nil {
 		t.SetWebSearchAvailable(false)
 		return err

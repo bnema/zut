@@ -61,6 +61,12 @@ func openSelectionSession(t *testing.T, spec session.CreateSpec) selectionSessio
 // modelNotes returns the model notes published since the previous call.
 func (s selectionSession) modelNotes(t *testing.T) []string {
 	t.Helper()
+	return s.notes(t, "[model] ")
+}
+
+// notes returns the warnings with prefix published since the previous call.
+func (s selectionSession) notes(t *testing.T, prefix string) []string {
+	t.Helper()
 	s.ctrl.ExtensionHooks().Notify("sentinel", "info", "end")
 	var out []string
 	for {
@@ -71,7 +77,7 @@ func (s selectionSession) modelNotes(t *testing.T) []string {
 			case !ok:
 			case note.Note.Text == "[sentinel] end":
 				return out
-			case strings.HasPrefix(note.Note.Text, "[model] "):
+			case strings.HasPrefix(note.Note.Text, prefix):
 				require.Equal(t, "warning", note.Note.Level)
 				out = append(out, note.Note.Text)
 			}
