@@ -22,11 +22,10 @@ var (
 	discoverOllamaFn     = provider.DiscoverOllama
 	discoverCopilotFn    = provider.DiscoverCopilotModels
 	modelCatalogMu       sync.Mutex
-	// copilotRestoreMu serializes the synchronous discoveries so concurrent
-	// resolutions share one result. It guards copilotResults, the last
-	// discovery of each credential, keyed by its hash.
+	// copilotRestoreMu guards copilotResults, the current or last discovery of
+	// each credential, keyed by its hash. It is not held during a discovery.
 	copilotRestoreMu sync.Mutex
-	copilotResults   = map[string]copilotResult{}
+	copilotResults   = map[string]*copilotResult{}
 	// copilotAccountMu orders snapshot writes between the startup restore and
 	// the background refresh. copilotForegroundSnapshot, guarded by it, marks a
 	// snapshot loaded with the credential resolution found (commands executed,
@@ -39,7 +38,9 @@ var (
 // copilotDiscoveryRetry is how long one account discovery is reused.
 const copilotDiscoveryRetry = 30 * time.Second
 
+// copilotResult is one discovery; its other fields are set once done closes.
 type copilotResult struct {
+	done  chan struct{}
 	at    time.Time
 	found provider.CopilotDiscovery
 	err   error
@@ -66,8 +67,10 @@ func stampCatalogFile(path string) catalogFileStamp {
 var daemonCatalog struct {
 	userFile   catalogFileStamp
 	userModels []provider.Model
-	cacheFile  catalogFileStamp
-	scopes     map[string]string
+	// userError is the models.json failure already reported.
+	userError string
+	cacheFile catalogFileStamp
+	scopes    map[string]string
 }
 
 // syncDaemonCatalog brings the process catalog up to date with models.json and
@@ -75,16 +78,24 @@ var daemonCatalog struct {
 // files, which clients rewrite. It never touches config.json or the network,
 // and, like the model picker, runs no api-key command.
 //
-// The returned args carry the OpenCode Go catalog scoped to this session's
-// credential, so another session cannot swap it before Resolve reads it.
+// The returned args carry the catalogs scoped to this session's credentials,
+// so another session cannot swap them before Resolve reads them.
 func syncDaemonCatalog(args Args) Args {
 	providerName := effectiveCatalogProvider(args.Provider)
 
 	modelCatalogMu.Lock()
 	defer modelCatalogMu.Unlock()
 	if stamp := stampCatalogFile(UserModelsPath()); stamp != daemonCatalog.userFile {
-		daemonCatalog.userModels = LoadUserModels()
-		daemonCatalog.userFile = stamp
+		// A file that cannot be read, such as a half-written one, keeps the
+		// last good models and is retried on the next resolution.
+		models, err := publishUserModels()
+		switch {
+		case err == nil:
+			daemonCatalog.userModels, daemonCatalog.userFile, daemonCatalog.userError = models, stamp, ""
+		case err.Error() != daemonCatalog.userError:
+			daemonCatalog.userError = err.Error()
+			fmt.Fprintln(os.Stderr, "zut:", err)
+		}
 	}
 	baseURL := effectiveCatalogBaseURL(providerName, args.Model, args.BaseURL, daemonCatalog.userModels)
 	scopes := modelProviderScopesEnv(providerName, args.APIKey, baseURL, argsGetenv(args))
@@ -92,9 +103,23 @@ func syncDaemonCatalog(args Args) Args {
 		loadCachedModels(scopes)
 		daemonCatalog.cacheFile, daemonCatalog.scopes = stamp, scopes
 	}
-	args.modelCatalog = append([]provider.Model{}, provider.ModelsForProvider(provider.ProviderOpenCodeGo)...)
-	args.modelCatalogAuthoritative = provider.IsProviderCatalogAuthoritative(provider.ProviderOpenCodeGo)
+	captureScopedCatalog(&args)
 	return args
+}
+
+// credentialScopedProviders are those whose live catalog belongs to one
+// credential.
+var credentialScopedProviders = []string{provider.ProviderOpenCodeGo, provider.ProviderOpenAICodex, provider.ProviderOllama}
+
+// captureScopedCatalog copies the current catalogs of the credential-scoped
+// providers into args. The caller holds modelCatalogMu.
+func captureScopedCatalog(args *Args) {
+	// An explicit empty snapshot still keeps Resolve off the global overlay.
+	args.modelCatalog = []provider.Model{}
+	for _, name := range credentialScopedProviders {
+		args.modelCatalog = append(args.modelCatalog, provider.ModelsForProvider(name)...)
+	}
+	args.modelCatalogAuthoritative = provider.IsProviderCatalogAuthoritative(provider.ProviderOpenCodeGo)
 }
 
 // ModelCachePath returns the on-disk location of the merged model cache.
@@ -146,11 +171,7 @@ func ResolveSDK(ctx context.Context, args Args) (Resolved, error) {
 	modelCatalogMu.Lock()
 	userModels := LoadUserModels()
 	_, _ = prepareRuntimeCatalog(args.Provider, args.APIKey, args.BaseURL, userModels, args.Model)
-	// Keep an explicit empty snapshot as well: if Resolve later falls back
-	// to OpenCode Go because only that provider has credentials, it must not
-	// reread a concurrently changing global overlay.
-	args.modelCatalog = append([]provider.Model{}, provider.ModelsForProvider(provider.ProviderOpenCodeGo)...)
-	args.modelCatalogAuthoritative = provider.IsProviderCatalogAuthoritative(provider.ProviderOpenCodeGo)
+	captureScopedCatalog(&args)
 	modelCatalogMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return Resolved{}, err
@@ -165,9 +186,12 @@ func ResolveSDK(ctx context.Context, args Args) (Resolved, error) {
 
 func loadCachedModels(scopes map[string]string) {
 	// A process can construct SDK runtimes for different credentials in
-	// sequence. Remove the previous OpenCode Go live overlay before applying
+	// sequence. Remove the previous credential's live overlays before applying
 	// the newly scoped cache, including cache-miss and read-error paths.
-	provider.ClearLiveModelsForProvider(provider.ProviderOpenCodeGo)
+	// Providers without a credential scope keep their live models.
+	for _, name := range credentialScopedProviders {
+		provider.ClearLiveModelsForProvider(name)
+	}
 	c, err := provider.LoadCache(ModelCachePath())
 	if err != nil || c.Version != provider.ModelCacheVersion {
 		return
@@ -182,11 +206,7 @@ func loadCachedModels(scopes map[string]string) {
 // discovered catalog account-specific. The cache remains provider-neutral:
 // each provider supplies an opaque scope value when it needs one.
 func currentModelProviderScopes() map[string]string {
-	return currentModelProviderScopesForBaseURL("")
-}
-
-func currentModelProviderScopesForBaseURL(openCodeGoBaseURL string) map[string]string {
-	return currentModelProviderScopesEnv(openCodeGoBaseURL, os.Getenv)
+	return currentModelProviderScopesEnv("", os.Getenv)
 }
 
 func currentModelProviderScopesEnv(openCodeGoBaseURL string, getenv func(string) string) map[string]string {
@@ -319,12 +339,30 @@ func providerScopesEqual(a, b map[string]string) bool {
 // JSON, negative widths) are surfaced as one warning per line on stderr;
 // the well-formed entries from the rest of the file are still loaded.
 func LoadUserModels() []provider.Model {
-	models, warnings := provider.LoadUserModelsWithWarnings(UserModelsPath())
+	models, err := publishUserModels()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "zut:", err)
+	}
+	return models
+}
+
+// publishUserModels reads models.json into the catalog and the custom provider
+// registry. On a read or parse error both keep their previous content.
+func publishUserModels() ([]provider.Model, error) {
+	// Held across the swap so no discovery publishes for a replaced config.
+	customDiscoveryMu.Lock()
+	defer customDiscoveryMu.Unlock()
+	before := provider.CustomProviders()
+	models, warnings, err := provider.ReadUserModels(UserModelsPath())
 	for _, w := range warnings {
 		fmt.Fprintln(os.Stderr, "zut:", w)
 	}
+	if err != nil {
+		return nil, err
+	}
+	dropStaleDiscoveredModels(before)
 	provider.SetUserModels(models)
-	return models
+	return models, nil
 }
 
 // isGatewayProvider returns true for providers whose OpenAI-compatible
@@ -389,20 +427,44 @@ func refreshCopilotModelAvailability() {
 	applyCopilotSnapshot(false, found.Available, found.Models)
 }
 
-// copilotAccount returns what the account of cred can use, reusing a recent
-// discovery. reuseFailure also reuses a recent failure instead of retrying.
+// copilotAccount returns what the account of cred can use. Callers share the
+// discovery in flight for a credential, failure included, and reuse a recent
+// success. reuseFailure also reuses a recent failure instead of retrying.
 func copilotAccount(cred string, reuseFailure bool) (provider.CopilotDiscovery, error) {
-	copilotRestoreMu.Lock()
-	defer copilotRestoreMu.Unlock()
 	key := credentialScope(cred)
-	if last, ok := copilotResults[key]; ok && time.Since(last.at) < copilotDiscoveryRetry && (last.err == nil || reuseFailure) {
-		return last.found, last.err
+	copilotRestoreMu.Lock()
+	if last := copilotResults[key]; last != nil {
+		select {
+		case <-last.done:
+			if time.Since(last.at) < copilotDiscoveryRetry && (last.err == nil || reuseFailure) {
+				copilotRestoreMu.Unlock()
+				return last.found, last.err
+			}
+		default:
+			copilotRestoreMu.Unlock()
+			<-last.done
+			return last.found, last.err
+		}
 	}
+	for name, result := range copilotResults {
+		select {
+		case <-result.done:
+			if time.Since(result.at) >= copilotDiscoveryRetry {
+				delete(copilotResults, name)
+			}
+		default:
+		}
+	}
+	call := &copilotResult{done: make(chan struct{})}
+	copilotResults[key] = call
+	copilotRestoreMu.Unlock()
+
+	defer close(call.done)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	found, err := discoverCopilotFn(ctx, cred)
-	copilotResults[key] = copilotResult{at: time.Now(), found: found, err: err}
-	return found, err
+	call.found, call.err = discoverCopilotFn(ctx, cred)
+	call.at = time.Now()
+	return call.found, call.err
 }
 
 // restoreCopilotModel makes an account-discovered Copilot model, saved or

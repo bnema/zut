@@ -776,18 +776,24 @@ func SetLiveModelsForProviders(live []Model, authoritativeProviders []string) {
 }
 
 // ClearLiveModelsForProvider removes a provider's live overlay without
-// disturbing other providers. User models remain separate and continue to
-// be applied by Active.
+// disturbing other providers: its built-in entries are restored. User models
+// remain separate and continue to be applied by Active.
 func ClearLiveModelsForProvider(name string) {
 	activeMu.Lock()
 	defer activeMu.Unlock()
 	delete(authoritativeProviderSet, name)
-	if !activeSet || len(active) == 0 {
+	if !activeSet || active == nil {
 		return
 	}
-	out := active[:0]
+	out := make([]Model, 0, len(active))
 	for _, model := range active {
 		if model.Provider != name {
+			out = append(out, model)
+		}
+	}
+	for _, model := range Catalog {
+		if model.Provider == name {
+			model.Source = "catalog"
 			out = append(out, model)
 		}
 	}

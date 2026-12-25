@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -278,24 +279,53 @@ func TestResolveKeepsUnknownOpenCodeGoModelAfterDiscovery(t *testing.T) {
 	preserveProviderCatalog(t)
 	t.Setenv("ZUT_HOME", t.TempDir())
 	t.Setenv("OPENCODE_API_KEY", "")
-	provider.SetLiveModelsForProviders([]provider.Model{{
-		Provider:      provider.ProviderOpenCodeGo,
-		ID:            "served-model",
-		ContextWindow: 128000,
-		MaxOutput:     16384,
-	}}, []string{provider.ProviderOpenCodeGo})
-	provider.SetUserModels(nil)
-
-	resolved, err := Resolve(Args{Provider: provider.ProviderOpenCodeGo, Model: "removed-model", APIKey: "synthetic-key"}, false)
+	const key, model = "synthetic-key", "gpt-5.6-unlisted"
+	sent := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		select {
+		case sent <- r.URL.Path + " " + string(body):
+		default:
+		}
+		http.Error(w, "unknown model", http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+	saveLiveModels(t, map[string]string{provider.ProviderOpenCodeGo: credentialScopeForEndpoint(key, server.URL)},
+		provider.Model{Provider: provider.ProviderOpenCodeGo, ID: "served-model", ContextWindow: 128000, MaxOutput: 16384})
+	cache, err := provider.LoadCache(ModelCachePath())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.Model != "removed-model" || resolved.ModelNotice == "" {
+	cache.AuthoritativeProviders = []string{provider.ProviderOpenCodeGo}
+	if err := provider.SaveCache(ModelCachePath(), cache); err != nil {
+		t.Fatal(err)
+	}
+
+	args := syncDaemonCatalog(Args{Provider: provider.ProviderOpenCodeGo, Model: model, APIKey: key, BaseURL: server.URL})
+	if !args.modelCatalogAuthoritative {
+		t.Fatal("catalog is not authoritative")
+	}
+	resolved, err := Resolve(args, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.Model != model || resolved.ModelNotice == "" {
 		t.Fatalf("unknown model resolved to %q (notice %q)", resolved.Model, resolved.ModelNotice)
 	}
-	// The authoritative catalog rejects it at request time.
-	if _, err := resolved.NewClient().Stream(context.Background(), provider.Request{Model: resolved.Model}); err == nil || !strings.Contains(err.Error(), "removed-model") {
-		t.Fatalf("stream error = %v, want one naming the model", err)
+	// The request reaches the provider on the wire API of the model family.
+	events, err := resolved.NewClient().Stream(context.Background(), provider.Request{Model: resolved.Model,
+		Messages: []provider.Message{{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "hi"}}}}})
+	if err == nil {
+		for range events {
+		}
+	}
+	select {
+	case got := <-sent:
+		if !strings.Contains(got, "/responses ") || !strings.Contains(got, model) {
+			t.Fatalf("request = %.200s", got)
+		}
+	default:
+		t.Fatalf("request never left the client: %v", err)
 	}
 }
 

@@ -63,8 +63,9 @@ type Args struct {
 	APIKey    string
 
 	BaseURL string // override provider base URL (for tests/self-hosted)
-	// modelCatalog is set by ResolveSDK so dynamic model lookup uses the
-	// scope captured during preparation rather than the global live overlay.
+	// modelCatalog is a snapshot of the credential-scoped providers' models,
+	// taken by ResolveSDK and syncDaemonCatalog, so that lookups do not follow
+	// a global overlay another credential can replace.
 	modelCatalog              []provider.Model
 	modelCatalogAuthoritative bool
 	SystemPrompt              string

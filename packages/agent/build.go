@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -530,9 +531,9 @@ func webSearchAllowedForRegistry(args Args) bool {
 }
 
 func findModelForResolve(providerName, modelID string, scopedCatalog []provider.Model) (provider.Model, error) {
-	if providerName == provider.ProviderOpenCodeGo && scopedCatalog != nil {
+	if scopedCatalog != nil && slices.Contains(credentialScopedProviders, providerName) {
 		for _, model := range scopedCatalog {
-			if model.ID == modelID {
+			if model.Provider == providerName && model.ID == modelID {
 				return model, nil
 			}
 		}
@@ -550,8 +551,10 @@ func acceptsUnlistedModel(providerName string, args Args) bool {
 
 func defaultModelForResolve(providerName string, args Args) string {
 	if providerName == provider.ProviderOpenCodeGo && args.modelCatalog != nil {
-		if len(args.modelCatalog) > 0 {
-			return args.modelCatalog[0].ID
+		for _, model := range args.modelCatalog {
+			if model.Provider == providerName {
+				return model.ID
+			}
 		}
 		return openCodeGoBootstrapModel
 	}
@@ -883,8 +886,9 @@ func unlistedModel(provName, id, baseURL, source string) provider.Model {
 }
 
 // resolveModelEntry returns the metadata of the requested model, which is
-// never replaced. listed is false when the metadata is assumed, and notice is
-// set when that is worth telling the user.
+// never replaced. listed is false when the client must be handed that metadata
+// because it may not find it: assumed, or from an account's own catalog. notice
+// is set when the model is worth telling the user about.
 func resolveModelEntry(args Args, provName, model string, customProviderConfig *provider.CustomProviderConfig) (resolvedModel provider.Model, listed bool, notice string, err error) {
 	if isDiscoverableCustomProvider(provName) {
 		if _, ferr := provider.FindModel(provName, model); ferr != nil {
@@ -926,6 +930,12 @@ func resolveModelEntry(args Args, provName, model string, customProviderConfig *
 			// not define its own endpoint.
 			resolvedModel.BaseURL = customProviderConfig.BaseURL
 		}
+		// Another account's sync removes this one's live models from the
+		// shared catalog, so the client cannot rely on looking them up.
+		// OpenCode Go clients already get the whole snapshot.
+		if args.modelCatalog != nil && provName != provider.ProviderOpenCodeGo && slices.Contains(credentialScopedProviders, provName) {
+			listed = false
+		}
 		return resolvedModel, listed, "", nil
 	}
 	// Gateway providers accept route-qualified ids that are not in zut's
@@ -946,7 +956,12 @@ func resolveModelEntry(args Args, provName, model string, customProviderConfig *
 		return provider.Model{}, false, "", errors.New(unlistedModelText(provName, model, ""))
 	}
 	// Otherwise the provider decides whether the id exists.
-	return unlistedModel(provName, model, "", provName), false, unlistedModelText(provName, model, " and is sent as is"), nil
+	resolvedModel = unlistedModel(provName, model, "", provName)
+	if provName == provider.ProviderOpenCodeGo {
+		// Some model families are not served on the fallback wire API.
+		resolvedModel.API = provider.OpenCodeGoAPIForModel(model)
+	}
+	return resolvedModel, false, unlistedModelText(provName, model, " and is sent as is"), nil
 }
 
 func resolveToolRegistry(args Args, cfg config.Config) (*tools.Sandbox, core.Registry) {
@@ -1039,7 +1054,9 @@ func systemPromptAppend(args Args, cfg config.Config, reg core.Registry, context
 func opencodeModelCatalog(provName, model string, args Args, resolvedModel provider.Model) []provider.Model {
 	var modelCatalog []provider.Model
 	if provName == provider.ProviderOpenCodeGo && args.modelCatalog != nil {
-		modelCatalog = append([]provider.Model{}, args.modelCatalog...)
+		modelCatalog = slices.DeleteFunc(append([]provider.Model{}, args.modelCatalog...), func(m provider.Model) bool {
+			return m.Provider != provName
+		})
 		found := false
 		for _, catalogModel := range modelCatalog {
 			if catalogModel.ID == model {

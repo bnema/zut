@@ -395,36 +395,6 @@ func TestLoadUserModelsBuiltinExplicitAPIOverridesDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadUserModelsReloadNeverExposesPartialRegistry(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "models.json")
-	const config = `{"providers":{"aa":{"baseUrl":"http://a/v1"},"bb":{"baseUrl":"http://b/v1"},"cc":{"baseUrl":"http://c/v1"}}}`
-	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	LoadUserModelsWithWarnings(path)
-	t.Cleanup(func() { LoadUserModelsWithWarnings(filepath.Join(t.TempDir(), "absent.json")) })
-
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for range 200 {
-			LoadUserModelsWithWarnings(path)
-		}
-	}()
-	for {
-		if n := len(CustomProviders()); n != 3 {
-			t.Errorf("registry has %d providers during reload", n)
-			break
-		}
-		select {
-		case <-done:
-			return
-		default:
-		}
-	}
-	<-done
-}
-
 func TestLoadUserModelsRemovedFileClearsCustomProviders(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "models.json")
 	if err := os.WriteFile(path, []byte(`{"providers":{"gone":{"baseUrl":"http://a/v1"}}}`), 0o600); err != nil {

@@ -7,10 +7,26 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bnema/zut/packages/provider"
 )
+
+// customDiscoveryMu orders publishing discovered models against config reloads.
+var customDiscoveryMu sync.Mutex
+
+// dropStaleDiscoveredModels drops the discovered models of every custom
+// provider that changed or disappeared since before, so that the next
+// resolution probes its current endpoint. The caller holds customDiscoveryMu.
+func dropStaleDiscoveredModels(before map[string]provider.CustomProviderConfig) {
+	after := provider.CustomProviders()
+	for name, old := range before {
+		if current, ok := after[name]; (!ok || current != old) && !isBuiltinProvider(name) {
+			provider.SetManagedModelsForProvider(name, nil)
+		}
+	}
+}
 
 // discoverableCustomProviders returns the models.json providers that opted
 // into live discovery, sorted for deterministic refresh order.
@@ -128,6 +144,11 @@ func refreshCustomProviderModelWithClient(ctx context.Context, client *http.Clie
 	if err != nil {
 		return err // keep the previous snapshot
 	}
-	provider.SetManagedModelsForProvider(name, models)
+	customDiscoveryMu.Lock()
+	defer customDiscoveryMu.Unlock()
+	// A reload during the discovery makes the answer that of another config.
+	if current, ok := provider.CustomProviders()[name]; ok && current == cfg {
+		provider.SetManagedModelsForProvider(name, models)
+	}
 	return nil
 }

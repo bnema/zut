@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/bnema/zut/packages/agent/config"
 	"github.com/bnema/zut/packages/agent/session"
@@ -284,9 +286,8 @@ func TestCopilotAccountResultsAreScopedByCredential(t *testing.T) {
 func ageCopilotResults() {
 	copilotRestoreMu.Lock()
 	defer copilotRestoreMu.Unlock()
-	for key, result := range copilotResults {
+	for _, result := range copilotResults {
 		result.at = result.at.Add(-copilotDiscoveryRetry)
-		copilotResults[key] = result
 	}
 }
 
@@ -318,4 +319,56 @@ func TestOwnCopilotEndpointSkipsAccountCheck(t *testing.T) {
 	if _, err := Resolve(Args{Provider: provider.ProviderGitHubCopilot, Model: "own-model", APIKey: selectionKey, strictModel: true}, true); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestCopilotAccountSharesOneCallPerCredential(t *testing.T) {
+	previous := discoverCopilotFn
+	resetCopilotFlags()
+	t.Cleanup(func() { discoverCopilotFn = previous; resetCopilotFlags() })
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var calls atomic.Int32
+		discoverCopilotFn = func(_ context.Context, cred string) (provider.CopilotDiscovery, error) {
+			calls.Add(1)
+			if cred == "slow" {
+				<-release
+				return provider.CopilotDiscovery{}, errors.New("offline")
+			}
+			return provider.CopilotDiscovery{Available: []string{cred}}, nil
+		}
+		failures := make(chan error, 3)
+		for range 3 {
+			go func() {
+				_, err := copilotAccount("slow", false)
+				failures <- err
+			}()
+		}
+		synctest.Wait()
+		// Another account does not wait for the slow one.
+		if found, err := copilotAccount("fast", false); err != nil || len(found.Available) != 1 {
+			t.Errorf("fast account: %v %v", found.Available, err)
+		}
+		close(release)
+		for range 3 {
+			if err := <-failures; err == nil {
+				t.Error("a waiting caller did not get the failure")
+			}
+		}
+		if n := calls.Load(); n != 2 {
+			t.Fatalf("discoveries = %d, want one per credential", n)
+		}
+		// A later selection retries after a failure.
+		_, _ = copilotAccount("slow", false)
+		if n := calls.Load(); n != 3 {
+			t.Fatalf("discoveries = %d, want a retry", n)
+		}
+		// Expired entries are dropped.
+		ageCopilotResults()
+		_, _ = copilotAccount("new", false)
+		copilotRestoreMu.Lock()
+		defer copilotRestoreMu.Unlock()
+		if len(copilotResults) != 1 {
+			t.Fatalf("results = %d, want only the new one", len(copilotResults))
+		}
+	})
 }

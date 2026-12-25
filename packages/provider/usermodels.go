@@ -133,24 +133,33 @@ func LoadUserModels(path string) []Model {
 // surfacing the warnings; the file is never rejected wholesale unless
 // the top-level JSON itself fails to parse.
 func LoadUserModelsWithWarnings(path string) ([]Model, []string) {
+	models, warnings, err := ReadUserModels(path)
+	if err != nil {
+		warnings = append(warnings, err.Error())
+	}
+	return models, warnings
+}
+
+// ReadUserModels is LoadUserModelsWithWarnings with the failures that leave the
+// file's content unknown, a read or parse error, returned apart. The custom
+// provider registry is then left as it was; an absent file clears it.
+func ReadUserModels(path string) ([]Model, []string, error) {
 	var warnings []string
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		setCustomProviders(map[string]CustomProviderConfig{})
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil
+		return nil, nil, fmt.Errorf("models.json: %w", err)
 	}
 	var file UserModelsFile
 	if err := json.Unmarshal(data, &file); err != nil {
-		warnings = append(warnings, fmt.Sprintf("models.json: parse error: %v (file ignored)", err))
-		return nil, warnings
+		return nil, nil, fmt.Errorf("models.json: parse error: %w (file ignored)", err)
 	}
 
 	var out []Model
-	// Build a fresh registry so removed entries don't linger, and publish it
-	// in one step so concurrent readers never see it partially filled.
+	// A fresh registry drops removed entries and is published in one step.
 	registry := map[string]CustomProviderConfig{}
 	for providerName, prov := range file.Providers {
 		if providerName == "" {
@@ -284,7 +293,7 @@ func LoadUserModelsWithWarnings(path string) ([]Model, []string) {
 		}
 	}
 	setCustomProviders(registry)
-	return out, warnings
+	return out, warnings, nil
 }
 
 func setCustomProviders(registry map[string]CustomProviderConfig) {
