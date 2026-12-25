@@ -18,6 +18,13 @@ Resolved per request in order:
 
 `models.json` never stores credentials.
 
+A missing credential is an error, except on your own endpoint:
+
+- `ollama` and `llama.cpp`.
+- Custom providers.
+- A built-in provider whose request URL is a `baseUrl` from `models.json`. A provider-level `baseUrl` does not move a catalog model that has its own URL unless `models.json` also lists that model; overriding other fields of a model does not waive the key.
+- A `--base-url` override of a built-in provider whose selected model has a base URL in zut's catalog or `models.json`.
+
 ### Command-backed API keys
 
 Fetch keys from a password manager via `api_key_command` in `$ZUT_HOME/auth.json` (under `additional_api_key_creds` for custom/extra providers):

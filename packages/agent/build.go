@@ -702,8 +702,11 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 		return Resolved{}, providerErr
 	}
 	if credErr != nil && requireCred {
-		return Resolved{}, fmt.Errorf("%w; set %s_API_KEY, pass --api-key, or run `zut` and /login",
-			credErr, envVarName(provName))
+		hint := "pass --api-key"
+		if name := envVarName(provName); name != "" {
+			hint = "set " + name + ", " + hint
+		}
+		return Resolved{}, fmt.Errorf("%w; %s, or run `zut` and /login", credErr, hint)
 	}
 
 	timer.phase("resolve: model selection", "model", model)
@@ -1799,68 +1802,38 @@ func kimiCodeHeaders() map[string]string {
 	}
 }
 
+// envVarName names the variable resolveCredentialFullEnv reads for provider,
+// or "" when the environment cannot supply its credential.
 func envVarName(provider string) string {
 	switch provider {
-	case "openai", "openai-codex", "openai-responses":
-		return "OPENAI"
-	case "kimi":
-		return "KIMI"
-	case "deepseek":
-		return "DEEPSEEK"
+	case "openai-codex":
+		return ""
+	case "openai-responses":
+		return "OPENAI_API_KEY"
 	case "google":
-		return "GEMINI"
-	case "ollama":
-		return "OLLAMA"
+		return "GEMINI_API_KEY"
 	case "llama.cpp":
-		return "LLAMA"
+		return "LLAMA_BASE_URL"
 	case "moonshotai", "moonshotai-cn":
-		return "MOONSHOT"
-	case "groq":
-		return "GROQ"
-	case "xai":
-		return "XAI"
-	case "cerebras":
-		return "CEREBRAS"
-	case "together":
-		return "TOGETHER"
+		return "MOONSHOT_API_KEY"
 	case "huggingface":
-		return "HF"
-	case "openrouter":
-		return "OPENROUTER"
-	case "mistral":
-		return "MISTRAL"
-	case "zai":
-		return "ZAI"
-	case "xiaomi":
-		return "XIAOMI"
-	case "xiaomi-token-plan-ams":
-		return "XIAOMI_TOKEN_PLAN_AMS"
-	case "xiaomi-token-plan-cn":
-		return "XIAOMI_TOKEN_PLAN_CN"
-	case "xiaomi-token-plan-sgp":
-		return "XIAOMI_TOKEN_PLAN_SGP"
-	case "minimax":
-		return "MINIMAX"
-	case "minimax-cn":
-		return "MINIMAX_CN"
-	case "fireworks":
-		return "FIREWORKS"
+		return "HF_TOKEN"
 	case "vercel-ai-gateway":
-		return "AI_GATEWAY"
-	case "opencode", "opencode-go":
-		return "OPENCODE"
+		return "AI_GATEWAY_API_KEY"
+	case "opencode-go":
+		return "OPENCODE_API_KEY"
 	case "github-copilot":
 		return "COPILOT_GITHUB_TOKEN"
 	case "cloudflare-workers-ai", "cloudflare-ai-gateway":
-		return "CLOUDFLARE"
+		return "CLOUDFLARE_API_KEY"
 	case "amazon-bedrock":
-		return "AWS"
+		return "AWS_PROFILE, AWS_ACCESS_KEY_ID or AWS_BEARER_TOKEN_BEDROCK"
 	case "google-vertex":
-		return "GOOGLE_CLOUD"
+		return "GOOGLE_CLOUD_API_KEY"
 	case "azure-openai-responses":
-		return "AZURE_OPENAI"
+		return "AZURE_OPENAI_API_KEY"
 	default:
-		return "ANTHROPIC"
+		return normalizeCustomProviderEnvVar(provider) + "_API_KEY"
 	}
 }
 
@@ -1925,6 +1898,20 @@ type endpointResult struct {
 	credRelaxed bool
 }
 
+// isOwnEndpoint reports whether the endpoint is the user's own, so it may run
+// without a key. zut's catalog also sets base URLs, for hosted providers.
+func isOwnEndpoint(in endpointInput) bool {
+	switch {
+	case in.provider == provider.ProviderOllama || in.provider == provider.LlamaCPPProviderID:
+		return true
+	case !isBuiltinProvider(in.provider) || in.baseURL != "":
+		return true
+	case in.custom != nil && in.model.BaseURL == in.custom.BaseURL:
+		return true
+	}
+	return in.model.BaseURL == provider.UserModelBaseURL(in.provider, in.model.ID)
+}
+
 // resolveEndpoint picks the base URL and keyless handling for a resolved
 // model. It may replace ec's credential with the local placeholder or clear
 // its error when the endpoint needs no key.
@@ -1964,15 +1951,13 @@ func resolveEndpoint(ctx context.Context, in endpointInput, ec *endpointCredenti
 	// certificate verification even when --insecure is present.
 	out.insecureTLS = in.insecure && in.explicitBaseURL
 
-	// If the model has a base URL, credentials are optional (local models
-	// like ollama don't need real API keys).
 	if ec.keyless {
 		if out.baseURL == "" {
 			return endpointResult{}, fmt.Errorf("custom provider %q has auth none but no base URL", in.provider)
 		}
 		out.credentialOptional = true
 		out.credRelaxed = true
-	} else if in.model.BaseURL != "" && ec.err != nil {
+	} else if ec.err != nil && in.model.BaseURL != "" && isOwnEndpoint(in) {
 		if in.custom != nil && !isBuiltinProvider(in.provider) {
 			// A custom endpoint may be configured for keyless access. Keep
 			// the credential empty so no placeholder token is ever sent.

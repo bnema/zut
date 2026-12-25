@@ -750,6 +750,21 @@ func mergeUserModels(active, users []Model) []Model {
 	return active
 }
 
+// UserModelBaseURL returns the base URL that models.json sets for this model's
+// own entry, including one inherited from its provider block, or "". A merged
+// Model cannot tell it apart from the catalog's.
+func UserModelBaseURL(providerID, id string) string {
+	activeMu.RLock()
+	defer activeMu.RUnlock()
+	baseURL := ""
+	for _, m := range userModels {
+		if m.Provider == providerID && m.ID == id && m.BaseURL != "" {
+			baseURL = m.BaseURL
+		}
+	}
+	return baseURL
+}
+
 // SetLiveModels replaces the "live" overlay used by the active catalog.
 // Typically called after a successful /v1/models discovery or on load
 // from the on-disk cache.
