@@ -136,7 +136,7 @@ func (c *Controller) holdUpdates() {
 
 // holdUpdate holds an update that never reached the agent queue.
 func (c *Controller) holdUpdate(in Input) {
-	if in.updateDelivered {
+	if in.delivered {
 		return
 	}
 	c.stampUpdate(&in)
@@ -378,7 +378,8 @@ func (c *Controller) SlideBackQueued(ctx context.Context) (Input, error) {
 		index := -1
 		var latest uint64
 		for n, q := range c.turn.queue {
-			if q.Input.HostEvent {
+			// A retry is not a draft: its prompt is already in the transcript.
+			if q.Input.HostEvent || q.Input.delivered {
 				continue
 			}
 			sequence, _ := strconv.ParseUint(q.ID, 10, 64)
@@ -597,6 +598,14 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 		ag.QueuePrompt(message)
 	}
 	c.turn.held = nil
+	// A retry still queued has nothing left to do: this turn answers the whole
+	// transcript.
+	waiting := len(c.turn.queue)
+	c.turn.queue = slices.DeleteFunc(c.turn.queue, func(q QueuedInput) bool { return q.Input.delivered })
+	if len(c.turn.queue) != waiting {
+		c.publishQueue()
+	}
+	var skillPinsRaw *string
 	if !continuing {
 		ag.ResetRepetitionGuard()
 		c.applyScheduledGuard(ag, in.Origin)
@@ -607,11 +616,11 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 			var pinned []core.RetainedSkill
 			in.Text, pinned = c.consumeSkillPins(raw)
 			if in.Text != raw {
-				in.skillPinsRaw = &raw
+				skillPinsRaw = &raw
 			}
 			in.invokedSkills = appendInvokedSkills(in.invokedSkills, pinned...)
 		}
-		if in.HostEvent && !in.updateDelivered {
+		if in.HostEvent && !in.delivered {
 			// Queue the host input before any steered input so it keeps its place.
 			ag.QueuePrompt(queuedFrom(in, in.Text))
 		}
@@ -633,7 +642,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 	// A retry on a rescue model only continues. After a partial reply the
 	// request would end on the assistant, which some models reject. The partial
 	// is already saved, so it stays and a hidden message follows it.
-	if in.updateDelivered && ag.QueuedMessageCount() == 0 {
+	if in.delivered && ag.QueuedMessageCount() == 0 {
 		if m := ag.Messages(); len(m) > 0 && m[len(m)-1].Role == provider.RoleAssistant {
 			ag.AppendUserContext(rescueContinuePrompt, map[string]string{AutoCompactContinueMetaKey: "true"})
 		}
@@ -685,13 +694,14 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 		var err error
 		if continuing {
 			err = ag.Continue(ctx, sink)
-		} else if in.HostEvent {
-			// runTurn queued the host input on the actor.
+		} else if in.HostEvent || in.delivered {
+			// runTurn queued the host input on the actor, and the input of a
+			// retry is already there.
 			err = ag.Continue(ctx, sink)
 		} else {
 			var meta map[string]string
-			if in.skillPinsRaw != nil {
-				meta = map[string]string{SkillPinsRawMetaKey: *in.skillPinsRaw}
+			if skillPinsRaw != nil {
+				meta = map[string]string{SkillPinsRawMetaKey: *skillPinsRaw}
 			}
 			err = ag.PromptWithMeta(ctx, in.Text, in.Images, core.WithInvokedSkills(meta, in.invokedSkills), sink)
 		}
@@ -817,8 +827,8 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 	if rescue {
 		c.turn.rescueEnd = c.turn.end
 		c.turn.rescueEnd.Err = err
-		// A turn started by an update already injected it, or holds it.
-		failed.updateDelivered = hostUpdate(failed.HostEvent, failed.Origin)
+		// The failed turn put its input in the transcript, or holds it.
+		failed.delivered = true
 		c.compactSeam.rescueTurn(err, *failed)
 		return
 	}
@@ -871,6 +881,8 @@ func (c *Controller) startQueued() {
 			merged.invokedSkills = appendInvokedSkills(merged.invokedSkills, c.inputInvokedSkills(q.Input)...)
 		}
 	}
+	// Input queued behind a retry joins it, as input typed during a rescue does.
+	merged.steerQueued = merged.steerQueued || merged.delivered
 	if e := c.startTurn(merged); e != nil {
 		// Restore the items at their position so a failed start never loses input.
 		c.turn.queue = append(c.turn.queue[:index], append(taken, c.turn.queue[index:]...)...)
@@ -880,9 +892,9 @@ func (c *Controller) startQueued() {
 }
 
 // batchableQueued reports whether a queued input can merge with its
-// neighbours: user text without hidden context or host provenance.
+// neighbours: new user text without hidden context or host provenance.
 func batchableQueued(in Input) bool {
-	return in.Origin == InputOriginUser && !in.HostEvent && len(in.Hidden) == 0 && in.From == nil
+	return in.Origin == InputOriginUser && !in.HostEvent && !in.delivered && len(in.Hidden) == 0 && in.From == nil
 }
 
 // mergeQueued joins queued inputs into one, in order.

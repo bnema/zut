@@ -290,8 +290,6 @@ type Input struct {
 	// prompt actions) that must not consume pinned skills. The opt-out
 	// polarity keeps the default behavior for older clients.
 	NoSkillPins bool `json:"no_skill_pins,omitempty"`
-	// Retained on internal retries of an already-expanded prompt.
-	skillPinsRaw *string
 	// asEvidence, on a sub-agent report, is its wording for a turn that
 	// something else started. Text is the wording for its own turn.
 	asEvidence string
@@ -302,10 +300,9 @@ type Input struct {
 	workSeq uint64
 	// workMerged numbers the older messages batched into this one.
 	workMerged []uint64
-	// updateDelivered marks the retry of a turn that a sub-agent report or a
-	// session message started: it is already in the transcript or held, so the
-	// turn only continues.
-	updateDelivered bool
+	// delivered marks the retry of a turn on a rescue model: its input is
+	// already in the transcript or held, so the turn only continues.
+	delivered bool
 	// steerQueued makes the turn started for this input absorb queued input
 	// that would steer it (see Controller.startTurnSteeringQueued).
 	steerQueued bool

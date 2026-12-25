@@ -96,7 +96,7 @@ func (c *Controller) SkillList(ctx context.Context) (SkillList, error) {
 // consume armed pins. Host events and generated prompts (NoSkillPins) never
 // do; headless Telegram input is not the conversation's own user.
 func (c *Controller) skillPinsEligible(in Input) bool {
-	if in.HostEvent || in.NoSkillPins || (strings.TrimSpace(in.Text) == "" && len(in.Images) == 0) {
+	if in.HostEvent || in.NoSkillPins || in.delivered || (strings.TrimSpace(in.Text) == "" && len(in.Images) == 0) {
 		return false
 	}
 	return in.Origin == InputOriginUser || (in.Origin == InputOriginTelegram && !c.deps.Headless)
