@@ -167,8 +167,6 @@ func (d *Daemon) botStart(spec daemonproto.BotSpec) (daemonproto.BotStatusData, 
 		release()
 		return daemonproto.BotStatusData{}, err
 	}
-	// Recreated sessions reuse these args. Read before any model switch.
-	spec.Args = pinKeyOwner(spec.Args, e.h)
 	d.mu.Lock()
 	if d.stoppingLocked() {
 		d.mu.Unlock()
@@ -243,6 +241,9 @@ func (d *Daemon) serveBot(ctx context.Context, host BotHost, run *botRun, spec d
 			return nil
 		}
 		d.log.Info("bot session ended; starting a new one", "kind", run.kind, "session", e.id)
+		// The bot keeps the provider and model it had, whatever is saved
+		// now. Info stays readable on a closed session.
+		spec.Args = successorArgs(spec.Args, e.h.Info(), e.h)
 		next, nerr := d.botSession(spec)
 		if nerr != nil {
 			return nerr
@@ -253,33 +254,6 @@ func (d *Daemon) serveBot(ctx context.Context, host BotHost, run *botRun, spec d
 		st.mu.Unlock()
 		e = next
 	}
-}
-
-// pinKeyOwner returns the args that recreate the bot session h, just started
-// with args. A launch key without --provider belongs to the provider saved
-// now, which may change: name it, or drop the key when h does not own it.
-func pinKeyOwner(args []string, h session.Handle) []string {
-	hasKey := false
-	for i := 0; i < len(args) && args[i] != "--"; i++ {
-		switch args[i] {
-		case "--provider":
-			return args
-		case "--api-key", "--base-url", "--insecure":
-			hasKey = true
-		}
-		if takesValue(args[i]) {
-			i++
-		}
-	}
-	info := h.Info()
-	if !hasKey || info.Provider == "" {
-		return args
-	}
-	if !keepsLaunchKey(args, info.Provider, h) {
-		return dropLaunchKey(args)
-	}
-	// Ahead of everything, so it stays a flag.
-	return append([]string{"--provider", info.Provider}, args...)
 }
 
 // closeBotSession closes a bot session created by a start that lost the

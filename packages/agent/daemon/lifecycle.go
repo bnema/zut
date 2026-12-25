@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -282,8 +283,16 @@ type Reconciler interface {
 // LaunchKeyOwner is optionally implemented by session handles that know which
 // provider the launch --api-key, --base-url and --insecure were given for.
 type LaunchKeyOwner interface {
-	// OwnsLaunchKey reports whether providerName is that provider.
+	// OwnsLaunchKey reports whether providerName is that provider. An empty
+	// name stands for the provider a launch without --provider uses now.
 	OwnsLaunchKey(providerName string) bool
+}
+
+// SelectionReporter is optionally implemented by session handles whose
+// provider and model may be a placeholder.
+type SelectionReporter interface {
+	// SelectionSettled reports whether they are the session's own.
+	SelectionSettled() bool
 }
 
 // LateTranscriptSource is optionally implemented by session handles that may
@@ -846,80 +855,89 @@ func takesValue(flag string) bool {
 	return false
 }
 
-// dropLaunchKey removes the launch key, endpoint and TLS setting from args.
-func dropLaunchKey(args []string) []string {
+// withoutFlags removes the named launch flags, with their values, from args up
+// to the "--" terminator.
+func withoutFlags(args []string, names ...string) []string {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
-		switch a := args[i]; {
-		case a == "--":
+		a := args[i]
+		if a == "--" {
 			return append(out, args[i:]...)
-		case a == "--api-key" || a == "--base-url":
-			i++
-		case a == "--insecure":
-		case takesValue(a) && i+1 < len(args):
-			out = append(out, a, args[i+1])
-			i++
-		default:
+		}
+		drop := slices.Contains(names, a)
+		// --resume takes an optional value.
+		resume := drop && (a == "-r" || a == "--resume") && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-")
+		if !drop {
 			out = append(out, a)
+		}
+		// A value goes with its flag, even one that reads as a flag.
+		if (resume || takesValue(a)) && i+1 < len(args) {
+			i++
+			if !drop {
+				out = append(out, args[i])
+			}
 		}
 	}
 	return out
 }
 
-// clearArgs drops resume/session selection and model flags from the launch
-// args and appends the session's current provider/model/reasoning. The launch
-// key, endpoint and TLS setting stay only with the provider they were given
-// for.
-func clearArgs(args []string, info session.Info, h session.Handle) []string {
-	if !keepsLaunchKey(args, info.Provider, h) {
-		args = dropLaunchKey(args)
+// withFlags adds flags ahead of any "--" terminator, so they stay flags.
+func withFlags(args []string, flags ...string) []string {
+	at := 0
+	for at < len(args) && args[at] != "--" {
+		if takesValue(args[at]) {
+			at++
+		}
+		at++
 	}
-	out := make([]string, 0, len(args)+6)
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch a {
-		case "-c", "--continue":
-			continue
-		case "-r", "--resume":
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				i++
-			}
-			continue
-		case "--session", "--provider", "--model", "--reasoning":
-			i++
-			continue
-		case "--":
-			out = append(out, args[i:]...)
-			i = len(args)
-			continue
-		}
-		out = append(out, a)
-		// A value is copied as is, even one that reads as a flag.
-		if takesValue(a) && i+1 < len(args) {
-			i++
-			out = append(out, args[i])
-		}
+	at = min(at, len(args))
+	return slices.Concat(args[:at], flags, args[at:])
+}
+
+// selectionSettled reports whether the provider and model of h are its own. A
+// handle that cannot tell is taken at its word.
+func selectionSettled(h session.Handle) bool {
+	reporter, ok := h.(SelectionReporter)
+	return !ok || reporter.SelectionSettled()
+}
+
+// successorArgs aims args at the provider and model of the session described
+// by info and h. The launch key, endpoint and TLS setting stay only with the
+// provider they were given for. A placeholder selection is not made explicit.
+func successorArgs(args []string, info session.Info, h session.Handle) []string {
+	settled := selectionSettled(h)
+	target := info.Provider
+	if !settled {
+		target = "" // The saved default decides again.
+	}
+	if !keepsLaunchKey(args, target, h) {
+		args = withoutFlags(args, "--api-key", "--base-url", "--insecure")
+	}
+	if !settled {
+		return args
 	}
 	var over []string
 	if info.Provider != "" {
+		args = withoutFlags(args, "--provider")
 		over = append(over, "--provider", info.Provider)
 	}
 	if info.Model != "" {
+		args = withoutFlags(args, "--model")
 		over = append(over, "--model", info.Model)
 	}
-	if info.Reasoning != "" {
-		over = append(over, "--reasoning", info.Reasoning)
+	return withFlags(args, over...)
+}
+
+// clearArgs is successorArgs for a fresh conversation: it also drops resume
+// and session selection, and keeps the session's current reasoning.
+func clearArgs(args []string, info session.Info, h session.Handle) []string {
+	args = withoutFlags(args, "-c", "--continue", "-r", "--resume", "--session")
+	settled := selectionSettled(h)
+	args = successorArgs(args, info, h)
+	if settled && info.Reasoning != "" {
+		args = withFlags(withoutFlags(args, "--reasoning"), "--reasoning", info.Reasoning)
 	}
-	// Overrides go before a "--" terminator so they stay flags.
-	for i := 0; i < len(out); i++ {
-		if out[i] == "--" {
-			return append(append(append([]string{}, out[:i]...), over...), out[i:]...)
-		}
-		if takesValue(out[i]) {
-			i++
-		}
-	}
-	return append(out, over...)
+	return args
 }
 
 // acceptLoop serves each connection until ctx ends or the listener closes.

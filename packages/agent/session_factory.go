@@ -278,7 +278,23 @@ func (h *factoryHandle) RequestedTranscript() string { return h.requested }
 // OwnsLaunchKey implements daemon.LaunchKeyOwner. The owner is settled while
 // the session is assembled.
 func (h *factoryHandle) OwnsLaunchKey(providerName string) bool {
+	if providerName == "" {
+		providerName = firstNonEmpty(effectiveCatalogProvider(""), "anthropic")
+	}
 	return h.store != nil && canonicalProvider(providerName) == canonicalProvider(h.store.a.launchProvider)
+}
+
+// SelectionSettled implements daemon.SelectionReporter. Without a chosen
+// provider the selection is a placeholder until an agent is built, and an
+// unknown provider never is one.
+func (h *factoryHandle) SelectionSettled() bool {
+	if h.store == nil {
+		return true
+	}
+	a := h.store.a
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !(a.providerUnchosen && a.live == nil) && isKnownProvider(a.provider)
 }
 
 // TranscriptOpened implements daemon.LateTranscriptSource.
