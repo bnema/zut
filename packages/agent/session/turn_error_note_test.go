@@ -106,8 +106,8 @@ func TestBlockedTurnSaysWhy(t *testing.T) {
 	require.Equal(t, []string{"blocked by a guard"}, notes)
 }
 
-// The repetition guard explains its own stop.
-func TestRepetitiveLoopAddsNoErrorNote(t *testing.T) {
+// The note repeats the guard's own wording, which clients show once.
+func TestRepetitiveLoopKeepsGuardWording(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := providermocks.NewMockClient(t)
 		failCurrentWork(client)
@@ -126,9 +126,10 @@ func TestRepetitiveLoopAddsNoErrorNote(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
 		notes, _ := errorNotes(t, c, ctx, events)
-		require.Empty(t, notes)
+		const reason = "stopped a repetitive loop after 8 identical attempts"
+		require.Equal(t, []string{reason}, notes)
 		// A client attaching now missed the guard event.
-		require.Equal(t, []string{"stopped a repetitive loop after 8 identical attempts"}, snapshotErrors(t, c, ctx))
+		require.Equal(t, []string{reason}, snapshotErrors(t, c, ctx))
 
 		// A turn continued on the stopped agent has no guard event to explain it.
 		require.NoError(t, c.call(ctx, func() { err = c.runTurn(Input{}, true) }))

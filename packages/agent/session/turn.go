@@ -745,8 +745,8 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 	}
 	if !rescue && cause != nil && ctx.Err() == nil && !errors.Is(cause, context.Canceled) {
 		if c.turn.loopStop != "" && errors.Is(cause, core.ErrRepetitiveLoop) {
-			// Attached clients already said it; later ones need it.
-			c.turn.lastError = c.turn.loopStop
+			// The guard's own wording, which attached clients show once.
+			c.publishTurnError(c.turn.loopStop)
 		} else {
 			c.publishTurnError(turnErrorText(cause, c.turn.agent.Model))
 		}
