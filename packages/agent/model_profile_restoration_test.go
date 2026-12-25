@@ -8,68 +8,37 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestResolveRepairsActiveModelProfileFallback(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		active  int
-		profile config.QuickModelShortcut
-	}{
-		{"missing model", 2, config.QuickModelShortcut{Provider: "openai", Model: "removed-model", Reasoning: "high"}},
-		{"missing provider active slot", 1, config.QuickModelShortcut{Provider: "removed-provider", Model: "removed-model", Reasoning: "high"}},
+func TestResolveKeepsUnavailableModelProfile(t *testing.T) {
+	for _, profile := range []config.QuickModelShortcut{
+		{Provider: "openai", Model: "removed-model", Reasoning: "high"},
+		{Provider: "removed-provider", Model: "removed-model", Reasoning: "high"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(profile.Provider, func(t *testing.T) {
 			t.Setenv("ZUT_HOME", t.TempDir())
-			slot := tc.active
-			if slot == 0 {
-				slot = 1
-			}
-			profiles := make([]config.QuickModelShortcut, slot)
-			profiles[slot-1] = tc.profile
-			if err := config.Save(config.Config{ActiveModelProfile: tc.active, QuickModelShortcuts: profiles}); err != nil {
-				t.Fatal(err)
-			}
-			args := Args{APIKey: "synthetic-test-key"}
-			resolved, err := Resolve(args, false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			saved, err := config.Load()
-			if err != nil {
-				t.Fatal(err)
-			}
-			p := saved.QuickModelShortcuts[slot-1]
-			if p.Provider != resolved.Provider || p.Model != resolved.Model || p.Reasoning != resolved.Reasoning {
-				t.Fatalf("fallback left stale profile: %+v; resolved %s/%s (%s)", p, resolved.Provider, resolved.Model, resolved.Reasoning)
-			}
-			again, err := Resolve(args, false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if again.Provider != resolved.Provider || again.Model != resolved.Model || again.Reasoning != resolved.Reasoning {
-				t.Fatal("repaired selection changed on next resolution")
-			}
+			before := saveSelection(t, config.Config{ActiveModelProfile: 2, QuickModelShortcuts: []config.QuickModelShortcut{{}, profile}})
+			resolved, err := Resolve(Args{APIKey: "synthetic-test-key"}, false)
+			require.NoError(t, err)
+			require.Equal(t, profile.Provider, resolved.Provider)
+			require.Equal(t, profile.Model, resolved.Model)
+			require.Equal(t, before, configBytes(t))
 		})
 	}
 }
 
-func TestResolveExplicitFallbackDoesNotRepairFavorite(t *testing.T) {
+func TestResolveExplicitOverrideDoesNotRewriteFavorite(t *testing.T) {
 	for _, args := range []Args{{Model: "removed-model"}, {Provider: "removed-provider"}} {
 		t.Setenv("ZUT_HOME", t.TempDir())
 		original := config.QuickModelShortcut{Provider: "openai", Model: "gpt-5.6-sol", Reasoning: "high"}
-		if err := config.Save(config.Config{ActiveModelProfile: 1, QuickModelShortcuts: []config.QuickModelShortcut{original}}); err != nil {
-			t.Fatal(err)
-		}
+		before := saveSelection(t, config.Config{ActiveModelProfile: 1, QuickModelShortcuts: []config.QuickModelShortcut{original}})
 		args.APIKey = "synthetic-test-key"
-		if _, err := Resolve(args, false); err != nil {
-			t.Fatal(err)
+		resolved, err := Resolve(args, false)
+		if args.Provider != "" {
+			require.ErrorContains(t, err, args.Provider)
+		} else {
+			require.NoError(t, err)
+			require.Equal(t, args.Model, resolved.Model)
 		}
-		saved, err := config.Load()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if saved.QuickModelShortcuts[0] != original {
-			t.Fatalf("explicit fallback overwrote favorite: %+v", saved.QuickModelShortcuts[0])
-		}
+		require.Equal(t, before, configBytes(t))
 	}
 }
 
@@ -113,9 +82,7 @@ func TestResolveWithoutActiveProfilePreservesPlainSettings(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, "openai", resolved.Provider)
 				require.Equal(t, "low", resolved.Reasoning)
-				if model == "gpt-5" {
-					require.Equal(t, model, resolved.Model)
-				}
+				require.Equal(t, model, resolved.Model)
 				saved, err := config.Load()
 				require.NoError(t, err)
 				require.Equal(t, active, saved.ActiveModelProfile)

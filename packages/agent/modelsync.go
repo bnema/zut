@@ -10,7 +10,6 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/bnema/zut/packages/agent/config"
@@ -27,9 +26,6 @@ var (
 	// last discovery that left a (credential, model) pair unresolved.
 	copilotRestoreMu sync.Mutex
 	copilotMisses    = map[string]time.Time{}
-	// copilotDiscovered reports that a Copilot discovery succeeded in this
-	// process, so a still-missing saved model is genuinely unavailable.
-	copilotDiscovered atomic.Bool
 	// copilotAccountMu orders snapshot writes between the startup restore and
 	// the background refresh. copilotForegroundSnapshot, guarded by it, marks a
 	// snapshot loaded with the credential resolution found (commands executed,
@@ -341,89 +337,8 @@ func isGatewayProvider(prov string) bool {
 
 // isGatewayRoutedModelID reports whether a model looks like the routed IDs
 // used by gateway providers, for example "deepseek/deepseek-v4-flash".
-// Non-routed typos like "deepseek-v4-flashh" should still be repaired to a
-// known default instead of being silently accepted.
 func isGatewayRoutedModelID(model string) bool {
 	return strings.Contains(strings.TrimSpace(model), "/")
-}
-
-// ValidateAndRepairConfig checks the persisted config.json's
-// (Provider, Model) pair against the active catalog and repairs any
-// mismatch in-place (and on disk) before any UI renders. Three failure
-// modes are handled:
-//
-//   - cfg.Provider is empty or unknown -> reset to "anthropic".
-//   - cfg.Model is empty -> set to the provider's default.
-//   - cfg.Model belongs to a different provider than cfg.Provider
-//     (e.g. provider=anthropic + model=kimi-for-coding from a stale
-//     half-applied switch) -> reset model to the provider's default.
-//
-// Gateway providers are exempt from the cross-provider model check for routed
-// model IDs because those IDs can be valid even when absent from zut's catalog.
-// OpenCode Go is also exempt from the unknown-model repair because its
-// provider catalog is authoritative but live-only.
-//
-// Silent on success; one stderr line per repair. Errors loading or
-// saving the file are non-fatal — the caller continues with defaults.
-func ValidateAndRepairConfig() {
-	err := config.Update(func(c *config.Config) error {
-		if !repairConfigModel(c) {
-			return config.ErrUnchanged
-		}
-		return nil
-	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "zut: config.json: %v\n", err)
-	}
-}
-
-// repairConfigModel fixes an unknown provider or model in cfg and reports
-// whether anything changed.
-func repairConfigModel(cfg *config.Config) bool {
-	changed := false
-
-	if cfg.Provider != "" && !isKnownProvider(cfg.Provider) {
-		fmt.Fprintf(os.Stderr, "zut: config.json: unknown provider %q reset to \"anthropic\"\n", cfg.Provider)
-		cfg.Provider = "anthropic"
-		cfg.Model = ""
-		changed = true
-	}
-
-	modelID := strings.TrimSpace(cfg.Model)
-	if cfg.Provider != "" && modelID != "" {
-		if _, err := provider.FindModel(cfg.Provider, modelID); err != nil {
-			// OpenCode Go is authoritative at runtime and intentionally has no
-			// baked-in entries, so an uncached id must survive startup repair.
-			if provider.AcceptsUnlistedModels(cfg.Provider) {
-				// The live refresh will validate the id when it is available.
-			} else if cfg.Provider == provider.ProviderGitHubCopilot {
-				// Account discovery adds Copilot models at runtime; resolution
-				// retries discovery before falling back to the default.
-			} else if isDiscoverableCustomProvider(cfg.Provider) {
-				// Discovery is transient and has not run yet at repair time; keep
-				// the selection even if another provider has the same model id.
-			} else if isGatewayProvider(cfg.Provider) && isGatewayRoutedModelID(modelID) {
-				// Provider is a router and the id is route-qualified; preserve it.
-			} else if m, err := provider.FindModel("", modelID); err == nil {
-				fix := defaultModelForProvider(cfg.Provider)
-				fmt.Fprintf(os.Stderr,
-					"zut: config.json: model %q belongs to provider %q (config has provider=%q); switched model to %q\n",
-					modelID, m.Provider, cfg.Provider, fix)
-				cfg.Model = fix
-				changed = true
-			} else if cfg.Provider != "ollama" && cfg.Provider != provider.LlamaCPPProviderID && !provider.AcceptsUnlistedModels(cfg.Provider) {
-				// Model id not in any catalog. Reset to provider's default.
-				fix := defaultModelForProvider(cfg.Provider)
-				fmt.Fprintf(os.Stderr,
-					"zut: config.json: model %q not found in the active catalog; switched to %q\n",
-					modelID, fix)
-				cfg.Model = fix
-				changed = true
-			}
-		}
-	}
-
-	return changed
 }
 
 // RefreshModelsAsync kicks a background discovery for every provider
@@ -510,18 +425,9 @@ func applyCopilotSnapshot(foreground bool, ids []string, models []provider.Model
 		return
 	}
 	provider.SetAccountModels(provider.ProviderGitHubCopilot, ids, models)
-	if ids != nil {
-		copilotDiscovered.Store(true)
-	}
 	if foreground {
 		copilotForegroundSnapshot = true
 	}
-}
-
-// copilotSavedModelMayReturn reports whether a missing saved Copilot model
-// could still be account-discovered, so startup must not rewrite config.json.
-func copilotSavedModelMayReturn(providerName string) bool {
-	return providerName == provider.ProviderGitHubCopilot && !copilotDiscovered.Load()
 }
 
 func refreshModelsAsyncForProvider(ctx context.Context, explicitProvider, explicitAPIKey, explicitBaseURL, onlyProvider string) {

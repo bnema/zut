@@ -18,7 +18,7 @@ func TestResolveModelSelection(t *testing.T) {
 		wantError string
 	}{
 		{"resident unknown model is rejected", "claude-nonexistent-9", true, "", "claude-nonexistent-9"},
-		{"main session unknown model falls back", "claude-nonexistent-9", false, "claude-sonnet-5-5", ""},
+		{"main session unknown model is kept", "claude-nonexistent-9", false, "claude-nonexistent-9", ""},
 		{"resident known haiku", "claude-haiku-5-5", true, "claude-haiku-5-5", ""},
 		{"anthropic default", "", false, "claude-sonnet-5-5", ""},
 	} {

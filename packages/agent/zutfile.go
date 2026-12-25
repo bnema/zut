@@ -464,7 +464,6 @@ func prepareRuntimeCatalog(explicitProvider, explicitAPIKey, explicitBaseURL str
 		}
 		auth.SetExtraAPIKeyProviders(names)
 	}
-	ValidateAndRepairConfig()
 	return explicitProvider, explicitBaseURL
 }
 

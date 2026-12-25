@@ -227,31 +227,19 @@ func TestRefreshCustomProviderModelsKeepsSnapshotOnFailure(t *testing.T) {
 	}
 }
 
-func TestValidateAndRepairConfig_PreservesDiscoverableCustomModel(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("ZUT_HOME", home)
+func TestResolveKeepsUnavailableCustomModel(t *testing.T) {
+	t.Setenv("ZUT_HOME", t.TempDir())
+	t.Setenv("M4_API_KEY", "")
+	t.Setenv("M5_API_KEY", "")
 	loadTestModelsJSON(t, `{"providers": {
 		"m4": {"baseUrl": "http://127.0.0.1:1/v1", "discover": true},
 		"m5": {"baseUrl": "http://127.0.0.1:1/v1", "models": [{"id": "pinned"}]}
 	}}`)
-	write := func(c config.Config) {
-		t.Helper()
-		b, _ := json.Marshal(c)
-		if err := os.WriteFile(filepath.Join(home, "config.json"), b, 0o644); err != nil {
-			t.Fatal(err)
+	for _, saved := range []struct{ provider, model string }{{"m4", "qwen3-coder"}, {"m5", "gone"}} {
+		resolved := resolveSaved(t, `{"provider":"`+saved.provider+`","model":"`+saved.model+`"}`)
+		if resolved.Provider != saved.provider || resolved.Model != saved.model {
+			t.Fatalf("resolved %s/%s", resolved.Provider, resolved.Model)
 		}
-	}
-	write(config.Config{Provider: "m4", Model: "qwen3-coder"})
-	ValidateAndRepairConfig()
-	out, _ := config.Load()
-	if out.Provider != "m4" || out.Model != "qwen3-coder" {
-		t.Fatalf("discoverable custom model repaired away: %+v", out)
-	}
-	write(config.Config{Provider: "m5", Model: "gone"})
-	ValidateAndRepairConfig()
-	out, _ = config.Load()
-	if out.Provider != "m5" || out.Model != "pinned" {
-		t.Fatalf("non-discoverable custom model not repaired: %+v", out)
 	}
 }
 

@@ -760,7 +760,7 @@ func runWithArgsRaw(rawArgs []string, version string) error {
 		fmt.Println("zut", version)
 		return nil
 	}
-	// Reject invalid orchestration combinations before catalog repair or model
+	// Reject invalid orchestration combinations before catalog preparation or model
 	// refresh can mutate local state or launch background work.
 	if err := validateOrchestrationArgs(args); err != nil {
 		return err

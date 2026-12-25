@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -65,7 +66,6 @@ func resetCopilotFlags() {
 	copilotRestoreMu.Lock()
 	clear(copilotMisses)
 	copilotRestoreMu.Unlock()
-	copilotDiscovered.Store(false)
 	copilotAccountMu.Lock()
 	copilotForegroundSnapshot = false
 	copilotAccountMu.Unlock()
@@ -87,16 +87,6 @@ func TestResolveRestoresDiscoveredCopilotModel(t *testing.T) {
 	calls := stubCopilotDiscovery(t, false)
 	const id = copilotNewModelID
 
-	// Startup repair runs before any discovery and must keep the selection.
-	ValidateAndRepairConfig()
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Model != id {
-		t.Fatalf("repair replaced discovered model with %q", cfg.Model)
-	}
-
 	resolved, err := Resolve(Args{}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -111,9 +101,15 @@ func TestResolveCopilotDiscoveryIsThrottled(t *testing.T) {
 	calls := stubCopilotDiscovery(t, true)
 	provider.SetAccountModels(provider.ProviderGitHubCopilot, []string{"previous"}, []provider.Model{{Provider: provider.ProviderGitHubCopilot, ID: "previous", ContextWindow: 1000, MaxOutput: 100}})
 
+	before := configBytes(t)
 	for range 2 {
-		if _, err := Resolve(Args{}, false); err != nil {
+		resolved, err := Resolve(Args{}, false)
+		if err != nil {
 			t.Fatal(err)
+		}
+		// An offline launch keeps the saved model.
+		if resolved.Model != copilotNewModelID || resolved.ModelNotice == "" {
+			t.Fatalf("resolved %q (notice %q)", resolved.Model, resolved.ModelNotice)
 		}
 	}
 	if *calls != 1 {
@@ -131,13 +127,8 @@ func TestResolveCopilotDiscoveryIsThrottled(t *testing.T) {
 	if _, err := provider.FindModel(provider.ProviderGitHubCopilot, "previous"); err != nil {
 		t.Fatal("failed refresh dropped previously discovered models")
 	}
-	// An offline launch falls back for the session but keeps the saved choice.
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Model != copilotNewModelID {
-		t.Fatalf("offline launch rewrote saved model to %q", cfg.Model)
+	if got := configBytes(t); !bytes.Equal(got, before) {
+		t.Fatalf("offline launch rewrote config.json: %s", got)
 	}
 }
 

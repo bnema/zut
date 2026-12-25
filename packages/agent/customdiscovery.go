@@ -26,8 +26,8 @@ func discoverableCustomProviders() []string {
 }
 
 // isDiscoverableCustomProvider reports whether name is a custom provider
-// with live discovery enabled. Its catalog entries are transient, so config
-// repair must not treat a missing model as stale.
+// with live discovery enabled. Its catalog entries are transient, so
+// resolution probes it for a model it does not know yet.
 func isDiscoverableCustomProvider(name string) bool {
 	cfg, ok := provider.CustomProviders()[name]
 	return ok && cfg.Discover && strings.TrimSpace(cfg.BaseURL) != "" && !isBuiltinProvider(name)

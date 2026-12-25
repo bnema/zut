@@ -48,6 +48,9 @@ type Args struct {
 	// residentCodemode is set for children whose accepted tools include
 	// codemode, so other children get neither the tool nor its guidance.
 	residentCodemode bool
+	// strictModel makes Resolve reject a model zut does not list for the
+	// provider instead of sending the id as is.
+	strictModel bool
 	// NoAdvisor keeps the advisor (client tool and native server tool) out
 	// of this runtime regardless of config: /btw side chats and SDK
 	// embedders must not inherit the user's advisor.

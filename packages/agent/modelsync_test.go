@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -215,100 +216,41 @@ func TestRefreshLlamaCPPModelsAddsOnlyLoadedModels(t *testing.T) {
 	}
 }
 
-// TestValidateAndRepairConfig_MismatchedPair simulates the bug from a
-// stale /model switch: provider=anthropic but model=kimi-for-coding
-// (which belongs to provider=kimi). The validator should rewrite the
-// model to anthropic's default and persist.
-func TestValidateAndRepairConfig_MismatchedPair(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("ZUT_HOME", home)
-
-	must := func(c config.Config) {
-		t.Helper()
-		b, _ := json.Marshal(c)
-		if err := os.WriteFile(filepath.Join(home, "config.json"), b, 0o644); err != nil {
-			t.Fatal(err)
-		}
+// resolveSaved resolves a saved selection and requires config.json to stay
+// byte-identical.
+func resolveSaved(t *testing.T, content string) Resolved {
+	t.Helper()
+	if err := os.WriteFile(config.Path(), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	must(config.Config{Provider: "anthropic", Model: "kimi-for-coding"})
-
-	ValidateAndRepairConfig()
-
-	out, err := config.Load()
+	resolved, err := Resolve(Args{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Provider != "anthropic" {
-		t.Errorf("provider not preserved: %q", out.Provider)
+	if got := string(configBytes(t)); got != content {
+		t.Fatalf("Resolve rewrote config.json: %s", got)
 	}
-	if out.Model == "kimi-for-coding" {
-		t.Errorf("model not repaired; still %q", out.Model)
-	}
-	if out.Model == "" {
-		t.Errorf("model not set; expected anthropic default")
-	}
+	return resolved
 }
 
-// TestValidateAndRepairConfig_UnknownProvider resets to anthropic and
-// clears the model when the saved provider id isn't recognised
-// (e.g. user removed it from a previous build).
-func TestValidateAndRepairConfig_UnknownProvider(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("ZUT_HOME", home)
-
-	b, _ := json.Marshal(config.Config{Provider: "made-up-provider", Model: "some-model"})
-	_ = os.WriteFile(filepath.Join(home, "config.json"), b, 0o644)
-
-	ValidateAndRepairConfig()
-
-	out, _ := config.Load()
-	if out.Provider != "anthropic" {
-		t.Errorf("provider not reset: %q", out.Provider)
-	}
-	if out.Model != "" {
-		t.Errorf("model not cleared: %q", out.Model)
-	}
-}
-
-// TestValidateAndRepairConfig_UnknownModel keeps the provider but
-// snaps the model to that provider's default when the saved id is no
-// longer in the catalog.
-func TestValidateAndRepairConfig_UnknownModel(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("ZUT_HOME", home)
-
-	b, _ := json.Marshal(config.Config{Provider: "anthropic", Model: "claude-deleted-model"})
-	_ = os.WriteFile(filepath.Join(home, "config.json"), b, 0o644)
-
-	ValidateAndRepairConfig()
-
-	out, _ := config.Load()
-	if out.Provider != "anthropic" {
-		t.Errorf("provider changed: %q", out.Provider)
-	}
-	if out.Model == "" || out.Model == "claude-deleted-model" {
-		t.Errorf("model not repaired: %q", out.Model)
-	}
-}
-
-func TestValidateAndRepairConfig_OpenCodeGoPreservesDynamicModel(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("ZUT_HOME", home)
-
-	const model = "muse-spark-1.2-contributor"
-	b, _ := json.Marshal(config.Config{Provider: "opencode-go", Model: model})
-	if err := os.WriteFile(filepath.Join(home, "config.json"), b, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	ValidateAndRepairConfig()
-
-	out, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.Provider != "opencode-go" || out.Model != model {
-		t.Fatalf("dynamic OpenCode Go config changed: provider=%q model=%q", out.Provider, out.Model)
+func TestResolveKeepsSavedSelection(t *testing.T) {
+	for _, tc := range []struct{ name, provider, model string }{
+		{"model listed by another provider", "anthropic", "kimi-for-coding"},
+		{"removed model", "anthropic", "claude-deleted-model"},
+		{"live-only model", "opencode-go", "muse-spark-1.2-contributor"},
+		{"model id shared by providers", "openai-codex", "gpt-5.5"},
+		{"routed gateway model", "openrouter", "deepseek/deepseek-v4-flash"},
+		{"plain gateway model", "openrouter", "not-a-routed-model"},
+		{"listed model", "anthropic", "claude-sonnet-4-5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			preserveProviderCatalog(t)
+			t.Setenv("ZUT_HOME", t.TempDir())
+			resolved := resolveSaved(t, `{"provider":"`+tc.provider+`","model":"`+tc.model+`"}`)
+			if resolved.Provider != tc.provider || resolved.Model != tc.model {
+				t.Fatalf("resolved %s/%s", resolved.Provider, resolved.Model)
+			}
+		})
 	}
 }
 
@@ -332,7 +274,7 @@ func TestResolveAllowsUnknownOpenCodeGoModelBeforeDiscovery(t *testing.T) {
 	}
 }
 
-func TestResolveRejectsUnknownOpenCodeGoModelAfterDiscovery(t *testing.T) {
+func TestResolveKeepsUnknownOpenCodeGoModelAfterDiscovery(t *testing.T) {
 	preserveProviderCatalog(t)
 	t.Setenv("ZUT_HOME", t.TempDir())
 	t.Setenv("OPENCODE_API_KEY", "")
@@ -344,16 +286,20 @@ func TestResolveRejectsUnknownOpenCodeGoModelAfterDiscovery(t *testing.T) {
 	}}, []string{provider.ProviderOpenCodeGo})
 	provider.SetUserModels(nil)
 
-	resolved, err := Resolve(Args{Provider: provider.ProviderOpenCodeGo, Model: "removed-model"}, false)
+	resolved, err := Resolve(Args{Provider: provider.ProviderOpenCodeGo, Model: "removed-model", APIKey: "synthetic-key"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved.Model != "served-model" {
-		t.Fatalf("unknown model resolved to %q, want served-model", resolved.Model)
+	if resolved.Model != "removed-model" || resolved.ModelNotice == "" {
+		t.Fatalf("unknown model resolved to %q (notice %q)", resolved.Model, resolved.ModelNotice)
+	}
+	// The authoritative catalog rejects it at request time.
+	if _, err := resolved.NewClient().Stream(context.Background(), provider.Request{Model: resolved.Model}); err == nil || !strings.Contains(err.Error(), "removed-model") {
+		t.Fatalf("stream error = %v, want one naming the model", err)
 	}
 }
 
-func TestResolveFallbackUsesCapturedOpenCodeGoCatalog(t *testing.T) {
+func TestResolveUsesCapturedOpenCodeGoCatalog(t *testing.T) {
 	preserveProviderCatalog(t)
 	t.Setenv("ZUT_HOME", t.TempDir())
 	t.Setenv("OPENCODE_API_KEY", "")
@@ -368,7 +314,7 @@ func TestResolveFallbackUsesCapturedOpenCodeGoCatalog(t *testing.T) {
 	}}, []string{provider.ProviderOpenCodeGo})
 	args := Args{
 		Provider:                  provider.ProviderOpenCodeGo,
-		Model:                     "removed-from-account-a",
+		Model:                     modelID,
 		APIKey:                    "account-a-key",
 		modelCatalog:              provider.ModelsForProvider(provider.ProviderOpenCodeGo),
 		modelCatalogAuthoritative: true,
@@ -376,7 +322,7 @@ func TestResolveFallbackUsesCapturedOpenCodeGoCatalog(t *testing.T) {
 	}
 
 	// A later runtime replaces the process-global catalog with another
-	// credential's endpoint. The first runtime must resolve its fallback from
+	// credential's endpoint. The first runtime must resolve from
 	// the snapshot it captured before that replacement.
 	provider.SetLiveModelsForProviders([]provider.Model{{
 		Provider:      provider.ProviderOpenCodeGo,
@@ -391,31 +337,14 @@ func TestResolveFallbackUsesCapturedOpenCodeGoCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	if resolved.Model != modelID || resolved.ContextWindow != 111000 || resolved.MaxOutput != 11000 || resolved.BaseURL != "https://account-a.example/v1" {
-		t.Fatalf("fallback resolved from the wrong catalog: provider=%q model=%q context=%d output=%d base=%q", resolved.Provider, resolved.Model, resolved.ContextWindow, resolved.MaxOutput, resolved.BaseURL)
+		t.Fatalf("resolved from the wrong catalog: provider=%q model=%q context=%d output=%d base=%q", resolved.Provider, resolved.Model, resolved.ContextWindow, resolved.MaxOutput, resolved.BaseURL)
 	}
 }
 
-func TestValidateAndRepairConfigPreservesPaddedDynamicModel(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("ZUT_HOME", home)
+func TestResolveTrimsSavedModelWithoutRewritingIt(t *testing.T) {
+	t.Setenv("ZUT_HOME", t.TempDir())
 	const model = "muse-spark-1.2-contributor"
-	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(`{"provider":"opencode-go","model":" `+model+` "}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	ValidateAndRepairConfig()
-
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Provider != "opencode-go" || cfg.Model != " "+model+" " {
-		t.Fatalf("padded dynamic model was repaired: provider=%q model=%q", cfg.Provider, cfg.Model)
-	}
-	resolved, err := Resolve(Args{}, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	resolved := resolveSaved(t, `{"provider":"opencode-go","model":" `+model+` "}`)
 	if resolved.Model != model {
 		t.Fatalf("resolved model = %q, want trimmed dynamic id", resolved.Model)
 	}
@@ -1058,80 +987,6 @@ func TestNeedsOpenCodeGoRefreshWhenCredentialAppearsAfterCache(t *testing.T) {
 	t.Setenv("OPENCODE_API_KEY", "")
 	if needsOpenCodeGoRefresh(freshWithoutOpenCode) {
 		t.Fatal("cache without an OpenCode Go credential should not refresh")
-	}
-}
-
-func TestValidateAndRepairConfig_DuplicateModelIDValidForConfiguredProvider(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("ZUT_HOME", home)
-
-	b, _ := json.Marshal(config.Config{Provider: "openai-codex", Model: "gpt-5.5"})
-	_ = os.WriteFile(filepath.Join(home, "config.json"), b, 0o644)
-
-	ValidateAndRepairConfig()
-
-	out, _ := config.Load()
-	if out.Provider != "openai-codex" {
-		t.Errorf("provider mutated: %q", out.Provider)
-	}
-	if out.Model != "gpt-5.5" {
-		t.Errorf("model mutated: %q", out.Model)
-	}
-}
-
-func TestValidateAndRepairConfig_OpenRouterPreservesRoutedModelID(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("ZUT_HOME", home)
-
-	want := "deepseek/deepseek-v4-flash"
-	b, _ := json.Marshal(config.Config{Provider: "openrouter", Model: want})
-	_ = os.WriteFile(filepath.Join(home, "config.json"), b, 0o644)
-
-	ValidateAndRepairConfig()
-
-	out, _ := config.Load()
-	if out.Provider != "openrouter" {
-		t.Errorf("provider mutated: %q", out.Provider)
-	}
-	if out.Model != want {
-		t.Errorf("routed model id mutated: got %q, want %q", out.Model, want)
-	}
-}
-
-func TestValidateAndRepairConfig_GatewayPlainUnknownModelStillRepairs(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("ZUT_HOME", home)
-
-	b, _ := json.Marshal(config.Config{Provider: "openrouter", Model: "not-a-routed-model"})
-	_ = os.WriteFile(filepath.Join(home, "config.json"), b, 0o644)
-
-	ValidateAndRepairConfig()
-
-	out, _ := config.Load()
-	if out.Provider != "openrouter" {
-		t.Errorf("provider mutated: %q", out.Provider)
-	}
-	if out.Model == "not-a-routed-model" || out.Model == "" {
-		t.Errorf("plain unknown gateway model was not repaired: %q", out.Model)
-	}
-}
-
-// TestValidateAndRepairConfig_HappyPath leaves a valid config alone.
-func TestValidateAndRepairConfig_HappyPath(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("ZUT_HOME", home)
-
-	b, _ := json.Marshal(config.Config{Provider: "anthropic", Model: "claude-sonnet-4-5"})
-	_ = os.WriteFile(filepath.Join(home, "config.json"), b, 0o644)
-
-	ValidateAndRepairConfig()
-
-	out, _ := config.Load()
-	if out.Provider != "anthropic" {
-		t.Errorf("provider mutated: %q", out.Provider)
-	}
-	if out.Model != "claude-sonnet-4-5" {
-		t.Errorf("model mutated: %q", out.Model)
 	}
 }
 

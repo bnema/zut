@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,6 +30,12 @@ type ContextFile struct {
 
 // Resolved is the effective configuration after merging CLI, config, defaults.
 type Resolved struct {
+	// ModelNotice says that the requested model is not in zut's list for the
+	// provider and is sent as is. It is empty otherwise.
+	ModelNotice string
+	// unlistedModel is the assumed metadata of a model zut does not list;
+	// clients that need metadata for a request are given it.
+	unlistedModel   *provider.Model
 	Provider        string
 	Model           string
 	Credential      string // api key or oauth access token
@@ -401,9 +408,7 @@ func isBuiltinProvider(name string) bool {
 // canonical id in knownProviders. Users (and other agents) reach for
 // "bedrock" or "vertex" far more naturally than the fully-qualified
 // "amazon-bedrock" / "google-vertex"; without this mapping an alias is
-// treated as an unknown provider and Resolve silently falls back to
-// anthropic, producing a misleading "no credential for anthropic" error
-// after the user explicitly picked, say, bedrock.
+// rejected as an unknown provider.
 var providerAliases = map[string]string{
 	"bedrock":      "amazon-bedrock",
 	"aws-bedrock":  "amazon-bedrock",
@@ -568,8 +573,7 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 	timer.reset()
 	cfg, cfgErr := config.Load()
 	timer.phase("resolve: config load")
-	profileSlot := applyActiveModelProfile(&cfg)
-	repairConfig := false
+	applyActiveModelProfile(&cfg)
 	// Programmatic callers historically supplied Tools without the parser's
 	// provenance bit. Treat a non-empty list as explicit before a named profile
 	// can contribute its defaults.
@@ -582,56 +586,61 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 	// User-requested provider (explicit > config > default).
 	// Normalise common aliases (e.g. "bedrock" -> "amazon-bedrock")
 	// before validation so an alias is never mistaken for an unknown
-	// provider and silently downgraded to anthropic.
+	// provider and reported as unknown.
 	argProvider := canonicalProvider(args.Provider)
 	provName := firstNonEmpty(argProvider, canonicalProvider(cfg.Provider), "anthropic")
-	if !isKnownProvider(provName) {
-		provName = fallbackUnknownProvider()
-		// Reset the saved config so this doesn't keep happening.
-		cfg.Provider = provName
-		cfg.Model = ""
-		repairConfig = true
+	// An unknown saved provider is kept, without any credential, so the TUI
+	// still opens and another one can be picked.
+	var providerErr error
+	var ec endpointCredential
+	switch {
+	case isKnownProvider(provName):
+		ec = resolveEndpointCredential(context.Background(), provName, args.APIKey, argsGetenv(args))
+	case argProvider != "":
+		return Resolved{}, fmt.Errorf("unknown provider %q", args.Provider)
+	default:
+		providerErr = fmt.Errorf("unknown provider %q; pick another with /model", provName)
+		ec.err = providerErr
 	}
-
-	ec := resolveEndpointCredential(context.Background(), provName, args.APIKey, argsGetenv(args))
 	cred, method, accountID, credErr := ec.cred, ec.method, ec.accountID, ec.err
 	keylessCustom := ec.keyless
 
 	timer.phase("resolve: credential lookup", "provider", provName)
 	// Persist --api-key for custom providers so subsequent runs don't
 	// need to pass it again.
-	if !isBuiltinProvider(provName) && !keylessCustom && args.APIKey != "" {
+	if providerErr == nil && !isBuiltinProvider(provName) && !keylessCustom && args.APIKey != "" {
 		if store := AuthStoreFor(); store != nil {
 			_ = store.SetAPIKey(provName, args.APIKey)
 		}
 	}
 
-	var autoFellBack bool
-	provName, cred, method, accountID, credErr, autoFellBack = autoFallbackCredential(args, cfg, provName, cred, method, accountID, credErr)
+	provName, cred, method, accountID, credErr = autoFallbackCredential(args, cfg, provName, cred, method, accountID, credErr)
 
 	var customProviderConfig *provider.CustomProviderConfig
 	if custom, ok := provider.CustomProviders()[provName]; ok {
 		customProviderConfig = &custom
 	}
 
-	model, err := initialModel(args, cfg, provName, autoFellBack)
+	model, err := initialModel(args, cfg, provName)
 	if err != nil {
 		return Resolved{}, err
 	}
 	if provName == provider.ProviderGitHubCopilot && credErr == nil {
 		restoreCopilotModel(model, cred)
 	}
-	resolvedModel, model, repairConfigDelta, err := resolveModelEntry(args, cfg, provName, model, customProviderConfig)
-	if err != nil {
-		return Resolved{}, err
-	}
-	if repairConfigDelta {
-		cfg.Model = model
-		repairConfig = true
-	}
-
-	if repairConfig {
-		repairPersistedConfig(&cfg, profileSlot, args, provName, model, resolvedModel)
+	var resolvedModel provider.Model
+	var modelNotice string
+	var unlisted *provider.Model
+	if providerErr == nil {
+		var listed bool
+		resolvedModel, listed, modelNotice, err = resolveModelEntry(args, provName, model, customProviderConfig)
+		if err != nil {
+			return Resolved{}, err
+		}
+		if !listed {
+			entry := resolvedModel
+			unlisted = &entry
+		}
 	}
 
 	// Discovered custom-provider models inherit the user's models.json
@@ -658,6 +667,9 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 		requireCred = false
 	}
 
+	if providerErr != nil && requireCred {
+		return Resolved{}, providerErr
+	}
 	if credErr != nil && requireCred {
 		return Resolved{}, fmt.Errorf("%w; set %s_API_KEY, pass --api-key, or run `zut` and /login",
 			credErr, envVarName(provName))
@@ -715,6 +727,8 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 	return Resolved{
 		Provider:                  provName,
 		Model:                     model,
+		ModelNotice:               modelNotice,
+		unlistedModel:             unlisted,
 		Credential:                cred,
 		AuthMethod:                method,
 		AccountID:                 accountID,
@@ -748,33 +762,7 @@ func resolve(args Args, requireCred bool, timer *startupTimer) (Resolved, error)
 	}, nil
 }
 
-func fallbackUnknownProvider() string {
-	// Unknown provider (maybe removed or renamed). Probe every listed
-	// provider in order; the last one with credentials wins. If none
-	// match, default to anthropic.
-	// Custom providers (from models.json) are already accepted
-	// by isKnownProvider, so we only reach here for truly unknown
-	// names.
-	provName := "anthropic"
-	if CredentialAvailable("openai") {
-		provName = "openai"
-	}
-	if CredentialAvailable("openai-codex") {
-		provName = "openai-codex"
-	}
-	if CredentialAvailable("kimi") {
-		provName = "kimi"
-	}
-	if CredentialAvailable("deepseek") {
-		provName = "deepseek"
-	}
-	if CredentialAvailable("anthropic") {
-		provName = "anthropic"
-	}
-	return provName
-}
-
-func autoFallbackCredential(args Args, cfg config.Config, provName, cred, method, accountID string, credErr error) (string, string, string, string, error, bool) {
+func autoFallbackCredential(args Args, cfg config.Config, provName, cred, method, accountID string, credErr error) (string, string, string, string, error) {
 	// If the user did NOT explicitly pick a provider (neither via --provider
 	// nor by saving one in config.json) and the default one has no
 	// credentials, auto-fall-back to whichever provider is actually logged
@@ -786,13 +774,11 @@ func autoFallbackCredential(args Args, cfg config.Config, provName, cred, method
 	// if no credential is found — the tui will show the login dialog or
 	// surface a clear credential error rather than silently switching to
 	// a completely different provider and model.
-	// autoFellBack records that the fallback scan was attempted because no
-	// provider was explicitly selected and the default had no credentials.
-	// It is true even if no other provider matched and the provider did not change.
-	var autoFellBack bool
+	// A requested model is never swapped, so only providers that list it
+	// qualify; without one, stay on the initial provider.
+	requestedModel := firstNonEmpty(strings.TrimSpace(args.Model), strings.TrimSpace(cfg.Model))
 	userPickedProvider := args.Provider != "" || cfg.Provider != ""
 	if credErr != nil && !userPickedProvider && provName != "ollama" {
-		autoFellBack = true
 		// Scan every known provider (not a hardcoded subset) so any
 		// env-based credential is discovered, e.g. an env-only
 		// amazon-bedrock setup (AWS_BEARER_TOKEN_BEDROCK / AWS_PROFILE /
@@ -805,6 +791,11 @@ func autoFallbackCredential(args Args, cfg config.Config, provName, cred, method
 			if other == provName || other == "ollama" || other == provider.LlamaCPPProviderID {
 				continue
 			}
+			if requestedModel != "" {
+				if _, err := findModelForResolve(other, requestedModel, args.modelCatalog); err != nil {
+					continue
+				}
+			}
 			if !credentialAvailableEnv(other, argsGetenv(args)) {
 				continue
 			}
@@ -816,10 +807,10 @@ func autoFallbackCredential(args Args, cfg config.Config, provName, cred, method
 			break
 		}
 	}
-	return provName, cred, method, accountID, credErr, autoFellBack
+	return provName, cred, method, accountID, credErr
 }
 
-func initialModel(args Args, cfg config.Config, provName string, autoFellBack bool) (string, error) {
+func initialModel(args Args, cfg config.Config, provName string) (string, error) {
 	// Normalize model ids at the resolver boundary without mutating the
 	// caller's Args value. Treat whitespace-only values as missing so a
 	// configured fallback can still be selected.
@@ -839,26 +830,36 @@ func initialModel(args Args, cfg config.Config, provName string, autoFellBack bo
 			model = defaultModelForProvider(provName)
 		}
 	}
-	// If the resolved model belongs to a different provider (e.g. config
-	// says gpt-5 but we auto-fell back to anthropic), pick that provider's
-	// default. This override only fires when the fallback scan was attempted,
-	// NOT when the user explicitly configured the pair — gateway/
-	// router providers (openrouter, vercel-ai-gateway, etc.) can serve
-	// models from any provider in the catalog.
-	if autoFellBack && provName != "ollama" {
-		if provName == provider.ProviderOpenCodeGo && args.modelCatalog != nil {
-			if _, err := findModelForResolve(provName, model, args.modelCatalog); err != nil {
-				model = defaultModelForResolve(provName, args)
-			}
-		} else if m, err := provider.FindModel("", model); err == nil && m.Provider != provName {
-			model = defaultModelForProvider(provName)
-		}
-	}
 	return model, nil
 }
 
-func resolveModelEntry(args Args, cfg config.Config, provName, model string, customProviderConfig *provider.CustomProviderConfig) (provider.Model, string, bool, error) {
-	repairConfigDelta := false
+// unlistedModelText says that zut does not list model for provName and, when
+// another provider lists the same id, names it.
+func unlistedModelText(provName, model, outcome string) string {
+	text := fmt.Sprintf("model %q is not in zut's list for provider %q%s", model, provName, outcome)
+	if m, err := provider.FindModel("", model); err == nil && m.Provider != provName {
+		text += fmt.Sprintf("; provider %q lists it, so try --provider %s", m.Provider, m.Provider)
+	}
+	return text
+}
+
+// unlistedModel is the metadata assumed for a model zut does not list.
+func unlistedModel(provName, id, baseURL, source string) provider.Model {
+	return provider.Model{
+		Provider:      provName,
+		ID:            id,
+		DisplayName:   id,
+		ContextWindow: 128000,
+		MaxOutput:     16384,
+		BaseURL:       baseURL,
+		Source:        source,
+	}
+}
+
+// resolveModelEntry returns the metadata of the requested model, which is
+// never replaced. listed is false when the metadata is assumed, and notice is
+// set when that is worth telling the user.
+func resolveModelEntry(args Args, provName, model string, customProviderConfig *provider.CustomProviderConfig) (resolvedModel provider.Model, listed bool, notice string, err error) {
 	if isDiscoverableCustomProvider(provName) {
 		if _, ferr := provider.FindModel(provName, model); ferr != nil {
 			// Restore discovery-enabled custom models after restart. Skipped
@@ -870,139 +871,54 @@ func resolveModelEntry(args Args, cfg config.Config, provName, model string, cus
 			cancel()
 		}
 	}
-	resolvedModel, err := findModelForResolve(provName, model, args.modelCatalog)
+	resolvedModel, err = findModelForResolve(provName, model, args.modelCatalog)
+	listed = err == nil
 	if err != nil && (provName == "ollama" || provName == provider.LlamaCPPProviderID) {
 		// Local providers are intentionally open-catalogue: any model id the
 		// configured server understands is valid, even if it is not cached.
-		resolvedModel = provider.Model{
-			Provider:      provName,
-			ID:            model,
-			DisplayName:   model,
-			ContextWindow: 128000,
-			MaxOutput:     16384,
-			BaseURL:       args.BaseURL,
-			Source:        provName,
-		}
-		err = nil
+		resolvedModel, err = unlistedModel(provName, model, args.BaseURL, provName), nil
 	}
 	// OpenCode Go publishes its authoritative model list at runtime. Keep
 	// explicit model ids usable during the first refresh or while offline;
 	// the provider request will be the final authority if no catalog data is
 	// available yet.
 	if err != nil && acceptsUnlistedModel(provName, args) {
-		resolvedModel = provider.DynamicOpenCodeGoModel(provName, model, args.BaseURL)
-		err = nil
+		// Its router already picks the wire format of an unlisted id.
+		resolvedModel, err = provider.DynamicOpenCodeGoModel(provName, model, args.BaseURL), nil
+		listed = true
 	}
 	// Custom providers are open-catalogue like ollama: any model id the
 	// endpoint understands is valid. Use the provider-level base URL.
 	if err != nil && customProviderConfig != nil {
-		resolvedModel = provider.Model{
+		resolvedModel, err = unlistedModel(provName, model, customProviderConfig.BaseURL, "user"), nil
+	}
+	if err == nil {
+		if customProviderConfig != nil && resolvedModel.BaseURL == "" {
+			// Fall back to the provider-level base URL when the model does
+			// not define its own endpoint.
+			resolvedModel.BaseURL = customProviderConfig.BaseURL
+		}
+		return resolvedModel, listed, "", nil
+	}
+	// Gateway providers accept route-qualified ids that are not in zut's
+	// local catalog yet, for example OpenRouter's "deepseek/deepseek-v4-flash".
+	if isGatewayProvider(provName) && isGatewayRoutedModelID(model) {
+		return provider.Model{
 			Provider:      provName,
 			ID:            model,
 			DisplayName:   model,
-			ContextWindow: 128000,
-			MaxOutput:     16384,
-			BaseURL:       customProviderConfig.BaseURL,
-			Source:        "user",
-		}
-		err = nil
+			ContextWindow: 1000000,
+			MaxOutput:     64000,
+			Source:        "gateway",
+		}, true, "", nil
 	}
-	if customProviderConfig != nil && err == nil && resolvedModel.BaseURL == "" && customProviderConfig.BaseURL != "" {
-		// Fall back to the provider-level base URL when the model does
-		// not define its own endpoint.
-		resolvedModel.BaseURL = customProviderConfig.BaseURL
+	// Resident children have the model in their spec, and a strict caller
+	// wants a mistyped id reported rather than sent.
+	if args.ResidentChild || args.strictModel {
+		return provider.Model{}, false, "", errors.New(unlistedModelText(provName, model, ""))
 	}
-	if err != nil {
-		// The model the user (or persisted config) asked for is no
-		// longer in the active catalogue — they probably removed it
-		// from their models.json or upgraded zut and the id changed.
-		// Refusing to launch is the wrong move: it strands the user
-		// with no way to even open the TUI and pick a new model.
-		// Fall back to the provider's default, warn on stderr, and,
-		// when the stale id came from the persisted config (not an
-		// explicit --model flag), repair the config so the warning
-		// doesn't repeat on every launch.
-
-		// Gateway providers can accept route-qualified ids that are not in
-		// zut's local catalog yet, for example OpenRouter's
-		// "deepseek/deepseek-v4-flash". Preserve only route-qualified ids;
-		// plain unknown values are likely typos and should still fall back.
-		if isGatewayProvider(provName) && isGatewayRoutedModelID(model) {
-			resolvedModel = provider.Model{
-				Provider:      provName,
-				ID:            model,
-				DisplayName:   model,
-				ContextWindow: 1000000,
-				MaxOutput:     64000,
-				BaseURL:       "",
-				Source:        "gateway",
-			}
-			// Don't repair config — the routed model id may be valid upstream.
-		} else if args.ResidentChild && strings.TrimSpace(args.Model) != "" {
-			// Resident children, including resumed or restarted ones, never
-			// substitute a different model: the requested one is part of
-			// their spec, and a silent swap hides the mistake.
-			return provider.Model{}, "", false, fmt.Errorf("model %q is not in the %s catalogue", model, provName)
-		} else {
-			fallback := defaultModelForResolve(provName, args)
-			fm, ferr := findModelForResolve(provName, fallback, args.modelCatalog)
-			if ferr != nil {
-				// Even the provider default is gone (catastrophic
-				// catalogue trim). Last resort: any model on this
-				// provider, then the global DefaultModel. A scoped
-				// OpenCode Go runtime must stay inside its snapshot.
-				candidates := provider.ModelsForProvider(provName)
-				if provName == provider.ProviderOpenCodeGo && args.modelCatalog != nil {
-					candidates = args.modelCatalog
-				}
-				if len(candidates) > 0 {
-					fm = candidates[0]
-				} else {
-					fm = provider.DefaultModel
-				}
-			}
-			fmt.Fprintf(os.Stderr,
-				"zut: model %q is not in the active catalogue; using %q instead. Pick a different model with --model or /model.\n",
-				model, fm.ID)
-			// An offline launch must not erase a saved, account-discovered
-			// Copilot model: fall back for this session only.
-			if strings.TrimSpace(args.Model) == "" && strings.TrimSpace(cfg.Model) == model && !copilotSavedModelMayReturn(provName) {
-				repairConfigDelta = true
-			}
-			resolvedModel = fm
-			model = fm.ID
-		}
-	}
-	return resolvedModel, model, repairConfigDelta, nil
-}
-
-func repairPersistedConfig(cfg *config.Config, profileSlot int, args Args, provName, model string, resolvedModel provider.Model) {
-	// Repair the source favorite as well as legacy defaults, but never
-	// overwrite it because an explicit CLI override required fallback.
-	repairProfile := profileSlot > 0 && args.Provider == "" && args.Model == ""
-	if repairProfile {
-		cfg.Provider, cfg.Model = provName, model
-		cfg.Reasoning = provider.ClampReasoningForModel(resolvedModel, cfg.Reasoning)
-	}
-	// Apply only the repaired fields to the current file so concurrent
-	// config updates are kept.
-	_ = config.Update(func(disk *config.Config) error {
-		disk.Provider, disk.Model = cfg.Provider, cfg.Model
-		if repairProfile {
-			disk.Reasoning = cfg.Reasoning
-			if len(disk.QuickModelShortcuts) < profileSlot {
-				next := make([]config.QuickModelShortcut, profileSlot)
-				copy(next, disk.QuickModelShortcuts)
-				disk.QuickModelShortcuts = next
-			}
-			disk.QuickModelShortcuts[profileSlot-1] = config.QuickModelShortcut{
-				Provider: cfg.Provider, Model: cfg.Model, Reasoning: cfg.Reasoning,
-				FastMode: cfg.FastMode != nil && *cfg.FastMode,
-			}
-			disk.ActiveModelProfile = profileSlot
-		}
-		return nil
-	})
+	// Otherwise the provider decides whether the id exists.
+	return unlistedModel(provName, model, "", provName), false, unlistedModelText(provName, model, " and is sent as is"), nil
 }
 
 func resolveToolRegistry(args Args, cfg config.Config) (*tools.Sandbox, core.Registry) {
@@ -1218,6 +1134,19 @@ func descMapFromSummaries(summaries []ToolSummary) map[string]string {
 // based on r.AuthMethod. Panics if no credential is present; callers
 // must check HasCredential() first.
 func (r Resolved) NewClient() provider.Client {
+	return r.withUnlistedModel(r.wireClient())
+}
+
+// withUnlistedModel gives client the assumed metadata of an unlisted model;
+// some wire clients reject an id they know nothing about.
+func (r Resolved) withUnlistedModel(client provider.Client) provider.Client {
+	if setter, ok := client.(provider.ModelMetadataSetter); ok && r.unlistedModel != nil {
+		setter.SetModelMetadata(*r.unlistedModel)
+	}
+	return client
+}
+
+func (r Resolved) wireClient() provider.Client {
 	if !r.HasCredential() {
 		panic("NewClient called without credential or keyless endpoint; check HasCredential first")
 	}
@@ -1380,7 +1309,7 @@ func (r Resolved) wrapWithRefresh(inner provider.Client) provider.Client {
 		return tok.AccessToken, nil
 	}
 
-	factory := func(token string) provider.Client {
+	build := func(token string) provider.Client {
 		switch provName {
 		case "openai-codex":
 			return r.withHTTPClient(provider.NewOpenAICodex(token, accountID, baseURL))
@@ -1397,7 +1326,8 @@ func (r Resolved) wrapWithRefresh(inner provider.Client) provider.Client {
 		}
 	}
 
-	return provider.NewRefreshingClient(inner, refreshFn, factory)
+	factory := func(token string) provider.Client { return r.withUnlistedModel(build(token)) }
+	return provider.NewRefreshingClient(r.withUnlistedModel(inner), refreshFn, factory)
 }
 
 // UseSandbox replaces the sandbox pointer that every tool in r's
