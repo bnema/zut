@@ -83,11 +83,13 @@ type TreeRequest struct {
 	Type string `json:"type"`
 }
 
-// SnapshotRequest is the snapshot frame. Type must be "snapshot".
+// SnapshotRequest is the snapshot frame. Type must be "snapshot". SeqOnly asks
+// for the info and sequence alone; older daemons ignore it and send everything.
 type SnapshotRequest struct {
 	ID      string     `json:"id"`
 	Type    string     `json:"type"`
 	Session session.ID `json:"session"`
+	SeqOnly bool       `json:"seq_only,omitempty"`
 }
 
 // PortRequest is the port frame. Type must be "port".
@@ -119,6 +121,15 @@ type Result struct {
 	OK    bool            `json:"ok"`
 	Error string          `json:"error,omitempty"`
 	Data  json.RawMessage `json:"data,omitempty"`
+}
+
+// ResultPart is one piece of a large result, sent before its result frame.
+// Type must be "result_part". Joined in order, the pieces are the result data.
+// Only requests carrying "accept_parts": true receive them.
+type ResultPart struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	Data []byte `json:"data"`
 }
 
 // EventNotification is the event frame. Type must be "event".

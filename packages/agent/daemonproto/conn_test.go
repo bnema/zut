@@ -11,7 +11,9 @@ import (
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/provider"
 	"net"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,23 +33,170 @@ func servePair(t *testing.T, opts daemonproto.Options) (*daemonproto.Conn, *daem
 	t.Cleanup(func() { cancel(); left.Close(); right.Close(); <-done; <-done })
 	return left, right
 }
-func TestConnOversizedReplyKeepsConnectionUsable(t *testing.T) {
-	c, _ := servePair(t, daemonproto.Options{MaxFrame: 256, OnRequest: func(_ context.Context, r daemonproto.Request) (any, error) {
+
+// A peer that does not accept parts gets an error, not unknown frames.
+func TestConnOversizedReplyWithoutPartsKeepsConnectionUsable(t *testing.T) {
+	a, b := net.Pipe()
+	server := daemonproto.NewConn(b, daemonproto.Options{MaxFrame: 256, OnRequest: func(_ context.Context, r daemonproto.Request) (any, error) {
 		if r.Type == "large" {
 			return strings.Repeat("x", 256), nil
 		}
 		return "ok", nil
 	}})
+	done := make(chan struct{})
+	go func() { defer close(done); _ = server.Serve(context.Background()) }()
+	t.Cleanup(func() { a.Close(); server.Close(); <-done })
+	if err := a.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	replies := bufio.NewReader(a)
+	for _, tc := range []struct{ request, reply string }{
+		{`{"id":"1","type":"large"}`, `{"error":"result too large","id":"1","ok":false,"type":"result"}`},
+		{`{"id":"2","type":"small"}`, `{"data":"ok","id":"2","ok":true,"type":"result"}`},
+	} {
+		if _, err := fmt.Fprintln(a, tc.request); err != nil {
+			t.Fatal(err)
+		}
+		line, err := replies.ReadBytes('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got, want any
+		if err := errors.Join(json.Unmarshal(line, &got), json.Unmarshal([]byte(tc.reply), &want)); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("reply = %s, want %s", line, tc.reply)
+		}
+	}
+}
+
+func TestConnLargeResultsArriveWhole(t *testing.T) {
+	c, _ := servePair(t, daemonproto.Options{MaxFrame: 256, OnRequest: func(_ context.Context, r daemonproto.Request) (any, error) {
+		var v struct {
+			Size int `json:"size"`
+		}
+		if err := json.Unmarshal(r.Raw, &v); err != nil {
+			return nil, err
+		}
+		return strings.Repeat("é", v.Size), nil
+	}})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	var remote *daemonproto.RemoteError
-	if err := c.Call(ctx, map[string]any{"type": "large"}, nil); !errors.As(err, &remote) || remote.Msg != "result too large" {
-		t.Fatalf("oversized reply: %v", err)
+	for _, size := range []int{0, 1, 62, 63, 64, 65, 1000, 5000} {
+		var got string
+		if err := c.Call(ctx, map[string]any{"type": "large", "size": size}, &got); err != nil || got != strings.Repeat("é", size) {
+			t.Fatalf("size %d: got %d bytes, %v", size, len(got), err)
+		}
 	}
-	var got string
-	if err := c.Call(ctx, map[string]any{"type": "small"}, &got); err != nil || got != "ok" {
-		t.Fatalf("follow-up reply: %q, %v", got, err)
+}
+
+func TestConnConcurrentLargeResults(t *testing.T) {
+	const size = 5 << 18 // two parts
+	// The default MaxFrame also sizes the write queue that the calls share.
+	c, _ := servePair(t, daemonproto.Options{OnRequest: func(_ context.Context, r daemonproto.Request) (any, error) {
+		return strings.Repeat(r.Type, size), nil
+	}})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, kind := range []string{"a", "b", "c"} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var got string
+			if err := c.Call(ctx, map[string]any{"type": kind}, &got); err != nil || got != strings.Repeat(kind, size) {
+				t.Errorf("%s: got %d bytes, %v", kind, len(got), err)
+			}
+		}()
 	}
+	wg.Wait()
+}
+
+// readFrame decodes the next frame a peer wrote.
+func readFrame(t *testing.T, r *bufio.Reader) daemonproto.Envelope {
+	t.Helper()
+	line, err := r.ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e daemonproto.Envelope
+	if err := json.Unmarshal(line, &e); err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func TestConnNotificationPassesBetweenResultParts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		peer, b := net.Pipe()
+		server := daemonproto.NewConn(b, daemonproto.Options{MaxFrame: 1024, OnRequest: func(context.Context, daemonproto.Request) (any, error) {
+			return strings.Repeat("x", 4096), nil
+		}})
+		go func() { _ = server.Serve(t.Context()) }()
+		defer func() { peer.Close(); server.Close(); synctest.Wait() }()
+		if _, err := fmt.Fprintln(peer, `{"id":"1","type":"large","accept_parts":true}`); err != nil {
+			t.Fatal(err)
+		}
+		frames := bufio.NewReader(peer)
+		if e := readFrame(t, frames); e.Type != "result_part" {
+			t.Fatalf("first frame = %+v", e)
+		}
+		notified := make(chan error, 1)
+		go func() { notified <- server.Notify(map[string]any{"type": "event"}) }()
+		synctest.Wait() // the notification is queued while a frame is mid-write
+		var types []string
+		for len(types) == 0 || types[len(types)-1] != "result" {
+			types = append(types, readFrame(t, frames).Type)
+		}
+		if err := <-notified; err != nil {
+			t.Fatal(err)
+		}
+		event := slices.Index(types, "event")
+		if event < 0 || !slices.Contains(types[event:], "result_part") {
+			t.Fatalf("frames after the first part = %v", types)
+		}
+	})
+}
+
+func TestConnAbandonedLargeResultKeepsConnectionUsable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, peer := net.Pipe()
+		client := daemonproto.NewConn(a, daemonproto.Options{})
+		go func() { _ = client.Serve(t.Context()) }()
+		defer func() { peer.Close(); client.Close(); synctest.Wait() }()
+		requests := bufio.NewReader(peer)
+		send := func(frame any) {
+			t.Helper()
+			if err := json.NewEncoder(peer).Encode(frame); err != nil {
+				t.Fatal(err)
+			}
+		}
+		call := func(ctx context.Context, out any) (string, chan error) {
+			done := make(chan error, 1)
+			go func() { done <- client.Call(ctx, map[string]any{"type": "large"}, out) }()
+			return readFrame(t, requests).ID, done
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		id, abandoned := call(ctx, nil)
+		send(daemonproto.ResultPart{ID: id, Type: "result_part", Data: []byte(`"lost`)})
+		cancel()
+		if err := <-abandoned; !errors.Is(err, context.Canceled) {
+			t.Fatalf("abandoned call: %v", err)
+		}
+		send(daemonproto.ResultPart{ID: id, Type: "result_part", Data: []byte(`"`)})
+		send(daemonproto.Result{ID: id, Type: "result", OK: true})
+
+		var got string
+		id, done := call(t.Context(), &got)
+		send(daemonproto.ResultPart{ID: id, Type: "result_part", Data: []byte(`"o`)})
+		send(daemonproto.ResultPart{ID: id, Type: "result_part", Data: []byte(`k"`)})
+		send(daemonproto.Result{ID: id, Type: "result", OK: true})
+		if err := <-done; err != nil || got != "ok" {
+			t.Fatalf("follow-up reply: %q, %v", got, err)
+		}
+	})
 }
 
 func TestConnConcurrentCalls(t *testing.T) {

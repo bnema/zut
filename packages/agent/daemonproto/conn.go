@@ -59,11 +59,22 @@ type Conn struct {
 	writer  *ndjson.OrderedPipe
 	opts    Options
 	mu      sync.Mutex
-	pending map[string]chan Result
+	pending map[string]*pendingCall
 	done    chan struct{}
 	once    sync.Once
 	serving atomic.Bool
 	next    atomic.Uint64
+}
+
+// resultPartSize bounds the raw data carried by one result_part frame. Small
+// parts let events and other replies pass between them, and each gets its own
+// write timeout.
+const resultPartSize = 1 << 20
+
+// pendingCall is a call awaiting its result. Only the read loop touches parts.
+type pendingCall struct {
+	result chan Result
+	parts  []byte
 }
 
 // NewConn creates a connection. It does not start the read loop.
@@ -71,7 +82,7 @@ func NewConn(c net.Conn, opts Options) *Conn {
 	if opts.MaxFrame <= 0 || opts.MaxFrame > 32<<20 {
 		opts.MaxFrame = 32 << 20
 	}
-	p := &Conn{conn: c, opts: opts, pending: make(map[string]chan Result), done: make(chan struct{})}
+	p := &Conn{conn: c, opts: opts, pending: make(map[string]*pendingCall), done: make(chan struct{})}
 	p.writer = ndjson.NewOrderedPipeLimit(c, opts.MaxFrame+1)
 	go func() {
 		select {
@@ -170,12 +181,13 @@ func (c *Conn) call(ctx context.Context, frame any, out any, cancellable bool) e
 	}
 	id := strconv.FormatUint(c.next.Add(1), 10)
 	m["id"], _ = json.Marshal(id)
+	m["accept_parts"] = json.RawMessage(`true`)
 	if cancellable {
 		m["cancellable"] = json.RawMessage(`true`)
 	}
 	ch := make(chan Result, 1)
 	c.mu.Lock()
-	c.pending[id] = ch
+	c.pending[id] = &pendingCall{result: ch}
 	c.mu.Unlock()
 	defer func() { c.mu.Lock(); delete(c.pending, id); c.mu.Unlock() }()
 	if err = c.write(ctx, m); err != nil {
@@ -250,6 +262,7 @@ func (c *Conn) Serve(ctx context.Context) error {
 		var e struct {
 			Envelope
 			Cancellable bool   `json:"cancellable"`
+			AcceptParts bool   `json:"accept_parts"`
 			RequestID   string `json:"request_id"`
 		}
 		if err := json.Unmarshal(frame, &e); err != nil {
@@ -257,6 +270,17 @@ func (c *Conn) Serve(ctx context.Context) error {
 		}
 		if e.Type == "" {
 			return fmt.Errorf("daemon frame has no type")
+		}
+		if e.Type == "result_part" {
+			var part ResultPart
+			if err := json.Unmarshal(frame, &part); err != nil {
+				return err
+			}
+			// Parts of a call that is no longer awaited are dropped.
+			if call := c.pendingCall(e.ID); call != nil {
+				call.parts = append(call.parts, part.Data...)
+			}
+			continue
 		}
 		if e.Type == "result" {
 			if e.ID == "" {
@@ -266,12 +290,12 @@ func (c *Conn) Serve(ctx context.Context) error {
 			if err := json.Unmarshal(frame, &res); err != nil {
 				return err
 			}
-			c.mu.Lock()
-			ch := c.pending[e.ID]
-			c.mu.Unlock()
-			if ch != nil {
+			if call := c.pendingCall(e.ID); call != nil {
+				if len(call.parts) > 0 {
+					res.Data, call.parts = call.parts, nil
+				}
 				select {
-				case ch <- res:
+				case call.result <- res:
 				default:
 				}
 			}
@@ -291,7 +315,7 @@ func (c *Conn) Serve(ctx context.Context) error {
 			continue
 		}
 		if !e.Cancellable {
-			go c.handle(ctx, ctx, req)
+			go c.handle(ctx, ctx, req, e.AcceptParts)
 			continue
 		}
 		requestCtx, stop := context.WithCancel(ctx)
@@ -302,11 +326,18 @@ func (c *Conn) Serve(ctx context.Context) error {
 		go func() {
 			defer active.Delete(req.ID)
 			defer stop()
-			c.handle(requestCtx, ctx, req)
+			c.handle(requestCtx, ctx, req, e.AcceptParts)
 		}()
 	}
 }
-func (c *Conn) handle(ctx, replyCtx context.Context, r Request) {
+
+func (c *Conn) pendingCall(id string) *pendingCall {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.pending[id]
+}
+
+func (c *Conn) handle(ctx, replyCtx context.Context, r Request, acceptParts bool) {
 	var data any
 	var err error
 	if c.opts.OnRequest == nil {
@@ -324,6 +355,12 @@ func (c *Conn) handle(ctx, replyCtx context.Context, r Request) {
 			res.Error = "encode result data: " + err.Error()
 		}
 	}
+	if acceptParts {
+		if res.Data, err = c.writeParts(replyCtx, r.ID, res.Data); err != nil {
+			c.Close()
+			return
+		}
+	}
 	err = c.write(replyCtx, res)
 	if errors.Is(err, ErrFrameTooLarge) {
 		// writeBytes checks the limit before writing any bytes.
@@ -332,4 +369,21 @@ func (c *Conn) handle(ctx, replyCtx context.Context, r Request) {
 	if err != nil {
 		c.Close()
 	}
+}
+
+// writeParts sends data that does not fit in one part ahead of its result
+// frame, and returns the data left for that frame.
+func (c *Conn) writeParts(ctx context.Context, id string, data json.RawMessage) (json.RawMessage, error) {
+	size := min(resultPartSize, c.opts.MaxFrame/2) // leaves room for base64
+	if len(data) <= size {
+		return data, nil
+	}
+	for len(data) > 0 {
+		n := min(size, len(data))
+		if err := c.write(ctx, ResultPart{ID: id, Type: "result_part", Data: data[:n]}); err != nil {
+			return nil, err
+		}
+		data = data[n:]
+	}
+	return nil, nil
 }

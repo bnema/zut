@@ -249,6 +249,31 @@ func assertNoState(t *testing.T, home string) {
 	}
 }
 
+func TestDaemonSnapshotSeqOnly(t *testing.T) {
+	s1 := newTestSession(t, "s1")
+	full := session.Snapshot{
+		Info:     session.Info{ID: "s1"},
+		Seq:      7,
+		Messages: []provider.Message{{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "saved"}}}},
+	}
+	s1.h.EXPECT().Snapshot(mock.Anything).Return(full, nil).Twice()
+	f := sessionmocks.NewMockFactory(t)
+	f.EXPECT().Create(mock.Anything, mock.Anything).Return(s1.h, nil).Once()
+	c := dial(t, startDaemon(t, f, t.TempDir(), Options{}).sock)
+	if err := c.call(t, daemonproto.CreateRequest{Type: "create", Spec: session.CreateSpec{CWD: "/w"}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, seqOnly := range []bool{false, true} {
+		var got session.Snapshot
+		if err := c.call(t, daemonproto.SnapshotRequest{Type: "snapshot", Session: "s1", SeqOnly: seqOnly}, &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Info.ID != "s1" || got.Seq != 7 || (len(got.Messages) == 0) != seqOnly {
+			t.Fatalf("seq_only=%v: %+v", seqOnly, got)
+		}
+	}
+}
+
 func TestDaemonCreateAttachSingleControllerDetachClose(t *testing.T) {
 	home := t.TempDir()
 	s1 := newTestSession(t, "s1")

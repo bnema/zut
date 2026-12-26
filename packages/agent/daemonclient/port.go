@@ -455,7 +455,7 @@ func (s *subscription) reattach(ctx context.Context, conn *daemonproto.Conn) err
 		return err
 	}
 	var snap session.Snapshot
-	if err := mapErr(conn.Call(ctx, daemonproto.SnapshotRequest{Type: "snapshot", Session: s.port.id}, &snap)); err != nil {
+	if err := mapErr(conn.Call(ctx, daemonproto.SnapshotRequest{Type: "snapshot", Session: s.port.id, SeqOnly: true}, &snap)); err != nil {
 		return err
 	}
 	if snap.Seq >= s.lastSeq() {
@@ -464,8 +464,8 @@ func (s *subscription) reattach(ctx context.Context, conn *daemonproto.Conn) err
 			return err
 		}
 	}
-	// A replacement snapshot can itself expire before attach. Retry only that
-	// refusal, waiting for capacity before fetching each fresh snapshot so a
+	// A replacement sequence can itself expire before attach. Retry only that
+	// refusal, waiting for capacity before fetching each fresh sequence so a
 	// slow local consumer does not age it while we wait. waitDrained also
 	// rate-limits repeated expiry and honors cancellation and terminal notices.
 	for {
@@ -476,7 +476,7 @@ func (s *subscription) reattach(ctx context.Context, conn *daemonproto.Conn) err
 		if err := s.waitDrained(ctx); err != nil {
 			return err
 		}
-		if err := mapErr(conn.Call(ctx, daemonproto.SnapshotRequest{Type: "snapshot", Session: s.port.id}, &snap)); err != nil {
+		if err := mapErr(conn.Call(ctx, daemonproto.SnapshotRequest{Type: "snapshot", Session: s.port.id, SeqOnly: true}, &snap)); err != nil {
 			return err
 		}
 		s.mu.Lock()

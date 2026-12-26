@@ -1,6 +1,6 @@
 # Local daemon protocol
 
-UTF-8 NDJSON over a local `AF_UNIX` socket: one JSON object per line, 32 MiB frame limit. Requests carry an opaque string `id` echoed by one `result`; notifications have no `id`. Unknown optional fields are ignored.
+UTF-8 NDJSON over a local `AF_UNIX` socket: one JSON object per line, 32 MiB frame limit. Requests carry an opaque string `id` echoed by one `result`, which [parts](#large-results) may precede; notifications have no `id`. Unknown optional fields are ignored.
 
 Current wire protocol version: **4**.
 
@@ -34,7 +34,7 @@ Send `hello` first. Protocol-version mismatch is a hard error (run `zut daemon r
 | `clear` | `session` | successor `session.Info` |
 | `list` | — | `[]session.Info` |
 | `tree` | — | `session.Tree` |
-| `snapshot` | `session` | `session.Snapshot` |
+| `snapshot` | `session`, `seq_only` | `session.Snapshot` |
 | `port` | `session`, `method`, `params` | method return value or omitted |
 | `bot_start` | `spec` (`kind:"telegram"`, `cwd`, `env`, `args`) | `BotStatusData` |
 | `bot_stop` | `kind` | `BotStatusData` |
@@ -45,9 +45,24 @@ Send `hello` first. Protocol-version mismatch is a hard error (run `zut daemon r
 
 Error results return `{"id":"...","type":"result","ok":false,"error":"..."}`.
 
+### Large results
+
+A request with `"accept_parts": true` accepts a result of any size. When its `data` exceeds 1 MiB, the daemon sends it as `result_part` frames, then a `result` without `data`:
+
+```json
+{"id":"7","type":"result_part","data":"eyJpbmZvIjp7Li4u"}
+{"id":"7","type":"result_part","data":"Li4ufX0="}
+{"id":"7","type":"result","ok":true}
+```
+
+Decode the base64 `data` of each part and join the bytes in order: they are the JSON of the result `data`. Events and other results may arrive between two parts.
+
+Without `accept_parts`, a result over the frame limit fails with `result too large` and the connection stays open.
+
 ### Attach, replay, and forks
 
-- `attach` replays events strictly after `after_seq` before live delivery. Retention is 8,192 events or 16 MiB. If `after_seq` is outside retention (or ahead of the daemon), `attach` fails with `event sequence too old`; fetch `snapshot` and attach after its `seq`.
+- `snapshot` returns the state at one `seq`, however long it takes to send. Events published meanwhile have a higher `seq`: attach after the snapshot's `seq` to receive each of them once. With `seq_only`, only `info` and `seq` are filled.
+- `attach` replays events strictly after `after_seq` before live delivery. Retention is 8,192 events or 16 MiB. If `after_seq` is outside retention (or ahead of the daemon), `attach` fails with `event sequence too old`; fetch a new `snapshot` and attach after its `seq`.
 - A new `controlling: true` attach detaches the previous controller (`detached_by_other`).
 - `create` never opens a second session on a transcript: when this daemon already has it open, it fails with `session is already open in this daemon as <id>`; when another process holds its lock, with `session file is open in another daemon`. The TUI sends `list` first and attaches to a session whose `session_path` matches its `resume_path`, unless the launch carries more than session selection.
 - Forks pass `fork: {"parent_path", "up_to_message", "hidden", "history_segment"?}` against a registered parent session, inheriting its working directory, args, env, and permissions. `hidden` marks a `/session tree` branch: `/find` groups it with its parent as one session, while other forks are sessions of their own. Combining `fork` and `resume_path` is rejected.
@@ -91,7 +106,6 @@ Notes:
 - A message from another session (`inter_session`) joins the running turn at the next model call, or starts a turn when idle. An inactive target (no turn in the last 10 minutes, or none since it was opened) is woken only after the user agrees. If the turn is aborted or fails before taking it, it waits for the next turn. Waiting messages are kept in memory only and are lost if the session closes.
 - `tree` groups open sessions by project: all worktrees of a repository, or a directory outside any repository. A session is listed under the project of its working directory and under each project that it or its sub-agents wrote to in the last two hours; a directory outside any repository is listed only for a session without such writes. A file system that does not answer in time is described by what was last read from it. `work` and `resident_work` (by sub-agent ID) hold `branches`, and `conflicts` when a session asks for its own view.
 - `run_shell` executes `!command` in the daemon under the session's cwd, env, and bash/jail policy (600s timeout, 64 KiB output cap). Send `{"type":"cancel_request","request_id":"..."}` to cancel.
-- Replies exceeding the 32 MiB frame limit fail with `result too large` without closing the connection.
 
 ## Notifications and event kinds
 

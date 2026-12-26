@@ -219,6 +219,13 @@ func TestSubscribeSeqTooOldAfterReconnectEmitsMessagesReplaced(t *testing.T) {
 	ev = recvSeqs(t, ch, 1)[0]
 	require.Equal(t, uint64(4), ev.Seq)
 	require.Equal(t, session.TitleEvent{Title: "4"}, ev.Data)
+	// Reconnecting must not transfer the whole session.
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	require.Len(t, d.snapshots, 2)
+	for _, req := range d.snapshots {
+		require.True(t, req.SeqOnly)
+	}
 }
 
 // This adapter-edge test uses real Unix-socket/daemon I/O, not drivable by

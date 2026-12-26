@@ -36,6 +36,7 @@ type miniDaemon struct {
 	types     []string
 	attachErr error
 	attaches  []daemonproto.AttachRequest
+	snapshots []daemonproto.SnapshotRequest
 	onAttach  chan struct{} // optional; signaled after each successful attach
 	onDetach  chan struct{} // optional; signaled after each detach request
 	// optional; while open, the next attach and every detach stay unanswered
@@ -129,8 +130,13 @@ func (d *miniDaemon) handle(conn *daemonproto.Conn, r daemonproto.Request) (any,
 		}
 		return session.Info{ID: string(a.Session), Attach: session.AttachStateAttached}, nil
 	case "snapshot":
+		var req daemonproto.SnapshotRequest
+		if err := json.Unmarshal(r.Raw, &req); err != nil {
+			return nil, err
+		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
+		d.snapshots = append(d.snapshots, req)
 		return session.Snapshot{Info: session.Info{ID: string(r.Session)}, Seq: d.seq}, nil
 	case "port":
 		var p daemonproto.PortRequest

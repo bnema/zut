@@ -435,11 +435,19 @@ func (c *client) handle(ctx context.Context, r daemonproto.Request) (any, error)
 	case "tree":
 		return d.Tree(ctx, ""), nil
 	case "snapshot":
-		e := d.lookup(r.Session)
+		req, err := decodeFrame[daemonproto.SnapshotRequest](r)
+		if err != nil {
+			return nil, err
+		}
+		e := d.lookup(req.Session)
 		if e == nil {
 			return nil, ErrUnknownSession
 		}
-		return e.h.Snapshot(ctx)
+		snap, err := e.h.Snapshot(ctx)
+		if err == nil && req.SeqOnly {
+			snap = session.Snapshot{Info: snap.Info, Seq: snap.Seq}
+		}
+		return snap, err
 	case "port":
 		req, err := decodeFrame[daemonproto.PortRequest](r)
 		if err != nil {
