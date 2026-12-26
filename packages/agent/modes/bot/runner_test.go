@@ -11,6 +11,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 )
@@ -24,7 +25,7 @@ type sent struct {
 // adapter's Run captures the handlers and blocks until ctx ends; events are
 // pushed into the Port subscription channel.
 type runnerHarness struct {
-	port     *sessionmocks.MockPort
+	port     *sessiontest.Port
 	adapter  *mockBotAdapter
 	events   chan session.Event
 	inputs   chan session.Input
@@ -37,7 +38,7 @@ type runnerHarness struct {
 
 func newRunnerHarness(t *testing.T) *runnerHarness {
 	h := &runnerHarness{
-		port:     sessionmocks.NewMockPort(t),
+		port:     sessiontest.NewPort(t),
 		adapter:  newMockBotAdapter(t),
 		events:   make(chan session.Event, 16),
 		inputs:   make(chan session.Input, 4),
@@ -46,10 +47,10 @@ func newRunnerHarness(t *testing.T) *runnerHarness {
 		info:     session.Info{ID: "s1", Provider: "p", Model: "m", CWD: "/w", Run: session.RunStateIdle},
 		runErr:   make(chan error, 1),
 	}
-	h.port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Seq: 3}, nil).Once()
-	h.port.EXPECT().Subscribe(mock.Anything, uint64(3)).Return((<-chan session.Event)(h.events), nil).Once()
-	h.port.EXPECT().Info().RunAndReturn(func() session.Info { return h.info }).Maybe()
-	h.port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error {
+	h.port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Seq: 3}, nil).Once()
+	h.port.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(3)).Return((<-chan session.Event)(h.events), nil).Once()
+	h.port.MockStatePort.EXPECT().Info().RunAndReturn(func() session.Info { return h.info }).Maybe()
+	h.port.MockTurnPort.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error {
 		h.inputs <- in
 		return nil
 	}).Maybe()
@@ -157,7 +158,7 @@ func TestRunnerStopAbortsRunningSession(t *testing.T) {
 	}
 
 	h.info.Run = session.RunStateRunning
-	h.port.EXPECT().Abort(mock.Anything).Return(nil).Once()
+	h.port.MockTurnPort.EXPECT().Abort(mock.Anything).Return(nil).Once()
 	onCmd(CmdStop, InboundMessage{ChannelID: "1"})
 	if got := recv(t, h.sent); got.text != "cancelled the current turn." {
 		t.Fatalf("stop = %q", got.text)
@@ -177,21 +178,21 @@ func TestRunnerStatusUsesSessionInfo(t *testing.T) {
 }
 
 func TestRunnerSubmitErrorIsReported(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	adapter := newMockBotAdapter(t)
 	r := NewRunner(adapter, port, Config{})
-	port.EXPECT().Submit(mock.Anything, mock.Anything).Return(session.ErrClosed).Once()
+	port.MockTurnPort.EXPECT().Submit(mock.Anything, mock.Anything).Return(session.ErrClosed).Once()
 	adapter.EXPECT().IndicateWorking(mock.Anything, "9").Return(func() {}).Once()
 	adapter.EXPECT().Send(mock.Anything, "9", "error: session closed", SendOptions{ReplyToMessageID: "3"}).Return(nil).Once()
 	r.handleMessage(InboundMessage{ChannelID: "9", MessageID: "3", Text: "x"})
 }
 
 func TestRunnerReturnsWhenSessionCloses(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	adapter := newMockBotAdapter(t)
 	events := make(chan session.Event, 1)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{}, nil).Once()
-	port.EXPECT().Subscribe(mock.Anything, uint64(0)).Return((<-chan session.Event)(events), nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{}, nil).Once()
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(0)).Return((<-chan session.Event)(events), nil).Once()
 	adapter.EXPECT().Run(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
 		func(ctx context.Context, _ func(InboundMessage), _ func(Command, InboundMessage)) error {
 			<-ctx.Done()
@@ -205,7 +206,7 @@ func TestRunnerReturnsWhenSessionCloses(t *testing.T) {
 }
 
 func TestWatchTurnsResubscribesAfterSeqTooOld(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessionmocks.NewMockStatePort(t)
 	events := make(chan session.Event, 4)
 	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Seq: 1}, nil).Once()
 	port.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(nil, session.ErrSeqTooOld).Once()
@@ -228,7 +229,7 @@ func TestWatchTurnsResubscribesAfterSeqTooOld(t *testing.T) {
 func TestRunnerReplyQueueDropsOldestWhenFull(t *testing.T) {
 	adapter := newMockBotAdapter(t)
 	var log strings.Builder
-	r := NewRunner(adapter, sessionmocks.NewMockPort(t), Config{Log: &log})
+	r := NewRunner(adapter, sessiontest.NewPort(t), Config{Log: &log})
 	for i := 0; i < replyQueueSize+2; i++ {
 		r.enqueueReply("c", string(rune('a'+i)))
 	}

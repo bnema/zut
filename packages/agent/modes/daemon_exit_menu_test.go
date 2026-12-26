@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -21,7 +21,7 @@ import (
 func TestDaemonExitMenuPromptAndCancel(t *testing.T) {
 	for _, busy := range []bool{false, true} {
 		for _, key := range []tui.Key{{Kind: tui.KeyEsc}, {Kind: tui.KeyRune, Rune: 'x'}} {
-			i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t)})
+			i := NewInteractive(InteractiveConfig{Port: sessiontest.NewPort(t)})
 			i.busy = busy
 			require.False(t, i.handleKey(context.Background(), tui.Key{Kind: tui.KeyCtrlC}))
 			require.True(t, i.daemonExitMenu)
@@ -36,7 +36,7 @@ func TestDaemonExitMenuPromptAndCancel(t *testing.T) {
 }
 
 func TestDaemonExitMenuClearsEditorFirst(t *testing.T) {
-	i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t)})
+	i := NewInteractive(InteractiveConfig{Port: sessiontest.NewPort(t)})
 	i.ed.SetValue("draft")
 	require.False(t, i.handleKey(context.Background(), tui.Key{Kind: tui.KeyCtrlC}))
 	require.False(t, i.daemonExitMenu)
@@ -94,7 +94,7 @@ func TestDaemonExitMenuForceTimeout(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}).Once()
-	i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t), Client: client})
+	i := NewInteractive(InteractiveConfig{Port: sessiontest.NewPort(t), Client: client})
 	i.sessionID = "s1"
 	i.sessionTimeout = time.Millisecond
 	require.False(t, i.handleKey(context.Background(), tui.Key{Kind: tui.KeyCtrlC}))
@@ -132,7 +132,7 @@ func TestDaemonQuitPrintsResumeHintAfterCleanup(t *testing.T) {
 }
 
 func TestDaemonClosedEventDoesNotClaimPersistence(t *testing.T) {
-	i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t)})
+	i := NewInteractive(InteractiveConfig{Port: sessiontest.NewPort(t)})
 	i.sessionID = "s1"
 	require.True(t, i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvClosed, Data: session.ClosedEvent{Reason: portCloseReasonUserExit}}))
 	require.NotContains(t, i.ExitNotice(), "--resume")

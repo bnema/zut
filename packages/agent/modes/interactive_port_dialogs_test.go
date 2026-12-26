@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/tui"
@@ -22,11 +22,11 @@ type dialogKeyTerminal struct {
 
 func (k *dialogKeyTerminal) ReadByte() (byte, error) { return <-k.in, nil }
 
-func startPortDialogs(t *testing.T) (*sessionmocks.MockPort, chan session.Event, *portRun) {
+func startPortDialogs(t *testing.T) (*sessiontest.Port, chan session.Event, *portRun) {
 	t.Helper()
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 8)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}, Seq: 1}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}, Seq: 1}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 	return port, events, startPortInteractive(t, port, nil)
 }
@@ -36,11 +36,11 @@ type keyedPortRun struct {
 	keys chan byte
 }
 
-func startKeyedPortDialogs(t *testing.T) (*sessionmocks.MockPort, chan session.Event, keyedPortRun) {
+func startKeyedPortDialogs(t *testing.T) (*sessiontest.Port, chan session.Event, keyedPortRun) {
 	t.Helper()
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 8)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}, Seq: 1}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}, Seq: 1}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 	term := &dialogKeyTerminal{in: make(chan byte, 4)}
 	i := NewInteractive(InteractiveConfig{Terminal: term, Port: port})
@@ -83,7 +83,7 @@ func loopBarrier(t *testing.T, i *Interactive) {
 func TestInteractivePortConfirmDialogAnswersThroughPort(t *testing.T) {
 	port, events, r := startPortDialogs(t)
 	answered := make(chan core.ConfirmDecision, 1)
-	port.EXPECT().AnswerConfirmation(mock.Anything, "p1", mock.Anything).RunAndReturn(func(_ context.Context, _ string, d core.ConfirmDecision) error {
+	port.MockRequestPort.EXPECT().AnswerConfirmation(mock.Anything, "p1", mock.Anything).RunAndReturn(func(_ context.Context, _ string, d core.ConfirmDecision) error {
 		answered <- d
 		return nil
 	}).Once()
@@ -103,7 +103,7 @@ func TestInteractivePortConfirmDialogAnswersThroughPort(t *testing.T) {
 func TestInteractivePortQuestionDialogAnswersThroughPort(t *testing.T) {
 	port, events, r := startPortDialogs(t)
 	answered := make(chan []tools.QuestionAnswer, 1)
-	port.EXPECT().AnswerQuestion(mock.Anything, "q1", mock.Anything).RunAndReturn(func(_ context.Context, _ string, a []tools.QuestionAnswer) error {
+	port.MockRequestPort.EXPECT().AnswerQuestion(mock.Anything, "q1", mock.Anything).RunAndReturn(func(_ context.Context, _ string, a []tools.QuestionAnswer) error {
 		answered <- a
 		return nil
 	}).Once()
@@ -122,7 +122,7 @@ func TestInteractivePortQuestionDialogAnswersThroughPort(t *testing.T) {
 func TestInteractivePortRescueDialogAnswersThroughPort(t *testing.T) {
 	port, events, r := startKeyedPortDialogs(t)
 	answered := make(chan []tools.QuestionAnswer, 1)
-	port.EXPECT().AnswerQuestion(mock.Anything, "r1", mock.Anything).RunAndReturn(func(_ context.Context, _ string, a []tools.QuestionAnswer) error {
+	port.MockRequestPort.EXPECT().AnswerQuestion(mock.Anything, "r1", mock.Anything).RunAndReturn(func(_ context.Context, _ string, a []tools.QuestionAnswer) error {
 		answered <- a
 		return nil
 	}).Once()

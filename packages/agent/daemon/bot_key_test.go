@@ -10,7 +10,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/daemonproto"
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 )
 
 // A recreated bot session keeps the provider and model of the one that ended,
@@ -50,7 +50,7 @@ func TestBotRestartKeepsSelectionAndLaunchKeyOwner(t *testing.T) {
 					keys.EXPECT().OwnsLaunchKey(infos[i].Provider).Return(infos[i].Provider == owner[i]).Maybe()
 				}
 				f.EXPECT().Create(mock.Anything, mock.Anything).Run(capture).Return(struct {
-					*sessionmocks.MockHandle
+					*sessiontest.Handle
 					*mockLaunchKeyOwner
 				}{s.h, keys}, nil).Once()
 				if i == len(want)-1 {
@@ -84,9 +84,9 @@ func TestSuccessorArgsKeepUnsettledSelection(t *testing.T) {
 	reporter := newMockSelectionReporter(t)
 	reporter.EXPECT().SelectionSettled().Return(false)
 	h := struct {
-		*sessionmocks.MockHandle
+		*sessiontest.Handle
 		*mockSelectionReporter
-	}{sessionmocks.NewMockHandle(t), reporter}
+	}{sessiontest.NewHandle(t), reporter}
 	info := session.Info{Provider: "gone", Model: "m"}
 
 	require.Equal(t, args, strings.Join(clearArgs(strings.Fields("-c "+args), info, h), " "))

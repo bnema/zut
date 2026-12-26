@@ -3,9 +3,9 @@ package modes
 import (
 	"context"
 	"encoding/base64"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"testing"
 
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/provider"
 )
 
@@ -79,7 +79,7 @@ func TestCopyCommandDaemonTranscript(t *testing.T) {
 	t.Setenv("TERM_PROGRAM", "vev")
 	t.Setenv("PATH", t.TempDir())
 	term := &alertTestTerminal{}
-	i := NewInteractive(InteractiveConfig{Terminal: term, Port: sessionmocks.NewMockPort(t)})
+	i := NewInteractive(InteractiveConfig{Terminal: term, Port: sessiontest.NewPort(t)})
 	i.portMsgs = []provider.Message{{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "Intro\n> first\n>\n> second"}}}}
 	for _, tt := range []struct{ cmd, text, status string }{
 		{"/copy", "first\n\nsecond", "copied quote block (3 lines)"},

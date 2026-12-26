@@ -14,7 +14,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/internal/sessionindex"
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -150,7 +150,7 @@ func TestFinderDeleteRefusals(t *testing.T) {
 			branch := finderVersionBranch(t, parent, root, cwd, base)
 			client := newMockSessionClient(t)
 			client.EXPECT().List(mock.Anything).Return(nil, nil).Once()
-			i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, Port: sessionmocks.NewMockPort(t), Client: client, CWD: cwd, SessionsRoot: root})
+			i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, Port: sessiontest.NewPort(t), Client: client, CWD: cwd, SessionsRoot: root})
 			if tc.active {
 				i.portInfo.SessionPath = parent
 			}

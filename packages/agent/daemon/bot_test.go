@@ -123,8 +123,8 @@ func newBotTest(t *testing.T, sessions ...*testSession) *botTest {
 	f := newMockBotFactory(t)
 	for _, s := range sessions {
 		f.EXPECT().Create(mock.Anything, mock.Anything).Return(s.h, nil).Once()
-		s.h.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{}, nil).Maybe()
-		s.h.EXPECT().ApplySettings(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, p session.SettingsPatch) error {
+		s.h.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{}, nil).Maybe()
+		s.h.MockSettingsPort.EXPECT().ApplySettings(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, p session.SettingsPatch) error {
 			if p.WebSearchEnabled == nil || *p.WebSearchEnabled {
 				t.Errorf("bot must disable web search, patch = %+v", p)
 			}

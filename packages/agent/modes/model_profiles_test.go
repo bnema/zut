@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
@@ -33,9 +33,9 @@ func profileInfo(active int, set map[int]session.QuickModelShortcut) session.Inf
 
 // newPortProfileInteractive builds a port-mode TUI with info applied, without
 // running the loop: keys go straight to handleKey.
-func newPortProfileInteractive(t *testing.T, info session.Info) (*Interactive, *sessionmocks.MockPort) {
+func newPortProfileInteractive(t *testing.T, info session.Info) (*Interactive, *sessiontest.Port) {
 	t.Helper()
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: port})
 	i.rend = nil
 	profSetInfo(i, info)
@@ -52,9 +52,9 @@ func profKey(i *Interactive, k tui.Key) { i.handleKey(context.Background(), k) }
 
 func profCtrl(n int) tui.Key { return tui.Key{Kind: tui.KeyRune, Rune: rune('0' + n), Ctrl: true} }
 
-func profExpectApply(port *sessionmocks.MockPort, slot int, err error) chan struct{} {
+func profExpectApply(port *sessiontest.Port, slot int, err error) chan struct{} {
 	called := make(chan struct{})
-	port.EXPECT().ApplyProfile(mock.Anything, slot).RunAndReturn(func(context.Context, int) error { close(called); return err }).Once()
+	port.MockProfilePort.EXPECT().ApplyProfile(mock.Anything, slot).RunAndReturn(func(context.Context, int) error { close(called); return err }).Once()
 	return called
 }
 
@@ -139,7 +139,7 @@ func TestEmptySlotOpensActivatingPicker(t *testing.T) {
 func TestActivatingPickerAssignsAndActivates(t *testing.T) {
 	i, port := newPortProfileInteractive(t, profileInfo(0, nil))
 	called := make(chan struct{})
-	port.EXPECT().AssignProfile(mock.Anything, 5, mock.MatchedBy(func(p session.QuickModelShortcut) bool {
+	port.MockProfilePort.EXPECT().AssignProfile(mock.Anything, 5, mock.MatchedBy(func(p session.QuickModelShortcut) bool {
 		return p.Provider == "openai" && p.Model == "gpt-5.5"
 	}), true).RunAndReturn(func(context.Context, int, session.QuickModelShortcut, bool) error { close(called); return nil }).Once()
 	profKey(i, profCtrl(5))
@@ -214,7 +214,7 @@ func TestOldDaemonWithoutProfilesReportsError(t *testing.T) {
 func TestUnsupportedPortMethodSurfaces(t *testing.T) {
 	i, port := newPortProfileInteractive(t, profileInfo(0, nil))
 	called := make(chan struct{})
-	port.EXPECT().ClearProfile(mock.Anything, 3).RunAndReturn(func(context.Context, int) error {
+	port.MockProfilePort.EXPECT().ClearProfile(mock.Anything, 3).RunAndReturn(func(context.Context, int) error {
 		close(called)
 		return errors.New(`unsupported port method "clear_profile"`)
 	}).Once()
@@ -226,7 +226,7 @@ func TestUnsupportedPortMethodSurfaces(t *testing.T) {
 func TestSettingsAssignDoesNotActivate(t *testing.T) {
 	i, port := newPortProfileInteractive(t, profileInfo(1, map[int]session.QuickModelShortcut{1: profSol}))
 	called := make(chan struct{})
-	port.EXPECT().AssignProfile(mock.Anything, 4, mock.MatchedBy(func(p session.QuickModelShortcut) bool { return p.Model == "gpt-5.5" }), false).
+	port.MockProfilePort.EXPECT().AssignProfile(mock.Anything, 4, mock.MatchedBy(func(p session.QuickModelShortcut) bool { return p.Model == "gpt-5.5" }), false).
 		RunAndReturn(func(context.Context, int, session.QuickModelShortcut, bool) error { close(called); return nil }).Once()
 	i.openQuickModelPicker(4)
 	profPick(t, i, "openai", "gpt-5.5")
@@ -238,7 +238,7 @@ func TestSettingsAssignAllowedWhileBusy(t *testing.T) {
 	info.Run = session.RunStateRunning
 	i, port := newPortProfileInteractive(t, info)
 	called := make(chan struct{})
-	port.EXPECT().AssignProfile(mock.Anything, 2, mock.Anything, false).
+	port.MockProfilePort.EXPECT().AssignProfile(mock.Anything, 2, mock.Anything, false).
 		RunAndReturn(func(context.Context, int, session.QuickModelShortcut, bool) error { close(called); return nil }).Once()
 	i.openQuickModelPicker(2)
 	profPick(t, i, "openai", "gpt-5.5")
@@ -248,7 +248,7 @@ func TestSettingsAssignAllowedWhileBusy(t *testing.T) {
 func TestSettingsBackspaceClearsProfile(t *testing.T) {
 	i, port := newPortProfileInteractive(t, profileInfo(1, map[int]session.QuickModelShortcut{1: profSol}))
 	called := make(chan struct{})
-	port.EXPECT().ClearProfile(mock.Anything, 1).RunAndReturn(func(context.Context, int) error { close(called); return nil }).Once()
+	port.MockProfilePort.EXPECT().ClearProfile(mock.Anything, 1).RunAndReturn(func(context.Context, int) error { close(called); return nil }).Once()
 	i.applyQuickModelSetting("quick_model_1", "")
 	profWait(t, called, "ClearProfile")
 }
@@ -256,7 +256,7 @@ func TestSettingsBackspaceClearsProfile(t *testing.T) {
 func TestPickerReasoningCarriedIntoAssign(t *testing.T) {
 	i, port := newPortProfileInteractive(t, profileInfo(0, nil))
 	called := make(chan struct{})
-	port.EXPECT().AssignProfile(mock.Anything, 7, mock.MatchedBy(func(p session.QuickModelShortcut) bool { return p.Reasoning == "low" }), false).
+	port.MockProfilePort.EXPECT().AssignProfile(mock.Anything, 7, mock.MatchedBy(func(p session.QuickModelShortcut) bool { return p.Reasoning == "low" }), false).
 		RunAndReturn(func(context.Context, int, session.QuickModelShortcut, bool) error { close(called); return nil }).Once()
 	i.openQuickModelPicker(7)
 	i.modelDialog.reasoning = "low"

@@ -22,15 +22,16 @@ import (
 	"github.com/bnema/zut/packages/agent/daemonproto"
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/agent/skills"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 )
 
-// testSession bundles a generated MockHandle with the state its
+// testSession bundles a sessiontest.Handle with the state its
 // RunAndReturn closures read.
 type testSession struct {
-	h      *sessionmocks.MockHandle
+	h      *sessiontest.Handle
 	mu     sync.Mutex
 	info   session.Info
 	reason string
@@ -47,7 +48,7 @@ type testSession struct {
 
 func newTestSession(t *testing.T, id string) *testSession {
 	s := &testSession{
-		h:          sessionmocks.NewMockHandle(t),
+		h:          sessiontest.NewHandle(t),
 		info:       session.Info{ID: id, CWD: "/w/" + id, Attach: session.AttachStateDetached, Run: session.RunStateIdle, SessionPath: filepath.Join(t.TempDir(), id+".jsonl")},
 		done:       make(chan struct{}),
 		subscribed: make(chan struct{}, 1),
@@ -61,11 +62,11 @@ func newTestSession(t *testing.T, id string) *testSession {
 		inputs: make(chan session.Input, 4),
 	}
 	s.idle.Store(true)
-	s.h.EXPECT().Info().RunAndReturn(func() session.Info { s.mu.Lock(); defer s.mu.Unlock(); return s.info }).Maybe()
-	s.h.EXPECT().Done().Return(s.done).Maybe()
-	s.h.EXPECT().CloseReason().RunAndReturn(func() string { s.mu.Lock(); defer s.mu.Unlock(); return s.reason }).Maybe()
-	s.h.EXPECT().Idle().RunAndReturn(s.idle.Load).Maybe()
-	s.h.EXPECT().Subscribe(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, uint64) (<-chan session.Event, error) {
+	s.h.MockStatePort.EXPECT().Info().RunAndReturn(func() session.Info { s.mu.Lock(); defer s.mu.Unlock(); return s.info }).Maybe()
+	s.h.MockLifecyclePort.EXPECT().Done().Return(s.done).Maybe()
+	s.h.MockLifecyclePort.EXPECT().CloseReason().RunAndReturn(func() string { s.mu.Lock(); defer s.mu.Unlock(); return s.reason }).Maybe()
+	s.h.MockLifecyclePort.EXPECT().Idle().RunAndReturn(s.idle.Load).Maybe()
+	s.h.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, uint64) (<-chan session.Event, error) {
 		ch := make(chan session.Event, 64)
 		s.mu.Lock()
 		s.subs = append(s.subs, ch)
@@ -76,13 +77,13 @@ func newTestSession(t *testing.T, id string) *testSession {
 		}
 		return ch, nil
 	}).Maybe()
-	s.h.EXPECT().SetAttach(mock.Anything, mock.Anything, mock.Anything).Run(func(_ context.Context, st session.AttachState, _ string) {
+	s.h.MockLifecyclePort.EXPECT().SetAttach(mock.Anything, mock.Anything, mock.Anything).Run(func(_ context.Context, st session.AttachState, _ string) {
 		s.mu.Lock()
 		s.info.Attach = st
 		s.mu.Unlock()
 		s.attach <- st
 	}).Maybe()
-	s.h.EXPECT().Close(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, reason string) error {
+	s.h.MockLifecyclePort.EXPECT().Close(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, reason string) error {
 		s.closes <- reason
 		s.mu.Lock()
 		s.reason = reason
@@ -91,7 +92,7 @@ func newTestSession(t *testing.T, id string) *testSession {
 		s.once.Do(func() { close(s.done) })
 		return nil
 	}).Maybe()
-	s.h.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, in session.Input) error {
+	s.h.MockTurnPort.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, in session.Input) error {
 		select {
 		case s.inputs <- in:
 			return nil
@@ -256,7 +257,7 @@ func TestDaemonSnapshotSeqOnly(t *testing.T) {
 		Seq:      7,
 		Messages: []provider.Message{{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "saved"}}}},
 	}
-	s1.h.EXPECT().Snapshot(mock.Anything).Return(full, nil).Twice()
+	s1.h.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(full, nil).Twice()
 	f := sessionmocks.NewMockFactory(t)
 	f.EXPECT().Create(mock.Anything, mock.Anything).Return(s1.h, nil).Once()
 	c := dial(t, startDaemon(t, f, t.TempDir(), Options{}).sock)
@@ -332,8 +333,8 @@ func TestDaemonCreateAttachSingleControllerDetachClose(t *testing.T) {
 		}
 	}
 	prof := session.QuickModelShortcut{Provider: "openai", Model: "gpt-5", Reasoning: "high", FastMode: true}
-	s1.h.EXPECT().AssignProfile(mock.Anything, 2, prof, true).Return(nil).Once()
-	s1.h.EXPECT().ClearProfile(mock.Anything, 3).Return(nil).Once()
+	s1.h.MockProfilePort.EXPECT().AssignProfile(mock.Anything, 2, prof, true).Return(nil).Once()
+	s1.h.MockProfilePort.EXPECT().ClearProfile(mock.Anything, 3).Return(nil).Once()
 	if err := b.call(t, daemonproto.PortRequest{Type: "port", Session: "s1", Method: "assign_profile", Params: json.RawMessage(`{"slot":2,"profile":{"provider":"openai","model":"gpt-5","reasoning":"high","fast_mode":true},"activate":true}`)}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +345,7 @@ func TestDaemonCreateAttachSingleControllerDetachClose(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), ErrNotController.Error()) {
 		t.Fatalf("run_shell by kicked client = %v", err)
 	}
-	s1.h.EXPECT().RunShell(mock.Anything, "ls").Return(session.ShellResult{Output: "files"}, nil).Once()
+	s1.h.MockShellPort.EXPECT().RunShell(mock.Anything, "ls").Return(session.ShellResult{Output: "files"}, nil).Once()
 	var shell session.ShellResult
 	if err := b.call(t, daemonproto.PortRequest{Type: "port", Session: "s1", Method: "run_shell", Params: json.RawMessage(`{"command":"ls"}`)}, &shell); err != nil {
 		t.Fatalf("run_shell by controller = %v", err)
@@ -391,14 +392,14 @@ func TestDaemonCreateAttachSingleControllerDetachClose(t *testing.T) {
 		len(in.Hidden) != 1 || !reflect.DeepEqual(in.Hidden[0].Meta, map[string]string{"keep": "yes"}) {
 		t.Fatalf("client-forged sender not removed: %+v", in)
 	}
-	s1.h.EXPECT().ClearQueuedUser(mock.Anything).Return(nil).Once()
+	s1.h.MockQueuePort.EXPECT().ClearQueuedUser(mock.Anything).Return(nil).Once()
 	if err := b.call(t, daemonproto.PortRequest{Type: "port", Session: "s1", Method: "clear_queued_user"}, nil); err != nil {
 		t.Fatalf("clear_queued_user = %v", err)
 	}
 	if err := a.call(t, daemonproto.PortRequest{Type: "port", Session: "s1", Method: "clear_queued_user"}, nil); err == nil || !strings.Contains(err.Error(), ErrNotController.Error()) {
 		t.Fatalf("clear_queued_user by non-controller = %v", err)
 	}
-	s1.h.EXPECT().PredictNextPrompt(mock.Anything).Return("ship it", nil).Once()
+	s1.h.MockTurnPort.EXPECT().PredictNextPrompt(mock.Anything).Return("ship it", nil).Once()
 	var predicted daemonproto.PredictNextPromptData
 	if err := b.call(t, daemonproto.PortRequest{Type: "port", Session: "s1", Method: "predict_next_prompt"}, &predicted); err != nil || predicted.Text != "ship it" {
 		t.Fatalf("predict_next_prompt = %+v, %v", predicted, err)
@@ -408,7 +409,7 @@ func TestDaemonCreateAttachSingleControllerDetachClose(t *testing.T) {
 	}
 	advSpec := "anthropic/claude-opus-4-7:high"
 	advStatus := session.AdvisorStatus{Enabled: true, Model: advSpec, Mode: "auto"}
-	s1.h.EXPECT().SetAdvisor(mock.Anything, session.AdvisorChange{Model: &advSpec}).Return(advStatus, nil).Once()
+	s1.h.MockAdvisorPort.EXPECT().SetAdvisor(mock.Anything, session.AdvisorChange{Model: &advSpec}).Return(advStatus, nil).Once()
 	var gotAdvisor session.AdvisorStatus
 	if err := b.call(t, daemonproto.PortRequest{Type: "port", Session: "s1", Method: "set_advisor", Params: json.RawMessage(`{"advisor":{"model":"anthropic/claude-opus-4-7:high"}}`)}, &gotAdvisor); err != nil || gotAdvisor != advStatus {
 		t.Fatalf("set_advisor = %+v, %v", gotAdvisor, err)
@@ -421,7 +422,7 @@ func TestDaemonCreateAttachSingleControllerDetachClose(t *testing.T) {
 		Skills: []session.SkillEntry{{Name: "review", Aliases: []string{"team/review"}, Description: "Review.", Body: "Look.", Path: "/w/.zut/skills/review/SKILL.md", Source: "project", DisableModelInvocation: true}},
 		Pins:   skills.Pins{Project: []string{"review"}},
 	}
-	s1.h.EXPECT().SkillList(mock.Anything).Return(skillList, nil).Once()
+	s1.h.MockSkillPort.EXPECT().SkillList(mock.Anything).Return(skillList, nil).Once()
 	var gotSkills session.SkillList
 	if err := a.call(t, daemonproto.PortRequest{Type: "port", Session: "s1", Method: "skill_list"}, &gotSkills); err != nil || !reflect.DeepEqual(gotSkills, skillList) {
 		t.Fatalf("skill_list = %+v, %v", gotSkills, err)
@@ -1278,16 +1279,16 @@ func TestPrepareSocketDir(t *testing.T) {
 }
 
 func TestDirectoryStuckTargetDoesNotBlockOthers(t *testing.T) {
-	sender, stuck, ok := newTestSession(t, "a"), sessionmocks.NewMockHandle(t), newTestSession(t, "c")
+	sender, stuck, ok := newTestSession(t, "a"), sessiontest.NewHandle(t), newTestSession(t, "c")
 	stuckDone := make(chan struct{})
 	release := make(chan struct{})
 	stuckIn := make(chan struct{}, 4)
-	stuck.EXPECT().Info().Return(session.Info{ID: "b", Run: session.RunStateRunning, SessionPath: filepath.Join(t.TempDir(), "b.jsonl")}).Maybe()
-	stuck.EXPECT().Done().Return(stuckDone).Maybe()
-	stuck.EXPECT().CloseReason().Return("closed").Maybe()
-	stuck.EXPECT().Subscribe(mock.Anything, mock.Anything).Return(make(chan session.Event), nil).Maybe()
-	stuck.EXPECT().Close(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, string) error { close(stuckDone); return nil }).Maybe()
-	stuck.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, _ session.Input) error {
+	stuck.MockStatePort.EXPECT().Info().Return(session.Info{ID: "b", Run: session.RunStateRunning, SessionPath: filepath.Join(t.TempDir(), "b.jsonl")}).Maybe()
+	stuck.MockLifecyclePort.EXPECT().Done().Return(stuckDone).Maybe()
+	stuck.MockLifecyclePort.EXPECT().CloseReason().Return("closed").Maybe()
+	stuck.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).Return(make(chan session.Event), nil).Maybe()
+	stuck.MockLifecyclePort.EXPECT().Close(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, string) error { close(stuckDone); return nil }).Maybe()
+	stuck.MockTurnPort.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, _ session.Input) error {
 		// After shutdown cancels ctx the worker may still pick queued inputs;
 		// never block it on a full stuckIn.
 		select {

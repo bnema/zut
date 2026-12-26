@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -115,8 +115,8 @@ func TestToolEventBurstUsesThrottledInvalidationPath(t *testing.T) {
 }
 
 func TestInteractiveChatSeparatesTranscriptAndLiveTools(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{
+	port := sessiontest.NewPort(t)
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{
 		Info: session.Info{ID: "render", Run: session.RunStateIdle}, Seq: 1,
 		Messages: []provider.Message{
 			{Role: provider.RoleAssistant, Content: []provider.Content{provider.ToolCallBlock{
@@ -127,7 +127,7 @@ func TestInteractiveChatSeparatesTranscriptAndLiveTools(t *testing.T) {
 			}}},
 		},
 	}, nil).Once()
-	port.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
 	i := NewInteractive(InteractiveConfig{Port: port, Theme: tui.Dark})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -193,8 +193,8 @@ func TestStableChatCacheTracksViewInvalidation(t *testing.T) {
 func TestStableChatCacheRevealsMessageAfterStreamFlush(t *testing.T) {
 	const finalText = "final message revealed after paced flush"
 
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{
+	port := sessiontest.NewPort(t)
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{
 		Info: session.Info{ID: "render", Run: session.RunStateIdle},
 		Seq:  1,
 		Messages: []provider.Message{{
@@ -202,7 +202,7 @@ func TestStableChatCacheRevealsMessageAfterStreamFlush(t *testing.T) {
 			Content: []provider.Content{provider.TextBlock{Text: "prompt"}},
 		}},
 	}, nil).Once()
-	port.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
 	i := NewInteractive(InteractiveConfig{Port: port})
 	i.renderOutsideLock = true
 	ctx, cancel := context.WithCancel(context.Background())

@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
@@ -16,13 +16,13 @@ import (
 // snapshot carries msgs, the transcript input history browses.
 func newHistoryPortInteractive(t *testing.T, msgs []provider.Message, cfg InteractiveConfig) *Interactive {
 	t.Helper()
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{
+	port := sessiontest.NewPort(t)
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{
 		Info:     session.Info{ID: "history", Run: session.RunStateIdle},
 		Seq:      1,
 		Messages: msgs,
 	}, nil).Once()
-	port.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
 	cfg.Port = port
 	i := NewInteractive(cfg)
 	ctx, cancel := context.WithCancel(context.Background())

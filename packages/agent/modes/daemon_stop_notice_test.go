@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -30,7 +30,7 @@ func TestDaemonStopExitNotice(t *testing.T) {
 					if exists {
 						require.NoError(t, os.WriteFile(path, []byte("saved\n"), 0600))
 					}
-					i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t)})
+					i := NewInteractive(InteractiveConfig{Port: sessiontest.NewPort(t)})
 					i.sessionID = "s1"
 					i.portInfo.SessionPath = path
 					for _, ev := range events {
@@ -65,8 +65,8 @@ func TestDaemonStopPrintsAfterTerminalRestore(t *testing.T) {
 			}
 			events <- ev
 			close(events) // No Closed event need follow a daemon-stop detach.
-			port := sessionmocks.NewMockPort(t)
-			port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", SessionPath: path}}, nil).Once()
+			port := sessiontest.NewPort(t)
+			port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", SessionPath: path}}, nil).Once()
 			expectPortSubscribe(port, events, nil)
 			term := &keyTerminal{in: make(chan byte)}
 			defer close(term.in)
@@ -94,7 +94,7 @@ func TestDaemonStopDuringPendingQuit(t *testing.T) {
 					if exists {
 						require.NoError(t, os.WriteFile(path, []byte("saved\n"), 0600))
 					}
-					i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t)})
+					i := NewInteractive(InteractiveConfig{Port: sessiontest.NewPort(t)})
 					i.sessionID = "s1"
 					i.portInfo.SessionPath = path
 					i.quitClosing = true

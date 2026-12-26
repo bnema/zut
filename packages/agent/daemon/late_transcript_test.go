@@ -12,7 +12,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/internal/flock"
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 )
 
 // lateSession registers a session without a transcript, holding preLocked.
@@ -30,7 +30,7 @@ func lateSession(t *testing.T, preLocked string) (*Daemon, *testSession, *mockLa
 	lock, err := lockSessionFile(preLocked)
 	require.NoError(t, err)
 	h := struct {
-		*sessionmocks.MockHandle
+		*sessiontest.Handle
 		*mockLateTranscriptSource
 	}{s.h, source}
 	d.opMu.Lock()

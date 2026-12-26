@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -23,7 +23,7 @@ import (
 const runRows = 24
 
 type imageRun struct {
-	port   *sessionmocks.MockPort
+	port   *sessiontest.Port
 	term   *keyTerminal
 	events chan session.Event
 	seq    uint64
@@ -33,8 +33,8 @@ type imageRun struct {
 func startImageRun(t *testing.T, messages []provider.Message) *imageRun {
 	t.Helper()
 	r := &imageRun{events: make(chan session.Event), seq: 1}
-	r.port = sessionmocks.NewMockPort(t)
-	r.port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "run", Run: session.RunStateIdle}, Messages: messages, Seq: r.seq}, nil).Once()
+	r.port = sessiontest.NewPort(t)
+	r.port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "run", Run: session.RunStateIdle}, Messages: messages, Seq: r.seq}, nil).Once()
 	expectPortSubscribe(r.port, r.events, nil)
 	_, r.term = startPortKeys(t, r.port)
 	synctest.Wait()
@@ -137,7 +137,7 @@ func TestReplacedMessagesKeepViewport(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		messages := imageTranscript(t, 20, 20, tallImage)
 		r := startImageRun(t, messages)
-		r.port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "run", Run: session.RunStateIdle}, Messages: messages, Seq: 2}, nil).Once()
+		r.port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "run", Run: session.RunStateIdle}, Messages: messages, Seq: 2}, nil).Once()
 
 		out := r.send(session.Event{Kind: session.EvMessagesReplaced, Data: session.MessagesReplacedEvent{}})
 
@@ -154,7 +154,7 @@ func TestReasoningCycleKeepsViewport(t *testing.T) {
 		model := session.Info{ID: "run", Run: session.RunStateIdle, Provider: "anthropic", Model: "claude-opus-5-6", Reasoning: "medium"}
 		r.send(session.Event{Kind: session.EvInfo, Data: session.InfoEvent{Info: model}})
 		var level string
-		r.port.EXPECT().SetReasoning(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, next string) error {
+		r.port.MockModelPort.EXPECT().SetReasoning(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, next string) error {
 			level = next
 			return nil
 		}).Once()

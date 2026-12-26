@@ -11,7 +11,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/internal/sessionindex"
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -47,8 +47,8 @@ func expectFinderPortResume(t *testing.T, client *mockSessionClient, cwd string)
 		specs <- spec
 		return session.Info{ID: "target"}, nil
 	}).Once()
-	target := sessionmocks.NewMockPort(t)
-	target.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(context.Context) (session.Snapshot, error) {
+	target := sessiontest.NewPort(t)
+	target.MockStatePort.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(context.Context) (session.Snapshot, error) {
 		return session.Snapshot{
 			Info:     session.Info{ID: "target", CWD: cwd, SessionPath: resumed, Run: session.RunStateIdle},
 			Seq:      3,
@@ -255,8 +255,8 @@ func TestFinderPortSwitchCompletesAfterHeldAttach(t *testing.T) {
 		require.Equal(t, other, spec.CWD)
 		return session.Info{ID: "target"}, nil
 	}).Once()
-	target := sessionmocks.NewMockPort(t)
-	target.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{
+	target := sessiontest.NewPort(t)
+	target.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{
 		Info:     session.Info{ID: "target", CWD: other, SessionPath: path, Run: session.RunStateIdle},
 		Seq:      3,
 		Messages: finderExecMessages(),

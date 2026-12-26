@@ -63,7 +63,7 @@ func TestBtwDeclinesRescue(t *testing.T) {
 	d := newBtwDialog()
 	f := openBtwFork(t, d, "question", nil)
 	declined := make(chan struct{})
-	f.port.EXPECT().AnswerQuestion(mock.Anything, "r1", mock.Anything).RunAndReturn(func(context.Context, string, []tools.QuestionAnswer) error {
+	f.port.MockRequestPort.EXPECT().AnswerQuestion(mock.Anything, "r1", mock.Anything).RunAndReturn(func(context.Context, string, []tools.QuestionAnswer) error {
 		close(declined)
 		return nil
 	}).Once()
@@ -141,7 +141,7 @@ func testBtwAbort(t *testing.T, end func(*btwFork)) {
 	d := newBtwDialog()
 	f := openBtwFork(t, d, "question", nil)
 	aborted := make(chan struct{})
-	f.port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
+	f.port.MockTurnPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
 		close(aborted)
 		return nil
 	}).Once()

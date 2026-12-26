@@ -3,18 +3,18 @@ package modes
 import (
 	"context"
 	"errors"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/provider/auth"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
-func newPortLoginInteractive(t *testing.T, port *sessionmocks.MockPort) (*Interactive, *auth.Store) {
+func newPortLoginInteractive(t *testing.T, port *sessiontest.Port) (*Interactive, *auth.Store) {
 	t.Helper()
 	store := auth.NewStore(filepath.Join(t.TempDir(), "auth.json"))
 	i := NewInteractive(InteractiveConfig{
@@ -25,9 +25,9 @@ func newPortLoginInteractive(t *testing.T, port *sessionmocks.MockPort) (*Intera
 	return i, store
 }
 
-func expectReload(port *sessionmocks.MockPort, err error) chan struct{} {
+func expectReload(port *sessiontest.Port, err error) chan struct{} {
 	called := make(chan struct{})
-	port.EXPECT().ReloadCredentials(mock.Anything).RunAndReturn(func(context.Context) error {
+	port.MockCredentialPort.EXPECT().ReloadCredentials(mock.Anything).RunAndReturn(func(context.Context) error {
 		close(called)
 		return err
 	}).Once()
@@ -35,7 +35,7 @@ func expectReload(port *sessionmocks.MockPort, err error) chan struct{} {
 }
 
 func TestInteractivePortLoginSuccessReloadsCredentials(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	called := expectReload(port, nil)
 	i, _ := newPortLoginInteractive(t, port)
 	i.handleAuthEvent(auth.Event{Kind: "success", Provider: "anthropic", Method: "api key"})
@@ -46,7 +46,7 @@ func TestInteractivePortLoginSuccessReloadsCredentials(t *testing.T) {
 }
 
 func TestInteractivePortLlamaLoginReloadsCredentials(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	called := expectReload(port, nil)
 	i, _ := newPortLoginInteractive(t, port)
 	i.saveLlamaCPPLogin("http://127.0.0.1:1", "")
@@ -54,7 +54,7 @@ func TestInteractivePortLlamaLoginReloadsCredentials(t *testing.T) {
 }
 
 func TestInteractivePortLogoutReloadsCredentials(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	called := expectReload(port, nil)
 	i, store := newPortLoginInteractive(t, port)
 	require.NoError(t, store.SetAPIKey("anthropic", "k"))
@@ -67,7 +67,7 @@ func TestInteractivePortLogoutReloadsCredentials(t *testing.T) {
 }
 
 func TestInteractivePortReloadCredentialsErrorShowsNote(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	expectReload(port, errors.New("daemon refused"))
 	i, _ := newPortLoginInteractive(t, port)
 	i.handleAuthEvent(auth.Event{Kind: "success", Provider: "anthropic", Method: "api key"})

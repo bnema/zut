@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
@@ -182,16 +182,16 @@ func TestSessionTreeSelectionAllowsDeferredToolActivation(t *testing.T) {
 
 // newTreePortInteractive attaches to an idle session whose file at path
 // holds msgs (SessionsRoot root, CWD cwd), as tui_client.go does.
-func newTreePortInteractive(t *testing.T, root, cwd string, msgs []provider.Message) (*Interactive, *sessionmocks.MockPort, *mockSessionClient, string) {
+func newTreePortInteractive(t *testing.T, root, cwd string, msgs []provider.Message) (*Interactive, *sessiontest.Port, *mockSessionClient, string) {
 	t.Helper()
 	path := newTreeTestSession(t, root, cwd, msgs)
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{
+	port := sessiontest.NewPort(t)
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{
 		Info:     session.Info{ID: "original", CWD: cwd, SessionPath: path, Run: session.RunStateIdle},
 		Seq:      1,
 		Messages: msgs,
 	}, nil).Once()
-	port.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
 	client := newMockSessionClient(t)
 	i := NewInteractive(InteractiveConfig{Port: port, Client: client, SessionsRoot: root})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -203,7 +203,7 @@ func newTreePortInteractive(t *testing.T, root, cwd string, msgs []provider.Mess
 
 func TestSessionTreeGateFailureDoesNotFlushOrOpenOverlay(t *testing.T) {
 	// No session file: the gate fails closed without reaching the client.
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := NewInteractive(InteractiveConfig{Port: port, Client: newMockSessionClient(t), SessionsRoot: t.TempDir()})
 	i.portInfo = session.Info{Run: session.RunStateIdle, CWD: "/workspace"}
 
@@ -266,8 +266,8 @@ func TestSecondEscapeFallsThroughToCancellationWhenTurnBecomesBusy(t *testing.T)
 	now := time.Unix(300, 0)
 	i.clock = func() time.Time { return now }
 	aborted := make(chan struct{})
-	port.EXPECT().SlideBackQueued(mock.Anything).Return(session.Input{}, session.ErrUnknownRequest).Once()
-	port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(aborted); return nil }).Once()
+	port.MockQueuePort.EXPECT().SlideBackQueued(mock.Anything).Return(session.Input{}, session.ErrUnknownRequest).Once()
+	port.MockTurnPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(aborted); return nil }).Once()
 
 	if done := i.handleKey(context.Background(), tui.Key{Kind: tui.KeyEsc}); done {
 		t.Fatal("first Escape exited")
@@ -319,7 +319,7 @@ func TestSecondEscapeStillConsumesFailClosedTreeGate(t *testing.T) {
 
 func TestForkCommandsOnEmptyTranscriptReportError(t *testing.T) {
 	for _, command := range []string{"/fork", "/session fork"} {
-		i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t)})
+		i := NewInteractive(InteractiveConfig{Port: sessiontest.NewPort(t)})
 		i.runSlash(context.Background(), command)
 		if i.statusErr != "fork: transcript is empty; nothing to fork from" {
 			t.Fatalf("%s status = %q", command, i.statusErr)

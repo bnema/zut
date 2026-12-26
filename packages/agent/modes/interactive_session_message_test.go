@@ -7,7 +7,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/daemonproto"
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -28,7 +28,7 @@ func sessionChipMessage(body string) provider.Message {
 // The session publishes this note right after the event that says why the turn
 // stopped; both must stay visible.
 func TestHeldSessionMessageNoteKeepsStopReason(t *testing.T) {
-	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{}, InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}})
+	i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{}, InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}})
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.statusErr = "stopped a repetitive loop after 3 identical attempts"
@@ -46,7 +46,7 @@ func TestSlidingInChipShowsSessionMessages(t *testing.T) {
 		From:      &session.Sender{SessionID: "0123abcd", Title: "Cold start", CWD: "/tmp/zut"},
 	}
 	term := &alertTestTerminal{}
-	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{
+	i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{
 		Info:  session.Info{Run: session.RunStateRunning},
 		Queue: []session.QueuedInput{{Input: input}},
 	}, InteractiveConfig{Theme: tui.Dark, Terminal: term})
@@ -76,9 +76,9 @@ func TestSessionMessageRendersLiveAndAfterAttach(t *testing.T) {
 		i.mu.Unlock()
 		return stripANSIBytes(strings.Join(rows, "\n"))
 	}
-	live := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{}, InteractiveConfig{Theme: tui.Dark})
+	live := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{}, InteractiveConfig{Theme: tui.Dark})
 	live.handleSessionEvent(context.Background(), session.Event{Kind: session.EvAgent, Seq: 2, Agent: ev})
-	attached := newQueuePortInteractive(t, sessionmocks.NewMockPort(t),
+	attached := newQueuePortInteractive(t, sessiontest.NewPort(t),
 		session.Snapshot{Messages: []provider.Message{msg}}, InteractiveConfig{Theme: tui.Dark})
 	got := render(live)
 	assert.Contains(t, got, "⇄ Cold start · zut")
@@ -90,6 +90,6 @@ func TestSessionMessageRendersLiveAndAfterAttach(t *testing.T) {
 func TestSessionMessagesAreNotUserPrompts(t *testing.T) {
 	msgs := []provider.Message{sessionChipMessage("merged in main")}
 	assert.Empty(t, buildForkTargets(msgs))
-	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{Messages: msgs}, InteractiveConfig{})
+	i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{Messages: msgs}, InteractiveConfig{})
 	assert.Empty(t, i.inputHistory())
 }

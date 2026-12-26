@@ -20,12 +20,18 @@ type Config struct {
 	Log io.Writer
 }
 
+// Port is what a bot needs of a session: its state and its turns.
+type Port interface {
+	session.StatePort
+	session.TurnPort
+}
+
 // Runner is the protocol-agnostic bot engine. It forwards inbound messages
 // to a session Port (origin telegram), and sends each finished bot-originated
 // run's final assistant text back through the BotAdapter. Queueing and
 // turn execution belong to the session.
 type Runner struct {
-	port    session.Port
+	port    Port
 	adapter BotAdapter
 	cfg     Config
 
@@ -46,7 +52,7 @@ const replyQueueSize = 16
 type reply struct{ channel, text string }
 
 // NewRunner creates a Runner wired to the given adapter and session port.
-func NewRunner(adapter BotAdapter, port session.Port, cfg Config) *Runner {
+func NewRunner(adapter BotAdapter, port Port, cfg Config) *Runner {
 	if cfg.Log == nil {
 		cfg.Log = io.Discard
 	}

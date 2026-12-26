@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 )
 
 const launchFlags = "--api-key k --base-url http://x --insecure"
@@ -19,9 +19,9 @@ func ownedBy(t *testing.T, owner string) session.Handle {
 	m := newMockLaunchKeyOwner(t)
 	m.EXPECT().OwnsLaunchKey("openai").Return(owner == "openai").Once()
 	return struct {
-		*sessionmocks.MockHandle
+		*sessiontest.Handle
 		*mockLaunchKeyOwner
-	}{sessionmocks.NewMockHandle(t), m}
+	}{sessiontest.NewHandle(t), m}
 }
 
 func TestClearArgsKeepsLaunchKeyWithItsProvider(t *testing.T) {
@@ -57,10 +57,10 @@ func TestForkDropsLaunchKeyOfAnotherProvider(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, nil, 0o600))
 	d := New(nil)
 	h := struct {
-		*sessionmocks.MockHandle
+		*sessiontest.Handle
 		*mockLaunchKeyOwner
-	}{sessionmocks.NewMockHandle(t), newMockLaunchKeyOwner(t)}
-	h.MockHandle.EXPECT().Info().Return(session.Info{ID: "s1", Provider: "openai", SessionPath: path})
+	}{sessiontest.NewHandle(t), newMockLaunchKeyOwner(t)}
+	h.Handle.MockStatePort.EXPECT().Info().Return(session.Info{ID: "s1", Provider: "openai", SessionPath: path})
 	h.mockLaunchKeyOwner.EXPECT().OwnsLaunchKey("openai").Return(false).Once()
 	d.reg["s1"] = &entry{id: "s1", h: h, parentPath: normParentPath(path), spec: session.CreateSpec{Args: strings.Fields(launchFlags)}}
 

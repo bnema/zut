@@ -14,7 +14,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/internal/sessionindex"
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/tui"
 )
@@ -81,7 +81,7 @@ func newFinderActionInteractive(t *testing.T, root string, current string) *Inte
 	client := newMockSessionClient(t)
 	client.EXPECT().List(mock.Anything).Return(nil, nil).Maybe()
 	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, CWD: "/work/a", SessionsRoot: root,
-		Port: sessionmocks.NewMockPort(t), Client: client})
+		Port: sessiontest.NewPort(t), Client: client})
 	i.portInfo.SessionPath = current
 	i.finderDelay, i.finderRetryDelay = 0, 0
 	t.Cleanup(i.closeFinderIndex)
@@ -183,7 +183,7 @@ func TestFinderProtectsLiveSessionInPortMode(t *testing.T) {
 	path := writeFinderSession(t, root, "/work/a", "running elsewhere", "x")
 	client := newMockSessionClient(t)
 	client.EXPECT().List(mock.Anything).Return([]session.Info{{ID: "other", SessionPath: path}}, nil).Once()
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, Port: sessionmocks.NewMockPort(t), Client: client, CWD: "/work/a", SessionsRoot: root})
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, Port: sessiontest.NewPort(t), Client: client, CWD: "/work/a", SessionsRoot: root})
 	i.finderDelay, i.finderRetryDelay = 0, 0
 	t.Cleanup(i.closeFinderIndex)
 	t.Cleanup(i.closeFinder)
@@ -301,7 +301,7 @@ func TestFinderPortDeleteRelistsBeforeDeleting(t *testing.T) {
 	path := writeFinderSession(t, root, "/work/a", "idle at open", "x")
 	client := newMockSessionClient(t)
 	client.EXPECT().List(mock.Anything).Return(nil, nil).Once()
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, Port: sessionmocks.NewMockPort(t), Client: client, CWD: "/work/a", SessionsRoot: root})
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, Port: sessiontest.NewPort(t), Client: client, CWD: "/work/a", SessionsRoot: root})
 	i.finderDelay, i.finderRetryDelay = 0, 0
 	t.Cleanup(i.closeFinderIndex)
 	t.Cleanup(i.closeFinder)

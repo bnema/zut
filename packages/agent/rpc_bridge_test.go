@@ -14,7 +14,7 @@ import (
 	"github.com/bnema/zut/packages/agent/daemonclient"
 	"github.com/bnema/zut/packages/agent/extproto"
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/stretchr/testify/mock"
@@ -66,9 +66,9 @@ func TestRPCBridgeExtAlertIsJSONOnly(t *testing.T) {
 func TestRPCBridgePendingDeclineUsesStreamPort(t *testing.T) {
 	var out bytes.Buffer
 	b := offlineBridge(&out, session.Info{})
-	old := sessionmocks.NewMockPort(t)
+	old := sessiontest.NewPort(t)
 	answered := make(chan string, 1)
-	old.EXPECT().AnswerConfirmation(mock.Anything, "req1", core.ConfirmDecision{Allow: true}).RunAndReturn(func(context.Context, string, core.ConfirmDecision) error {
+	old.MockRequestPort.EXPECT().AnswerConfirmation(mock.Anything, "req1", core.ConfirmDecision{Allow: true}).RunAndReturn(func(context.Context, string, core.ConfirmDecision) error {
 		answered <- "req1"
 		return nil
 	}).Once()

@@ -17,7 +17,7 @@ const portHostTimeout = 10 * time.Second
 // PortHost adapts a session Port to the Bridge Host. It lets the bridge run
 // next to the session (in the daemon), independent of any attached client.
 type PortHost struct {
-	Port session.Port
+	Port bot.Port
 	// Subscription marks OAuth/subscription billing in /status.
 	Subscription bool
 	// Log receives bridge notices and errors; nil discards them.
@@ -60,7 +60,7 @@ func (h *PortHost) Notify(level, message string) {
 // or the session closes: prompts typed by the user are sent as "you: ...",
 // then the final assistant text. Runs started from Telegram only send the
 // reply (the user's own message is already in the chat).
-func (b *Bridge) Follow(ctx context.Context, port session.Port) error {
+func (b *Bridge) Follow(ctx context.Context, port session.StatePort) error {
 	return bot.WatchTurns(ctx, port, func(t bot.TurnResult) {
 		switch t.Origin {
 		case session.InputOriginTelegram:

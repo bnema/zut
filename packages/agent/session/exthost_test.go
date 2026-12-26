@@ -11,6 +11,7 @@ import (
 	"github.com/bnema/zut/packages/agent/extproto"
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -161,14 +162,14 @@ func TestExtensionRemovals(t *testing.T) {
 
 func TestExtensionDetachedDelegation(t *testing.T) {
 	c, ctx := extController(t, session.Deps{})
-	p := sessionmocks.NewMockPort(t)
+	p := sessiontest.NewPort(t)
 	require.NoError(t, session.SetExtensionTestPort(c, ctx, p))
 	completed := make(chan struct{})
-	p.EXPECT().Compact(mock.Anything).Return(nil).Once()
-	p.EXPECT().SetGoal(mock.Anything, session.GoalCommand{Op: "set", Objective: "ship the feature"}).Return(nil).Once()
-	p.EXPECT().SetGoal(mock.Anything, session.GoalCommand{Op: "pause"}).Return(nil).Once()
-	p.EXPECT().SetModel(mock.Anything, "provider", "model").Return(nil).Once()
-	p.EXPECT().SetModel(mock.Anything, "", "model-only").RunAndReturn(func(context.Context, string, string) error { close(completed); return nil }).Once()
+	p.MockTurnPort.EXPECT().Compact(mock.Anything).Return(nil).Once()
+	p.MockGoalPort.EXPECT().SetGoal(mock.Anything, session.GoalCommand{Op: "set", Objective: "ship the feature"}).Return(nil).Once()
+	p.MockGoalPort.EXPECT().SetGoal(mock.Anything, session.GoalCommand{Op: "pause"}).Return(nil).Once()
+	p.MockModelPort.EXPECT().SetModel(mock.Anything, "provider", "model").Return(nil).Once()
+	p.MockModelPort.EXPECT().SetModel(mock.Anything, "", "model-only").RunAndReturn(func(context.Context, string, string) error { close(completed); return nil }).Once()
 	h := c.ExtensionHooks()
 	h.SubmitSlash("/compact")
 	h.SubmitSlash("/goal ship the feature")
@@ -184,7 +185,7 @@ func TestExtensionDetachedDelegation(t *testing.T) {
 
 func TestExtensionDomainSaturation(t *testing.T) {
 	c, ctx := extController(t, session.Deps{})
-	p := sessionmocks.NewMockPort(t)
+	p := sessiontest.NewPort(t)
 	require.NoError(t, session.SetExtensionTestPort(c, ctx, p))
 	events, err := c.Subscribe(ctx, 0)
 	require.NoError(t, err)
@@ -192,7 +193,7 @@ func TestExtensionDomainSaturation(t *testing.T) {
 	release := make(chan struct{})
 	var ran atomic.Int32
 	all := make(chan struct{})
-	p.EXPECT().Compact(mock.Anything).RunAndReturn(func(context.Context) error {
+	p.MockTurnPort.EXPECT().Compact(mock.Anything).RunAndReturn(func(context.Context) error {
 		if ran.Add(1) == 65 {
 			close(all)
 		}
@@ -246,11 +247,11 @@ func TestExtensionShutdownCancelsRunningDomainOp(t *testing.T) {
 	defer cancel()
 	loopCtx, stop := context.WithCancel(ctx)
 	c := session.NewController(loopCtx, session.Deps{})
-	p := sessionmocks.NewMockPort(t)
+	p := sessiontest.NewPort(t)
 	require.NoError(t, session.SetExtensionTestPort(c, ctx, p))
 	started := make(chan struct{})
 	cancelled := make(chan struct{})
-	p.EXPECT().Compact(mock.Anything).RunAndReturn(func(opCtx context.Context) error {
+	p.MockTurnPort.EXPECT().Compact(mock.Anything).RunAndReturn(func(opCtx context.Context) error {
 		close(started)
 		<-opCtx.Done()
 		close(cancelled)

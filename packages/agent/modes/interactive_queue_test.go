@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -33,9 +33,9 @@ func TestQueuedMessageSummaryKeepsImageIndicatorWhenTextIsTruncated(t *testing.T
 }
 
 func TestBusySubmitQueuesClipboardImagePrompt(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	submitted := make(chan session.Input, 1)
-	port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error {
+	port.MockTurnPort.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error {
 		submitted <- in
 		return nil
 	}).Once()
@@ -60,8 +60,8 @@ func TestBusySubmitQueuesClipboardImagePrompt(t *testing.T) {
 
 func TestSlideBackRestoresQueuedImagesToEditor(t *testing.T) {
 	image := testClipboardImage("unused", "png-1").Image
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().SlideBackQueued(mock.Anything).Return(session.Input{Text: "inspect", Images: []provider.ImageBlock{image}}, nil).Once()
+	port := sessiontest.NewPort(t)
+	port.MockQueuePort.EXPECT().SlideBackQueued(mock.Anything).Return(session.Input{Text: "inspect", Images: []provider.ImageBlock{image}}, nil).Once()
 	i := newQueuePortInteractive(t, port, session.Snapshot{
 		Info:  session.Info{Run: session.RunStateRunning},
 		Queue: []session.QueuedInput{{Input: session.Input{Text: "inspect", Images: []provider.ImageBlock{image}}}},
@@ -82,7 +82,7 @@ func TestSlideBackRestoresQueuedImagesToEditor(t *testing.T) {
 // session TestSlideBackQueuedPreservesHostEventsAndFallsBackToAgent. The client
 // must not even ask the daemon when only host reports are queued.
 func TestSlideBackSkipsHostEvents(t *testing.T) {
-	port := sessionmocks.NewMockPort(t) // no SlideBackQueued expectation
+	port := sessiontest.NewPort(t) // no SlideBackQueued expectation
 	i := newQueuePortInteractive(t, port, session.Snapshot{
 		Info: session.Info{Run: session.RunStateRunning},
 		Queue: []session.QueuedInput{
@@ -108,8 +108,8 @@ func TestSlideBackParsesModifiedArrow(t *testing.T) {
 		"alt shift up": "\x1b[1;4A",
 	} {
 		t.Run(name, func(t *testing.T) {
-			port := sessionmocks.NewMockPort(t)
-			port.EXPECT().SlideBackQueued(mock.Anything).Return(session.Input{Text: "recover this draft"}, nil).Once()
+			port := sessiontest.NewPort(t)
+			port.MockQueuePort.EXPECT().SlideBackQueued(mock.Anything).Return(session.Input{Text: "recover this draft"}, nil).Once()
 			i := newQueuePortInteractive(t, port, session.Snapshot{
 				Info: session.Info{Run: session.RunStateRunning},
 				Queue: []session.QueuedInput{
@@ -142,10 +142,10 @@ func TestSlideBackParsesModifiedArrow(t *testing.T) {
 // (ErrUnknownRequest, session TestSlideBackQueuedPreservesHostEventsAndFallsBackToAgent);
 // Escape must still abort and keep the existing draft.
 func TestEscapeSkipsHostEvents(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().SlideBackQueued(mock.Anything).Return(session.Input{}, session.ErrUnknownRequest).Once()
+	port := sessiontest.NewPort(t)
+	port.MockQueuePort.EXPECT().SlideBackQueued(mock.Anything).Return(session.Input{}, session.ErrUnknownRequest).Once()
 	aborted := make(chan struct{})
-	port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(aborted); return nil }).Once()
+	port.MockTurnPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(aborted); return nil }).Once()
 	i := newQueuePortInteractive(t, port, session.Snapshot{
 		Info:  session.Info{Run: session.RunStateRunning},
 		Queue: []session.QueuedInput{{Input: session.Input{Text: "worker report", HostEvent: true}}},
@@ -169,7 +169,7 @@ func TestSlidingQueueHintOnlyForUserMessages(t *testing.T) {
 			queue = append(queue, session.QueuedInput{Input: session.Input{Text: "user draft"}})
 		}
 		term := &alertTestTerminal{}
-		i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{
+		i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{
 			Info:  session.Info{Run: session.RunStateRunning},
 			Queue: queue,
 		}, InteractiveConfig{Terminal: term, Theme: tui.Dark})
@@ -188,11 +188,11 @@ func TestSlidingQueueHintOnlyForUserMessages(t *testing.T) {
 // newQueuePortInteractive attaches cfg to port, hydrated from snap. It does
 // not start Run: tests drive keys directly and apply loop callbacks with
 // runLoopCall.
-func newQueuePortInteractive(t *testing.T, port *sessionmocks.MockPort, snap session.Snapshot, cfg InteractiveConfig) *Interactive {
+func newQueuePortInteractive(t *testing.T, port *sessiontest.Port, snap session.Snapshot, cfg InteractiveConfig) *Interactive {
 	t.Helper()
 	snap.Seq = 1
-	port.EXPECT().Snapshot(mock.Anything).Return(snap, nil).Once()
-	port.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(snap, nil).Once()
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
 	cfg.Port = port
 	i := NewInteractive(cfg)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -226,7 +226,7 @@ func recvInput(t *testing.T, ch <-chan session.Input) session.Input {
 // /session fork follows /fork onto the daemon path; the legacy gate needs a
 // local agent and would always refuse with "wait until ... queued messages".
 func TestPortSessionForkOpensForkPicker(t *testing.T) {
-	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{
+	i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{
 		Info:     session.Info{Run: session.RunStateIdle, SessionPath: "/session.jsonl"},
 		Messages: []provider.Message{{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "fork from here"}}}},
 	}, InteractiveConfig{})
@@ -240,7 +240,7 @@ func TestPortSessionForkOpensForkPicker(t *testing.T) {
 
 // Running background residents alone do not block /fork.
 func TestPortForkOpensWhileOnlyResidentsRun(t *testing.T) {
-	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{
+	i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{
 		Info:     session.Info{Run: session.RunStateRunning, Activity: session.Activity{Kind: session.ActivityKindWaitingResidents}, SessionPath: "/session.jsonl"},
 		Messages: []provider.Message{{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "fork from here"}}}},
 	}, InteractiveConfig{})

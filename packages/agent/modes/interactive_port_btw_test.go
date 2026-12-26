@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -24,14 +24,14 @@ func btwRendered(r *sessionsRun) string {
 
 func TestPortBtwRunsOnForkedSession(t *testing.T) {
 	client := newMockSessionClient(t)
-	fork := sessionmocks.NewMockPort(t)
+	fork := sessiontest.NewPort(t)
 	forkEvents := make(chan session.Event, 8)
 	released := make(chan struct{})
 	submitted := make(chan session.Input, 1)
 	client.EXPECT().Create(mock.Anything, btwForkSpec(2)).Return(session.Info{ID: "b1"}, nil).Once()
 	client.EXPECT().Attach(mock.Anything, session.ID("b1")).Return(fork, nil).Once()
-	fork.EXPECT().Subscribe(mock.Anything, mock.Anything).Return((<-chan session.Event)(forkEvents), nil).Once()
-	fork.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error {
+	fork.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).Return((<-chan session.Event)(forkEvents), nil).Once()
+	fork.MockTurnPort.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error {
 		submitted <- in
 		return nil
 	}).Once()
@@ -76,15 +76,15 @@ func TestPortBtwCreateErrorShowsNote(t *testing.T) {
 }
 
 // startPortBtwFork opens /btw on a mocked fork and waits until it is ready.
-func startPortBtwFork(t *testing.T) (*sessionsRun, *sessionmocks.MockPort, chan session.Event, chan struct{}) {
+func startPortBtwFork(t *testing.T) (*sessionsRun, *sessiontest.Port, chan session.Event, chan struct{}) {
 	t.Helper()
 	client := newMockSessionClient(t)
-	fork := sessionmocks.NewMockPort(t)
+	fork := sessiontest.NewPort(t)
 	forkEvents := make(chan session.Event, 8)
 	released := make(chan struct{})
 	client.EXPECT().Create(mock.Anything, btwForkSpec(1)).Return(session.Info{ID: "b1"}, nil).Once()
 	client.EXPECT().Attach(mock.Anything, session.ID("b1")).Return(fork, nil).Once()
-	fork.EXPECT().Subscribe(mock.Anything, mock.Anything).Return((<-chan session.Event)(forkEvents), nil).Once()
+	fork.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).Return((<-chan session.Event)(forkEvents), nil).Once()
 	client.EXPECT().Close(mock.Anything, session.ID("b1"), btwRemoteCloseReason).RunAndReturn(func(context.Context, session.ID, string) error {
 		close(released)
 		return nil
@@ -109,7 +109,7 @@ func btwConfirmPending(id string) session.Event {
 func TestPortBtwShowsForkConfirmationAndAnswersThroughFork(t *testing.T) {
 	r, fork, forkEvents, released := startPortBtwFork(t)
 	answered := make(chan core.ConfirmDecision, 1)
-	fork.EXPECT().AnswerConfirmation(mock.Anything, "c1", mock.Anything).RunAndReturn(func(_ context.Context, _ string, d core.ConfirmDecision) error {
+	fork.MockRequestPort.EXPECT().AnswerConfirmation(mock.Anything, "c1", mock.Anything).RunAndReturn(func(_ context.Context, _ string, d core.ConfirmDecision) error {
 		answered <- d
 		return nil
 	}).Once()
@@ -155,8 +155,8 @@ func TestPortBtwClosedForkRejectsStaleAnswer(t *testing.T) {
 	waitSignal(t, released, "Close(forked session)")
 	require.False(t, r.i.confirmDialog.Active())
 	// A late answer for the closed generation never reaches the fork port
-	// (the strict MockPort has no AnswerConfirmation expectation).
-	err := d.answerRemote(rem, generation, "c1", func(ctx context.Context, p session.Port) error {
+	// (the strict MockRequestPort has no AnswerConfirmation expectation).
+	err := d.answerRemote(rem, generation, "c1", func(ctx context.Context, p session.RequestPort) error {
 		return p.AnswerConfirmation(ctx, "c1", core.ConfirmDecision{Allow: true})
 	})
 	require.ErrorIs(t, err, errBtwStale)
@@ -164,13 +164,13 @@ func TestPortBtwClosedForkRejectsStaleAnswer(t *testing.T) {
 
 func TestPortBtwAnswerErrorRestoresPendingAndShowsNote(t *testing.T) {
 	r, fork, _, released := startPortBtwFork(t)
-	fork.EXPECT().AnswerConfirmation(mock.Anything, "c1", mock.Anything).Return(errors.New("answer failed")).Once()
+	fork.MockRequestPort.EXPECT().AnswerConfirmation(mock.Anything, "c1", mock.Anything).Return(errors.New("answer failed")).Once()
 	d := r.i.btwDialog
 	d.mu.Lock()
 	rem, generation := d.remote, d.generation
 	rem.pending = map[string]bool{btwPendingID(generation, "c1"): true}
 	d.mu.Unlock()
-	err := d.answerRemote(rem, generation, "c1", func(ctx context.Context, p session.Port) error {
+	err := d.answerRemote(rem, generation, "c1", func(ctx context.Context, p session.RequestPort) error {
 		return p.AnswerConfirmation(ctx, "c1", core.ConfirmDecision{Allow: true})
 	})
 	require.EqualError(t, err, "answer failed")

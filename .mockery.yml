@@ -13,7 +13,24 @@ packages:
       pkgname: sessionmocks
       filename: '{{.InterfaceName}}_mock.go'
     interfaces:
-      Port:
+      StatePort:
+      TurnPort:
+      QueuePort:
+      RequestPort:
+      ModelPort:
+      ProfilePort:
+      SettingsPort:
+      AdvisorPort:
+      GoalPort:
+      WorkspacePort:
+      ShellPort:
+      SkillPort:
+      ExtensionPort:
+      ResidentPort:
+      CredentialPort:
+      TitlePort:
+      SessionsPort:
+      LifecyclePort:
       Directory:
         configs:
           - dir: packages/agent/session/sessionmocks
@@ -24,7 +41,6 @@ packages:
             filename: directory_mock_test.go
             structname: mockDirectoryLocal
       Factory:
-      Handle:
       AgentBuilder:
         configs:
           - dir: packages/agent/session/sessionmocks

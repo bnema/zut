@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 )
@@ -87,9 +87,9 @@ func TestReplacedTranscriptSchedulesRepaint(t *testing.T) {
 	}
 	snapshot := session.Snapshot{Info: session.Info{ID: "s"}, Seq: 1, Messages: twoTurnTranscript()}
 
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().Snapshot(mock.Anything).Return(snapshot, nil).Once()
-	port.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
+	port := sessiontest.NewPort(t)
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(snapshot, nil).Once()
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
 	i := NewInteractive(InteractiveConfig{Port: port})
 	scheduler := newLatestFrameScheduler()
 	i.renderScheduler.Store(scheduler)

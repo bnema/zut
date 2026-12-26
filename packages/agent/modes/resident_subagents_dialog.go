@@ -25,7 +25,7 @@ type residentSubagentsDialog struct {
 	notify func()
 
 	active bool
-	port   session.Port
+	port   session.ResidentPort
 	rows   []subagents.ResidentSnapshot
 	// rowsOffset is the absolute index of rows[0]. It differs from offset
 	// while a fetch for a moved window is in flight.
@@ -55,7 +55,7 @@ func newResidentSubagentsDialog(lock sync.Locker, notify func()) *residentSubage
 	return &residentSubagentsDialog{lock: lock, notify: notify}
 }
 
-func (d *residentSubagentsDialog) Open(port session.Port) {
+func (d *residentSubagentsDialog) Open(port session.ResidentPort) {
 	d.stop()
 	d.active, d.port, d.selected, d.offset, d.total, d.err = true, port, 0, 0, 0, nil
 	d.rows, d.rowsOffset, d.loaded, d.limit = nil, 0, false, residentDialogInitialLimit

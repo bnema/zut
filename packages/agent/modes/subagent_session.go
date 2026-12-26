@@ -20,7 +20,7 @@ import (
 // stream a child's in-flight text.
 type residentChildSession struct {
 	mu                  sync.Mutex
-	port                session.Port
+	port                session.ResidentPort
 	childID             string
 	summary             session.ResidentSummary
 	hasSummary          bool
@@ -48,7 +48,7 @@ type residentChildSession struct {
 // residentHistoryTimeout bounds one daemon page read.
 const residentHistoryTimeout = 10 * time.Second
 
-func newResidentChildSession(port session.Port, childID string, theme tui.Theme) *residentChildSession {
+func newResidentChildSession(port session.ResidentPort, childID string, theme tui.Theme) *residentChildSession {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &residentChildSession{port: port, childID: childID, view: tui.View{Theme: theme, ExpandAll: true}, composer: tui.NewEditor("follow-up > "), loadCtx: ctx, cancelLoad: cancel}
 }

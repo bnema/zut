@@ -84,21 +84,21 @@ func waitAdvisorStatus(t *testing.T, i *Interactive, done func(ok, errText strin
 func TestAdvisorSlashSetModelAndToggle(t *testing.T) {
 	i, port := newPortProfileInteractive(t, profileInfo(0, nil))
 	spec := "anthropic/claude-opus-4-7:high"
-	port.EXPECT().SetAdvisor(mock.Anything, session.AdvisorChange{Model: &spec}).
+	port.MockAdvisorPort.EXPECT().SetAdvisor(mock.Anything, session.AdvisorChange{Model: &spec}).
 		Return(session.AdvisorStatus{Enabled: true, Model: spec, Mode: "auto"}, nil).Once()
 	i.runSlash(context.Background(), "/advisor "+spec)
 	ok, _ := waitAdvisorStatus(t, i, func(ok, _ string) bool { return ok != "" })
 	require.Equal(t, "advisor on · "+spec+" · mode auto", ok)
 
 	on := true
-	port.EXPECT().SetAdvisor(mock.Anything, session.AdvisorChange{Enabled: &on}).
+	port.MockAdvisorPort.EXPECT().SetAdvisor(mock.Anything, session.AdvisorChange{Enabled: &on}).
 		Return(session.AdvisorStatus{}, session.ErrBusy).Once()
 	i.runSlash(context.Background(), "/advisor on")
 	_, errText := waitAdvisorStatus(t, i, func(_, e string) bool { return e != "" })
 	require.Contains(t, errText, "while a turn is running")
 
 	off := false
-	port.EXPECT().SetAdvisor(mock.Anything, session.AdvisorChange{Enabled: &off}).
+	port.MockAdvisorPort.EXPECT().SetAdvisor(mock.Anything, session.AdvisorChange{Enabled: &off}).
 		Return(session.AdvisorStatus{}, context.DeadlineExceeded).Once()
 	i.mu.Lock()
 	i.statusOK, i.statusErr = "", ""
@@ -115,7 +115,7 @@ func TestAdvisorSlashDoesNotCancelTurn(t *testing.T) {
 func TestAdvisorSlashOldDaemon(t *testing.T) {
 	i, port := newPortProfileInteractive(t, profileInfo(0, nil))
 	on := true
-	port.EXPECT().SetAdvisor(mock.Anything, session.AdvisorChange{Enabled: &on}).
+	port.MockAdvisorPort.EXPECT().SetAdvisor(mock.Anything, session.AdvisorChange{Enabled: &on}).
 		Return(session.AdvisorStatus{}, errors.New(`unsupported port method "set_advisor"; run "zut daemon restart"`)).Once()
 	i.runSlash(context.Background(), "/advisor on")
 	_, errText := waitAdvisorStatus(t, i, func(_, e string) bool { return e != "" })

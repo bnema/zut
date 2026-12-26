@@ -12,7 +12,7 @@ import (
 	"github.com/bnema/zut/packages/agent/daemonproto"
 	"github.com/bnema/zut/packages/agent/extproto"
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	toolspkg "github.com/bnema/zut/packages/agent/tools"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
@@ -84,9 +84,9 @@ func TestInteractiveExtensionAlertUsesTerminalPolicy(t *testing.T) {
 // the daemon's turn events through handleSessionEvent.
 func newPortAlertInteractive(t *testing.T, term *alertTestTerminal) (*Interactive, context.Context) {
 	t.Helper()
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "alert", Run: session.RunStateIdle}, Seq: 1}, nil).Once()
-	port.EXPECT().Subscribe(mock.Anything, uint64(0x1)).Return(make(chan session.Event), nil).Once()
+	port := sessiontest.NewPort(t)
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "alert", Run: session.RunStateIdle}, Seq: 1}, nil).Once()
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(0x1)).Return(make(chan session.Event), nil).Once()
 	i := NewInteractive(InteractiveConfig{Port: port, Terminal: term})
 	i.rend = tui.NewRenderer(io.Discard)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -292,9 +292,9 @@ func TestConfirmationAlertsAtEnqueue(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		for _, side := range []bool{false, true} {
 			term := &alertTestTerminal{}
-			i := NewInteractive(InteractiveConfig{Terminal: term, TerminalAlertsEnabled: &enabled, Port: sessionmocks.NewMockPort(t)})
+			i := NewInteractive(InteractiveConfig{Terminal: term, TerminalAlertsEnabled: &enabled, Port: sessiontest.NewPort(t)})
 			d := i.btwDialog
-			rem := &btwRemote{port: sessionmocks.NewMockPort(t), turn: 0}
+			rem := &btwRemote{port: sessiontest.NewPort(t), turn: 0}
 			if side {
 				d.mu.Lock()
 				d.active, d.generation, d.remote = true, 1, rem
@@ -358,7 +358,7 @@ func TestLoginActionAlertDeduplicated(t *testing.T) {
 func TestLoadedGoalsDoNotAlert(t *testing.T) {
 	for _, status := range []core.GoalStatus{core.GoalBlocked, core.GoalPaused} {
 		term := &alertTestTerminal{}
-		i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{
+		i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{
 			Info: session.Info{Goal: &session.GoalSummary{Status: string(status)}},
 		}, InteractiveConfig{Terminal: term})
 		require.Equal(t, status, i.goalStatus)
@@ -371,7 +371,7 @@ func TestLoadedGoalsDoNotAlert(t *testing.T) {
 func TestBtwGoalUpdateDoesNotAlertMainSession(t *testing.T) {
 	for _, status := range []core.GoalStatus{core.GoalBlocked, core.GoalPaused} {
 		term := &alertTestTerminal{}
-		i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t), Terminal: term, CWD: t.TempDir(), Theme: tui.Dark})
+		i := NewInteractive(InteractiveConfig{Port: sessiontest.NewPort(t), Terminal: term, CWD: t.TempDir(), Theme: tui.Dark})
 		i.goalStatus = core.GoalActive
 		fork := openBtwFork(t, i.btwDialog, "update goal", i.invalidate)
 		fork.echoToolTurn(core.ToolResult{Details: toolspkg.GoalUpdate{Status: status, Reason: "needs help"}})

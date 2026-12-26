@@ -312,7 +312,7 @@ func (i *Interactive) QueuedInputs() []session.QueuedInput {
 // sequence, so no event is missed or applied twice. A busy session can expire
 // that sequence while a large snapshot is on its way; a fresh one is then
 // fetched. ctx bounds the calls, streamCtx the returned stream.
-func openPortStream(ctx, streamCtx context.Context, port session.Port) (session.Snapshot, <-chan session.Event, context.CancelFunc, error) {
+func openPortStream(ctx, streamCtx context.Context, port session.StatePort) (session.Snapshot, <-chan session.Event, context.CancelFunc, error) {
 	const attempts = 3
 	for attempt := 1; ; attempt++ {
 		snap, err := port.Snapshot(ctx)

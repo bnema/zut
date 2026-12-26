@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -95,9 +95,9 @@ func TestInfoScrollsWithTranscript(t *testing.T) {
 func newSessionInfoPortInteractive(t *testing.T, info session.Info, msgs []provider.Message) *Interactive {
 	t.Helper()
 	info.Run = session.RunStateIdle
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: info, Seq: 1, Messages: msgs}, nil).Once()
-	port.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
+	port := sessiontest.NewPort(t)
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: info, Seq: 1, Messages: msgs}, nil).Once()
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
 	i := NewInteractive(InteractiveConfig{Port: port})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

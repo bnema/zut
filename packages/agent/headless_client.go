@@ -362,7 +362,7 @@ func pumpHeadless(ctx context.Context, events <-chan session.Event, w *headlessW
 
 // writePublishedModelWarning prints the model warning the session has already
 // published. Failures are ignored: the caller already has an error to report.
-func writePublishedModelWarning(ctx context.Context, port session.Port, warnings io.Writer) {
+func writePublishedModelWarning(ctx context.Context, port session.StatePort, warnings io.Writer) {
 	ctx, cancel := context.WithTimeout(ctx, headlessShutdownTimeout)
 	defer cancel()
 	snap, err := port.Snapshot(ctx)
@@ -378,7 +378,7 @@ func writePublishedModelWarning(ctx context.Context, port session.Port, warnings
 // questions and rescue pickers get an empty answer (the tool or rescue then
 // fails, as without an interactive terminal), confirmations are allowed
 // because headless runs never ask (no-yolo has no effect).
-func declineHeadlessPending(port session.Port) func(session.PendingRequest) {
+func declineHeadlessPending(port session.RequestPort) func(session.PendingRequest) {
 	return func(p session.PendingRequest) {
 		ctx, cancel := context.WithTimeout(context.Background(), headlessShutdownTimeout)
 		defer cancel()

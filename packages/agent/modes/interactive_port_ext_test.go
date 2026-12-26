@@ -9,7 +9,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/extproto"
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -42,12 +42,12 @@ func waitStatusErr(t *testing.T, i *Interactive, want string) {
 
 // A catalogued extension command typed in the editor reaches the session.
 func TestInteractivePortExtensionCommandRouted(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 4)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: extCatalogInfo(session.ExtensionCommand{Name: "deploy", Description: "ship"})}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: extCatalogInfo(session.ExtensionCommand{Name: "deploy", Description: "ship"})}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 	called := make(chan struct{})
-	port.EXPECT().InvokeExtensionCommand(mock.Anything, "deploy", "prod now").RunAndReturn(func(context.Context, string, string) error { close(called); return nil }).Once()
+	port.MockExtensionPort.EXPECT().InvokeExtensionCommand(mock.Anything, "deploy", "prod now").RunAndReturn(func(context.Context, string, string) error { close(called); return nil }).Once()
 	r, term := startPortKeys(t, port)
 	loopBarrier(t, r.i)
 	require.Len(t, r.i.SessionInfo().ExtensionCommands, 1)
@@ -57,9 +57,9 @@ func TestInteractivePortExtensionCommandRouted(t *testing.T) {
 
 // The runSlash path routes the same way and surfaces RPC errors.
 func TestRunSlashExtensionCommandErrorToStatus(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: extCatalogInfo(session.ExtensionCommand{Name: "deploy"})}, InteractiveConfig{})
-	port.EXPECT().InvokeExtensionCommand(mock.Anything, "deploy", "").Return(errors.New("boom")).Once()
+	port.MockExtensionPort.EXPECT().InvokeExtensionCommand(mock.Anything, "deploy", "").Return(errors.New("boom")).Once()
 	i.runSlash(context.Background(), "/deploy")
 	waitStatusErr(t, i, "extension /deploy: boom")
 }
@@ -68,14 +68,14 @@ func TestRunSlashExtensionCommandErrorToStatus(t *testing.T) {
 // may have registered after the last Info); the session's refusal becomes
 // the unknown-command status on both slash paths.
 func TestUnknownCommandWithCatalogAsksSession(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: extCatalogInfo(session.ExtensionCommand{Name: "deploy"})}, InteractiveConfig{})
 	unknown := errors.New("zut daemon: unknown extension command: nope")
-	port.EXPECT().InvokeExtensionCommand(mock.Anything, "nope", "").Return(unknown).Once()
+	port.MockExtensionPort.EXPECT().InvokeExtensionCommand(mock.Anything, "nope", "").Return(unknown).Once()
 	i.runSlash(context.Background(), "/nope")
 	waitStatusErr(t, i, "unknown command /nope — type /help to see the list")
 
-	port.EXPECT().InvokeExtensionCommand(mock.Anything, "nope", "arg").Return(unknown).Once()
+	port.MockExtensionPort.EXPECT().InvokeExtensionCommand(mock.Anything, "nope", "arg").Return(unknown).Once()
 	i.mu.Lock()
 	i.statusErr = ""
 	i.ed.SetValue("/nope arg")
@@ -85,7 +85,7 @@ func TestUnknownCommandWithCatalogAsksSession(t *testing.T) {
 
 	// A late-registered command runs even though the catalog lacks it.
 	called := make(chan struct{})
-	port.EXPECT().InvokeExtensionCommand(mock.Anything, "late", "").RunAndReturn(func(context.Context, string, string) error { close(called); return nil }).Once()
+	port.MockExtensionPort.EXPECT().InvokeExtensionCommand(mock.Anything, "late", "").RunAndReturn(func(context.Context, string, string) error { close(called); return nil }).Once()
 	i.runSlash(context.Background(), "/late")
 	waitSignal(t, called, "InvokeExtensionCommand(late)")
 }
@@ -93,24 +93,24 @@ func TestUnknownCommandWithCatalogAsksSession(t *testing.T) {
 // An older daemon sends no catalog: the client still tries the RPC and maps
 // the session's unknown-command refusal to the usual status line.
 func TestOldDaemonWithoutCatalogTriesRPC(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1"}}, InteractiveConfig{})
-	port.EXPECT().InvokeExtensionCommand(mock.Anything, "nope", "x").Return(errors.New("zut daemon: unknown extension command: nope")).Once()
+	port.MockExtensionPort.EXPECT().InvokeExtensionCommand(mock.Anything, "nope", "x").Return(errors.New("zut daemon: unknown extension command: nope")).Once()
 	i.runSlash(context.Background(), "/nope x")
 	waitStatusErr(t, i, "unknown command /nope — type /help to see the list")
 
 	called := make(chan struct{})
-	port.EXPECT().InvokeExtensionCommand(mock.Anything, "legacy", "").RunAndReturn(func(context.Context, string, string) error { close(called); return nil }).Once()
+	port.MockExtensionPort.EXPECT().InvokeExtensionCommand(mock.Anything, "legacy", "").RunAndReturn(func(context.Context, string, string) error { close(called); return nil }).Once()
 	i.runSlash(context.Background(), "/legacy")
 	waitSignal(t, called, "InvokeExtensionCommand(legacy)")
-	port.EXPECT().InvokeExtensionCommand(mock.Anything, "legacy", "retry").Return(errors.New("timeout")).Once()
+	port.MockExtensionPort.EXPECT().InvokeExtensionCommand(mock.Anything, "legacy", "retry").Return(errors.New("timeout")).Once()
 	i.runSlash(context.Background(), "/legacy retry")
 	waitStatusErr(t, i, "extension /legacy: timeout")
 }
 
 // Completion lists the session catalog and follows InfoEvent replacements.
 func TestSlashCompletionUsesSessionCatalog(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: extCatalogInfo(session.ExtensionCommand{Name: "deploy", Description: "ship"})}, InteractiveConfig{})
 	i.mu.Lock()
 	i.refreshSuggesterLocked("/dep")
@@ -127,11 +127,11 @@ func openTestPanel(i *Interactive) {
 
 // Keys typed into a focused panel are forwarded through the session.
 func TestExtensionPanelKeyForwarded(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1"}}, InteractiveConfig{})
 	openTestPanel(i)
 	sent := make(chan extproto.PanelKeyFromHost, 2)
-	port.EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", mock.Anything).RunAndReturn(func(_ context.Context, _, _ string, k extproto.PanelKeyFromHost) error {
+	port.MockExtensionPort.EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", mock.Anything).RunAndReturn(func(_ context.Context, _, _ string, k extproto.PanelKeyFromHost) error {
 		sent <- k
 		return nil
 	}).Twice()
@@ -156,11 +156,11 @@ func receivePanelKey(t *testing.T, sent <-chan extproto.PanelKeyFromHost) extpro
 // Escape asks the session to close the panel; the panel stays until the
 // session publishes the close.
 func TestExtensionPanelEscapeSendsClose(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1"}}, InteractiveConfig{})
 	openTestPanel(i)
 	sent := make(chan struct{})
-	port.EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", extproto.PanelKeyFromHost{Type: "panel_close", PanelID: "todos"}).
+	port.MockExtensionPort.EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", extproto.PanelKeyFromHost{Type: "panel_close", PanelID: "todos"}).
 		RunAndReturn(func(context.Context, string, string, extproto.PanelKeyFromHost) error { close(sent); return nil }).Once()
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyEsc})
 	waitSignal(t, sent, "ExtensionPanelInput(panel_close)")
@@ -171,10 +171,10 @@ func TestExtensionPanelEscapeSendsClose(t *testing.T) {
 
 // A failed close RPC still closes the panel locally and reports the error.
 func TestExtensionPanelCloseFailureClosesLocally(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1"}}, InteractiveConfig{})
 	openTestPanel(i)
-	port.EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", extproto.PanelKeyFromHost{Type: "panel_close", PanelID: "todos"}).Return(errors.New("gone")).Once()
+	port.MockExtensionPort.EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", extproto.PanelKeyFromHost{Type: "panel_close", PanelID: "todos"}).Return(errors.New("gone")).Once()
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyCtrlC})
 	runLoopCall(t, i)
 	require.False(t, i.extPanel.Active())
@@ -184,7 +184,7 @@ func TestExtensionPanelCloseFailureClosesLocally(t *testing.T) {
 // Panel keys reach the session in typing order: the second send waits for
 // the first to finish even while the first is blocked.
 func TestExtensionPanelKeysKeepOrder(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1"}}, InteractiveConfig{})
 	openTestPanel(i)
 	firstStarted, releaseFirst, firstDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -192,14 +192,14 @@ func TestExtensionPanelKeysKeepOrder(t *testing.T) {
 	release := sync.OnceFunc(func() { close(releaseFirst) })
 	t.Cleanup(release)
 	var overtook bool
-	port.EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", extproto.PanelKeyFromHost{Type: "panel_key", PanelID: "todos", Key: "rune", Text: "a"}).
+	port.MockExtensionPort.EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", extproto.PanelKeyFromHost{Type: "panel_key", PanelID: "todos", Key: "rune", Text: "a"}).
 		RunAndReturn(func(context.Context, string, string, extproto.PanelKeyFromHost) error {
 			close(firstStarted)
 			<-releaseFirst
 			close(firstDone)
 			return nil
 		}).Once()
-	port.EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", extproto.PanelKeyFromHost{Type: "panel_key", PanelID: "todos", Key: "rune", Text: "b"}).
+	port.MockExtensionPort.EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", extproto.PanelKeyFromHost{Type: "panel_key", PanelID: "todos", Key: "rune", Text: "b"}).
 		RunAndReturn(func(context.Context, string, string, extproto.PanelKeyFromHost) error {
 			select {
 			case <-firstDone:
@@ -229,7 +229,7 @@ func TestExtensionPanelKeysKeepOrder(t *testing.T) {
 
 func TestExtensionInsertSubmitPreservesDraft(t *testing.T) {
 	ctx := context.Background()
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: extCatalogInfo()}, InteractiveConfig{})
 	i.ed.SetValue("draft")
 	insert := func(submit bool) {
@@ -239,7 +239,7 @@ func TestExtensionInsertSubmitPreservesDraft(t *testing.T) {
 	require.Equal(t, "draft/cd /x", i.ed.Value())
 	i.ed.SetValue("draft")
 	called := make(chan struct{})
-	port.EXPECT().ChangeCWD(mock.Anything, "/x").RunAndReturn(func(context.Context, string) error {
+	port.MockWorkspacePort.EXPECT().ChangeCWD(mock.Anything, "/x").RunAndReturn(func(context.Context, string) error {
 		close(called)
 		return nil
 	}).Once()
@@ -252,12 +252,12 @@ func TestExtensionSlashPreservesRawArgs(t *testing.T) {
 	ctx := context.Background()
 	for _, source := range []string{"typed", "extension"} {
 		t.Run(source, func(t *testing.T) {
-			port := sessionmocks.NewMockPort(t)
+			port := sessiontest.NewPort(t)
 			i := newQueuePortInteractive(t, port, session.Snapshot{Info: extCatalogInfo()}, InteractiveConfig{})
 			const args = "  first  second\nthird\n"
 			const text = "/deploy\n" + args
 			called := make(chan struct{})
-			port.EXPECT().InvokeExtensionCommand(mock.Anything, "deploy", args).RunAndReturn(func(context.Context, string, string) error {
+			port.MockExtensionPort.EXPECT().InvokeExtensionCommand(mock.Anything, "deploy", args).RunAndReturn(func(context.Context, string, string) error {
 				close(called)
 				return nil
 			}).Once()
@@ -276,7 +276,7 @@ func TestExtensionSlashPreservesRawArgs(t *testing.T) {
 // Running residents keep the session busy, but Abort does not stop them, so a
 // turn-cancelling command runs at once instead of parking.
 func TestCancellingSlashRunsWhileOnlyResidentsRun(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	client := newMockSessionClient(t)
 	info := session.Info{ID: "s1", Run: session.RunStateRunning, Activity: session.Activity{Kind: session.ActivityKindWaitingResidents}}
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: info}, InteractiveConfig{Client: client})
@@ -293,9 +293,9 @@ func TestCancellingSlashRunsWhileOnlyResidentsRun(t *testing.T) {
 // A failed Abort leaves the turn running; the parked command is dropped and
 // reported instead of firing later.
 func TestCancellingSlashDroppedWhenAbortFails(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}}, InteractiveConfig{Client: newMockSessionClient(t)})
-	port.EXPECT().Abort(mock.Anything).Return(errors.New("boom")).Once()
+	port.MockTurnPort.EXPECT().Abort(mock.Anything).Return(errors.New("boom")).Once()
 	i.runSlash(context.Background(), "/clear")
 	require.Len(t, i.pendingSlashes, 1)
 	runLoopCall(t, i)
@@ -307,14 +307,14 @@ func TestCancellingSlashDroppedWhenAbortFails(t *testing.T) {
 // (with its own successful Abort) still runs. With nothing left to drop, the
 // error is still shown.
 func TestFailedAbortKeepsLaterParkedSlash(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}}, InteractiveConfig{Client: newMockSessionClient(t)})
 	first, release := make(chan struct{}), make(chan struct{})
-	port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(first); <-release; return errors.New("boom") }).Once()
+	port.MockTurnPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(first); <-release; return errors.New("boom") }).Once()
 	i.runSlash(context.Background(), "/clear")
 	waitSignal(t, first, "first Abort")
 	second := make(chan struct{})
-	port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(second); return nil }).Once()
+	port.MockTurnPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(second); return nil }).Once()
 	i.runSlash(context.Background(), "/compact")
 	waitSignal(t, second, "second Abort")
 	close(release)
@@ -325,7 +325,7 @@ func TestFailedAbortKeepsLaterParkedSlash(t *testing.T) {
 	// Esc empties the queue; a later failure then only reports.
 	handled, _ := i.handleGlobalKey(context.Background(), tui.Key{Kind: tui.KeyEsc})
 	require.True(t, handled)
-	port.EXPECT().Abort(mock.Anything).Return(errors.New("late")).Once()
+	port.MockTurnPort.EXPECT().Abort(mock.Anything).Return(errors.New("late")).Once()
 	i.runSlash(context.Background(), "/model")
 	i.handleGlobalKey(context.Background(), tui.Key{Kind: tui.KeyEsc})
 	runLoopCall(t, i)
@@ -334,10 +334,10 @@ func TestFailedAbortKeepsLaterParkedSlash(t *testing.T) {
 
 // Typing the same command twice while it is parked runs it once on idle.
 func TestCancellingSlashParkedOnce(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}}, InteractiveConfig{Client: newMockSessionClient(t)})
 	aborted := make(chan struct{}, 2)
-	port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { aborted <- struct{}{}; return nil }).Twice()
+	port.MockTurnPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { aborted <- struct{}{}; return nil }).Twice()
 	i.runSlash(context.Background(), "/clear")
 	i.runSlash(context.Background(), "/clear")
 	require.Len(t, i.pendingSlashes, 1)
@@ -352,10 +352,10 @@ func TestCancellingSlashParkedOnce(t *testing.T) {
 
 // Esc discards a parked command without touching the running turn.
 func TestEscDiscardsParkedSlash(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}}, InteractiveConfig{Client: newMockSessionClient(t)})
 	aborted := make(chan struct{})
-	port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(aborted); return nil }).Once()
+	port.MockTurnPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(aborted); return nil }).Once()
 	i.runSlash(context.Background(), "/clear")
 	waitSignal(t, aborted, "Abort")
 	handled, done := i.handleGlobalKey(context.Background(), tui.Key{Kind: tui.KeyEsc})
@@ -370,11 +370,11 @@ func TestCancellingSlashWaitsForSessionIdle(t *testing.T) {
 	ctx := context.Background()
 	for _, source := range []string{"typed", "autocomplete", "switched"} {
 		t.Run(source, func(t *testing.T) {
-			port := sessionmocks.NewMockPort(t)
+			port := sessiontest.NewPort(t)
 			client := newMockSessionClient(t)
 			i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}}, InteractiveConfig{Client: client})
 			aborted := make(chan struct{})
-			port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
+			port.MockTurnPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
 				close(aborted)
 				return nil
 			}).Once()
@@ -397,9 +397,9 @@ func TestCancellingSlashWaitsForSessionIdle(t *testing.T) {
 			require.Len(t, i.pendingSlashes, 1)
 
 			if source == "switched" {
-				next := sessionmocks.NewMockPort(t)
+				next := sessiontest.NewPort(t)
 				snap := session.Snapshot{Seq: 2, Info: session.Info{ID: "s2", Run: session.RunStateIdle}}
-				next.EXPECT().Snapshot(mock.Anything).Return(snap, nil).Once()
+				next.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(snap, nil).Once()
 				expectPortSubscribe(next, make(chan session.Event), nil)
 				require.NoError(t, i.SwitchSession(ctx, "s2", next))
 				i.handleSessionEvent(ctx, session.Event{Kind: session.EvInfo, Data: session.InfoEvent{Info: snap.Info}})

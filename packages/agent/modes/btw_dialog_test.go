@@ -11,7 +11,7 @@ import (
 	"github.com/mattn/go-runewidth"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -21,7 +21,7 @@ import (
 
 // btwFork is the mocked forked daemon session behind a /btw dialog.
 type btwFork struct {
-	port      *sessionmocks.MockPort
+	port      *sessiontest.Port
 	events    chan session.Event
 	submitted chan session.Input
 	released  chan struct{}
@@ -35,7 +35,7 @@ func openBtwFork(t *testing.T, d *btwDialog, seed string, invalidate func()) *bt
 	t.Helper()
 	client := newMockSessionClient(t)
 	f := &btwFork{
-		port:      sessionmocks.NewMockPort(t),
+		port:      sessiontest.NewPort(t),
 		events:    make(chan session.Event, 16),
 		submitted: make(chan session.Input, 1),
 		released:  make(chan struct{}),
@@ -44,9 +44,9 @@ func openBtwFork(t *testing.T, d *btwDialog, seed string, invalidate func()) *bt
 	spec := session.CreateSpec{CWD: "/w", Headless: true, NoAdvisor: true}
 	client.EXPECT().Create(mock.Anything, spec).Return(session.Info{ID: "b1"}, nil).Once()
 	client.EXPECT().Attach(mock.Anything, session.ID("b1")).Return(f.port, nil).Once()
-	f.port.EXPECT().Subscribe(mock.Anything, mock.Anything).Return((<-chan session.Event)(f.events), nil).Once()
+	f.port.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).Return((<-chan session.Event)(f.events), nil).Once()
 	if seed != "" {
-		f.port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error {
+		f.port.MockTurnPort.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error {
 			f.submitted <- in
 			return nil
 		}).Once()
@@ -517,14 +517,14 @@ func TestBtwDialogIgnoresCallbacksFromPreviousGeneration(t *testing.T) {
 }
 
 func TestBtwForkConfirmationTakesPriorityAndAnswersThroughFork(t *testing.T) {
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessiontest.NewPort(t)})
 	d := i.btwDialog
 	mainResp := make(chan core.ConfirmDecision, 1)
 	i.confirmDialog.Enqueue(&confirmRequest{toolName: "main", resp: mainResp})
 	i.confirmDialog.Blur()
 	fork := openBtwFork(t, d, "use the echo tool", i.invalidate)
 	answered := make(chan core.ConfirmDecision, 1)
-	fork.port.EXPECT().AnswerConfirmation(mock.Anything, "c1", mock.Anything).RunAndReturn(func(_ context.Context, _ string, dec core.ConfirmDecision) error {
+	fork.port.MockRequestPort.EXPECT().AnswerConfirmation(mock.Anything, "c1", mock.Anything).RunAndReturn(func(_ context.Context, _ string, dec core.ConfirmDecision) error {
 		answered <- dec
 		return nil
 	}).Once()

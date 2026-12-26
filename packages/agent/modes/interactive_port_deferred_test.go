@@ -6,17 +6,17 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
-func startDeferredPort(t *testing.T, deferred []session.DeferredAction) (*sessionmocks.MockPort, *portRun) {
+func startDeferredPort(t *testing.T, deferred []session.DeferredAction) (*sessiontest.Port, *portRun) {
 	t.Helper()
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 8)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}, Seq: 1, Deferred: deferred}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}, Seq: 1, Deferred: deferred}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 	return port, startPortInteractive(t, port, nil)
 }
@@ -28,9 +28,9 @@ func twoDeferred() []session.DeferredAction {
 	}
 }
 
-func expectResolve(port *sessionmocks.MockPort, id, action string) chan struct{} {
+func expectResolve(port *sessiontest.Port, id, action string) chan struct{} {
 	called := make(chan struct{}, 1)
-	port.EXPECT().ResolveDeferred(mock.Anything, id, action).RunAndReturn(func(context.Context, string, string) error {
+	port.MockRequestPort.EXPECT().ResolveDeferred(mock.Anything, id, action).RunAndReturn(func(context.Context, string, string) error {
 		called <- struct{}{}
 		return nil
 	}).Once()

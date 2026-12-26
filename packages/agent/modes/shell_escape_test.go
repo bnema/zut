@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -15,11 +15,11 @@ import (
 )
 
 // newPortShellInteractive attaches an idle daemon session for shell escapes.
-func newPortShellInteractive(t *testing.T) (*Interactive, *sessionmocks.MockPort) {
+func newPortShellInteractive(t *testing.T) (*Interactive, *sessiontest.Port) {
 	t.Helper()
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "shell", Run: session.RunStateIdle}, Seq: 1}, nil).Once()
-	port.EXPECT().Subscribe(mock.Anything, uint64(0x1)).Return(make(chan session.Event), nil).Once()
+	port := sessiontest.NewPort(t)
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "shell", Run: session.RunStateIdle}, Seq: 1}, nil).Once()
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(0x1)).Return(make(chan session.Event), nil).Once()
 	i := NewInteractive(InteractiveConfig{Port: port, CWD: t.TempDir()})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -39,7 +39,7 @@ func shellContext(i *Interactive) {
 
 func TestShellEscapeStreamsDaemonOutput(t *testing.T) {
 	i, port := newPortShellInteractive(t)
-	port.EXPECT().RunShell(mock.Anything, "echo hi").Return(session.ShellResult{}, nil).Once()
+	port.MockShellPort.EXPECT().RunShell(mock.Anything, "echo hi").Return(session.ShellResult{}, nil).Once()
 	i.startShellEscape(t.Context(), "echo hi")
 	runLoopCall(t, i)
 	require.Equal(t, "shell command finished", i.statusOK)
@@ -60,7 +60,7 @@ func TestShellEscapeStreamsDaemonOutput(t *testing.T) {
 
 func TestShellEscapeFailsClosedOnOldDaemon(t *testing.T) {
 	i, port := newPortShellInteractive(t)
-	port.EXPECT().RunShell(mock.Anything, "echo hi").Return(session.ShellResult{}, session.ErrUnknownRequest).Once()
+	port.MockShellPort.EXPECT().RunShell(mock.Anything, "echo hi").Return(session.ShellResult{}, session.ErrUnknownRequest).Once()
 	i.startShellEscape(t.Context(), "echo hi")
 	runLoopCall(t, i)
 	require.False(t, i.shellRunning)
@@ -70,10 +70,10 @@ func TestShellEscapeFailsClosedOnOldDaemon(t *testing.T) {
 
 func TestShellEscapeDropsCompletionAfterSessionSwitch(t *testing.T) {
 	i, port := newPortShellInteractive(t)
-	port.EXPECT().RunShell(mock.Anything, "echo hi").Return(session.ShellResult{}, session.ErrBusy).Once()
+	port.MockShellPort.EXPECT().RunShell(mock.Anything, "echo hi").Return(session.ShellResult{}, session.ErrBusy).Once()
 	i.startShellEscape(t.Context(), "echo hi")
-	next := sessionmocks.NewMockPort(t)
-	next.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "next", Run: session.RunStateIdle}}, nil).Once()
+	next := sessiontest.NewPort(t)
+	next.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "next", Run: session.RunStateIdle}}, nil).Once()
 	expectPortSubscribe(next, make(chan session.Event), nil)
 	require.NoError(t, i.SwitchSession(t.Context(), "next", next))
 	shellChunk(i, "ignored")
@@ -85,7 +85,7 @@ func TestShellEscapeDropsCompletionAfterSessionSwitch(t *testing.T) {
 
 func TestShellEscapeDoesNotDrainUntilSessionIdle(t *testing.T) {
 	i, port := newPortShellInteractive(t)
-	port.EXPECT().RunShell(mock.Anything, "echo hi").Return(session.ShellResult{}, nil).Once()
+	port.MockShellPort.EXPECT().RunShell(mock.Anything, "echo hi").Return(session.ShellResult{}, nil).Once()
 	i.startShellEscape(t.Context(), "echo hi")
 	runLoopCall(t, i)
 	info := func(run session.RunState) {
@@ -93,7 +93,7 @@ func TestShellEscapeDoesNotDrainUntilSessionIdle(t *testing.T) {
 	}
 	info(session.RunStateRunning)
 	aborted := make(chan struct{})
-	port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(aborted); return nil }).Once()
+	port.MockTurnPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error { close(aborted); return nil }).Once()
 	compacted := make(chan struct{})
 	i.runSlash(t.Context(), "/compact")
 	waitSignal(t, aborted, "Abort")
@@ -101,7 +101,7 @@ func TestShellEscapeDoesNotDrainUntilSessionIdle(t *testing.T) {
 	require.False(t, i.shellRunning)
 	require.True(t, i.busy)
 	require.Len(t, i.pendingSlashes, 1)
-	port.EXPECT().Compact(mock.Anything).RunAndReturn(func(context.Context) error { close(compacted); return nil }).Once()
+	port.MockTurnPort.EXPECT().Compact(mock.Anything).RunAndReturn(func(context.Context) error { close(compacted); return nil }).Once()
 	info(session.RunStateIdle)
 	waitSignal(t, compacted, "Compact after idle")
 }
@@ -136,7 +136,7 @@ func TestShellEscapeCommand(t *testing.T) {
 func TestShellEscapeEscCancelsRunShell(t *testing.T) {
 	i, port := newPortShellInteractive(t)
 	entered, cancelled := make(chan struct{}), make(chan struct{})
-	port.EXPECT().RunShell(mock.Anything, "sleep 100").RunAndReturn(func(ctx context.Context, _ string) (session.ShellResult, error) {
+	port.MockShellPort.EXPECT().RunShell(mock.Anything, "sleep 100").RunAndReturn(func(ctx context.Context, _ string) (session.ShellResult, error) {
 		close(entered)
 		<-ctx.Done()
 		close(cancelled)
@@ -157,7 +157,7 @@ func TestShellEscapeEscCancelsRunShell(t *testing.T) {
 	i.mu.Lock()
 	require.False(t, i.shellRunning)
 	i.mu.Unlock()
-	port.AssertNotCalled(t, "SlideBackQueued", mock.Anything)
+	port.MockQueuePort.AssertNotCalled(t, "SlideBackQueued", mock.Anything)
 }
 
 func TestShellEscapeFinishesAfterResnapshot(t *testing.T) {
@@ -165,7 +165,7 @@ func TestShellEscapeFinishesAfterResnapshot(t *testing.T) {
 		t.Run(order, func(t *testing.T) {
 			i, port := newPortShellInteractive(t)
 			release := make(chan struct{})
-			port.EXPECT().RunShell(mock.Anything, "echo hi").RunAndReturn(func(ctx context.Context, _ string) (session.ShellResult, error) {
+			port.MockShellPort.EXPECT().RunShell(mock.Anything, "echo hi").RunAndReturn(func(ctx context.Context, _ string) (session.ShellResult, error) {
 				select {
 				case <-release:
 					return session.ShellResult{}, nil
@@ -174,7 +174,7 @@ func TestShellEscapeFinishesAfterResnapshot(t *testing.T) {
 				}
 			}).Once()
 			snap := session.Snapshot{Seq: 3, Info: session.Info{ID: "shell", Run: session.RunStateIdle}, Messages: []provider.Message{{Role: provider.RoleUser, Meta: map[string]string{session.ShellEscapeMetaKey: "true"}}}}
-			port.EXPECT().Snapshot(mock.Anything).Return(snap, nil).Once()
+			port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(snap, nil).Once()
 			i.startShellEscape(t.Context(), "echo hi")
 			reply := func() { close(release); runLoopCall(t, i) }
 			hydrate := func() {

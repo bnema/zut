@@ -12,6 +12,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/agent/subagents"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -40,8 +41,8 @@ func TestResidentSubagentsDialogShowsUsageMetadata(t *testing.T) {
 	for index := range rows {
 		rows[index] = subagents.ResidentSnapshot{ID: fmt.Sprintf("usage-child-%d", index), State: subagents.ResidentIdle, Profile: "reviewer", Provider: "openai-codex", Model: "gpt-test", Usage: usage, ContextUsed: 207_000, ContextMax: 272_000, Subscription: true}
 	}
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().ResidentList(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, offset, limit int) ([]subagents.ResidentSnapshot, int, error) {
+	port := sessiontest.NewPort(t)
+	port.MockResidentPort.EXPECT().ResidentList(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, offset, limit int) ([]subagents.ResidentSnapshot, int, error) {
 		end := min(len(rows), offset+limit)
 		if offset >= end {
 			return nil, len(rows), nil
@@ -133,9 +134,9 @@ func openResidentDialog(t *testing.T, dialog *residentSubagentsDialog, port sess
 }
 
 func TestResidentSubagentsDialogListsFromPortAndSelects(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	rows := []subagents.ResidentSnapshot{{ID: "first", State: subagents.ResidentRunning, Model: "m"}, {ID: "second", State: subagents.ResidentIdle, Model: "m"}}
-	port.EXPECT().ResidentList(mock.Anything, 0, residentDialogInitialLimit).Return(rows, 2, nil).Once()
+	port.MockResidentPort.EXPECT().ResidentList(mock.Anything, 0, residentDialogInitialLimit).Return(rows, 2, nil).Once()
 	dialog, loaded := newTestResidentDialog()
 	openResidentDialog(t, dialog, port, loaded)
 	dialog.lock.Lock()
@@ -147,8 +148,8 @@ func TestResidentSubagentsDialogListsFromPortAndSelects(t *testing.T) {
 }
 
 func TestResidentSubagentsDialogShowsPortError(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().ResidentList(mock.Anything, mock.Anything, mock.Anything).Return(nil, 0, errors.New("daemon gone")).Once()
+	port := sessiontest.NewPort(t)
+	port.MockResidentPort.EXPECT().ResidentList(mock.Anything, mock.Anything, mock.Anything).Return(nil, 0, errors.New("daemon gone")).Once()
 	dialog, loaded := newTestResidentDialog()
 	openResidentDialog(t, dialog, port, loaded)
 	plain := strings.Join(plainResidentIndicatorLines(renderDialog(dialog, 100, 2*residentDialogInitialLimit+3)), "\n")
@@ -160,7 +161,7 @@ func TestResidentSubagentsDialogShowsPortError(t *testing.T) {
 // Render must never call the port: it shows "Loading" until the async fetch
 // lands, and steady renders reuse the cached window.
 func TestResidentSubagentsDialogRenderReadsCacheOnly(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessionmocks.NewMockResidentPort(t)
 	release := make(chan struct{})
 	port.EXPECT().ResidentList(mock.Anything, 0, 3).RunAndReturn(func(context.Context, int, int) ([]subagents.ResidentSnapshot, int, error) {
 		<-release
@@ -205,7 +206,7 @@ func (l *signalLocker) Unlock() {
 // either to discard (stale generation) or to apply; the test waits for that
 // unlock before inspecting, so the check cannot pass vacuously.
 func TestResidentSubagentsDialogCloseDiscardsInFlightFetch(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessionmocks.NewMockResidentPort(t)
 	started, release := make(chan struct{}), make(chan struct{})
 	port.EXPECT().ResidentList(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(context.Context, int, int) ([]subagents.ResidentSnapshot, int, error) {
 		close(started)
@@ -244,9 +245,9 @@ func TestResidentSubagentsDialogCloseDiscardsInFlightFetch(t *testing.T) {
 }
 
 func TestResidentSubagentsDialogInvalidateRefetches(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().ResidentList(mock.Anything, 0, residentDialogInitialLimit).Return(nil, 0, nil).Once()
-	port.EXPECT().ResidentList(mock.Anything, 0, residentDialogInitialLimit).Return([]subagents.ResidentSnapshot{{ID: "new"}}, 1, nil).Once()
+	port := sessiontest.NewPort(t)
+	port.MockResidentPort.EXPECT().ResidentList(mock.Anything, 0, residentDialogInitialLimit).Return(nil, 0, nil).Once()
+	port.MockResidentPort.EXPECT().ResidentList(mock.Anything, 0, residentDialogInitialLimit).Return([]subagents.ResidentSnapshot{{ID: "new"}}, 1, nil).Once()
 	dialog, loaded := newTestResidentDialog()
 	openResidentDialog(t, dialog, port, loaded)
 	dialog.lock.Lock()
@@ -263,7 +264,7 @@ func TestResidentSubagentsDialogInvalidateRefetches(t *testing.T) {
 // While the next window is in flight the cached rows still belong to the old
 // window; Enter must resolve against them, never misindex into them.
 func TestResidentSubagentsDialogEnterDuringPagingFetch(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessionmocks.NewMockResidentPort(t)
 	rows := []subagents.ResidentSnapshot{{ID: "a"}, {ID: "b"}, {ID: "c"}}
 	port.EXPECT().ResidentList(mock.Anything, 0, 2).Return(rows[:2], 3, nil).Once()
 	release := make(chan struct{})

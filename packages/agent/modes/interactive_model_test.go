@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
@@ -46,14 +46,14 @@ func TestReasoningSelectorOnlyOffersOffForUnsupportedModel(t *testing.T) {
 // Ctrl+R asks the daemon for the next level; the level shown is the one the
 // daemon reports back (session TestSetReasoningPersistsAndUpdatesAgent).
 func TestCtrlRCyclesCurrentModelReasoningLevels(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	info := session.Info{Run: session.RunStateIdle, Provider: "openai", Model: "gpt-5.6-sol", Reasoning: "high"}
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: info}, InteractiveConfig{Theme: tui.Dark})
 	i.rend = nil
 
 	for _, want := range []string{"xhigh", "max", ""} {
 		called := make(chan struct{})
-		port.EXPECT().SetReasoning(mock.Anything, want).RunAndReturn(func(context.Context, string) error {
+		port.MockModelPort.EXPECT().SetReasoning(mock.Anything, want).RunAndReturn(func(context.Context, string) error {
 			close(called)
 			return nil
 		}).Once()
@@ -75,7 +75,7 @@ func TestCtrlRCyclesCurrentModelReasoningLevels(t *testing.T) {
 func TestCtrlRReportsUnsupportedCurrentModel(t *testing.T) {
 	// The port mock fails the test if Ctrl+R sends SetReasoning.
 	info := session.Info{Run: session.RunStateIdle, Provider: "google", Model: "gemini-2.0-flash", Reasoning: "high"}
-	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{Info: info}, InteractiveConfig{Theme: tui.Dark})
+	i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{Info: info}, InteractiveConfig{Theme: tui.Dark})
 	i.rend = nil
 
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyCtrlR})
@@ -88,9 +88,9 @@ func TestCtrlRReportsUnsupportedCurrentModel(t *testing.T) {
 }
 
 func TestReasoningCommandOpensDirectSelector(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	called := make(chan struct{})
-	port.EXPECT().SetReasoning(mock.Anything, "xhigh").RunAndReturn(func(context.Context, string) error {
+	port.MockModelPort.EXPECT().SetReasoning(mock.Anything, "xhigh").RunAndReturn(func(context.Context, string) error {
 		close(called)
 		return nil
 	}).Once()

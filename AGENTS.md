@@ -199,5 +199,11 @@ internal/ndjson and internal/detach packages, and new cutover test files,
 use only Mockery v3 generated doubles (testify template, `.EXPECT()`,
 `RunAndReturn`). No handwritten fake/stub/spy types or test-swapped function
 fields. Existing doubles elsewhere remain unchanged. testify is test-only.
+
+Keep ports small: one interface per concern, one file per interface, one
+generated mock per interface. `session.Port` and `session.Handle` only compose
+those ports and have no mock of their own. Take the smallest port that the code
+needs; when a test needs a whole port, use `sessiontest`.
+
 Run `make mocks` after interface changes; commit the generated output.
 Verify with `make mocks-check && make fakes-check`.

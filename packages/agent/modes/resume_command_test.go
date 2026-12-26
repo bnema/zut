@@ -12,7 +12,7 @@ import (
 	"github.com/bnema/zut/packages/agent"
 	"github.com/bnema/zut/packages/agent/modes"
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/stretchr/testify/mock"
@@ -55,10 +55,10 @@ func TestPrintedResumeCommandResolvesTranscript(t *testing.T) {
 	const daemonID = "abcdefghijkl"
 	require.NoError(t, stored.AddDaemonID(daemonID))
 	require.NoError(t, stored.AppendMessage(provider.Message{Role: provider.RoleUser, Content: []provider.Content{provider.TextBlock{Text: "saved"}}}))
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: daemonID, SessionPath: stored.Path}}, nil).Once()
+	port := sessiontest.NewPort(t)
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: daemonID, SessionPath: stored.Path}}, nil).Once()
 	events := make(chan session.Event)
-	port.EXPECT().Subscribe(mock.Anything, mock.Anything).Return((<-chan session.Event)(events), nil).Once()
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).Return((<-chan session.Event)(events), nil).Once()
 	client := modes.NewResumeTestClient(t)
 	client.EXPECT().Close(mock.Anything, session.ID(daemonID), "user_exit").RunAndReturn(func(context.Context, session.ID, string) error { return stored.Close() }).Once()
 	term := &resumeTerminal{input: strings.NewReader("\x03q")}

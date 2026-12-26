@@ -14,12 +14,13 @@ import (
 	"github.com/bnema/zut/packages/agent/daemon"
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
 type cliTestSession struct {
-	h      *sessionmocks.MockHandle
+	h      *sessiontest.Handle
 	mu     sync.Mutex
 	info   session.Info
 	done   chan struct{}
@@ -28,13 +29,13 @@ type cliTestSession struct {
 }
 
 func newCLITestSession(t *testing.T, info session.Info) *cliTestSession {
-	s := &cliTestSession{h: sessionmocks.NewMockHandle(t), info: info, done: make(chan struct{}), closed: make(chan string, 1)}
-	s.h.EXPECT().Info().RunAndReturn(func() session.Info { s.mu.Lock(); defer s.mu.Unlock(); return s.info }).Maybe()
-	s.h.EXPECT().Done().Return(s.done).Maybe()
-	s.h.EXPECT().CloseReason().Return("user_exit").Maybe()
-	s.h.EXPECT().Idle().Return(true).Maybe()
-	s.h.EXPECT().SetAttach(mock.Anything, mock.Anything, mock.Anything).Maybe()
-	s.h.EXPECT().Subscribe(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, _ uint64) (<-chan session.Event, error) {
+	s := &cliTestSession{h: sessiontest.NewHandle(t), info: info, done: make(chan struct{}), closed: make(chan string, 1)}
+	s.h.MockStatePort.EXPECT().Info().RunAndReturn(func() session.Info { s.mu.Lock(); defer s.mu.Unlock(); return s.info }).Maybe()
+	s.h.MockLifecyclePort.EXPECT().Done().Return(s.done).Maybe()
+	s.h.MockLifecyclePort.EXPECT().CloseReason().Return("user_exit").Maybe()
+	s.h.MockLifecyclePort.EXPECT().Idle().Return(true).Maybe()
+	s.h.MockLifecyclePort.EXPECT().SetAttach(mock.Anything, mock.Anything, mock.Anything).Maybe()
+	s.h.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, _ uint64) (<-chan session.Event, error) {
 		ch := make(chan session.Event)
 		go func() {
 			select {
@@ -45,7 +46,7 @@ func newCLITestSession(t *testing.T, info session.Info) *cliTestSession {
 		}()
 		return ch, nil
 	}).Maybe()
-	s.h.EXPECT().Close(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, reason string) error {
+	s.h.MockLifecyclePort.EXPECT().Close(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, reason string) error {
 		s.once.Do(func() { close(s.done); s.closed <- reason })
 		return nil
 	}).Maybe()

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -63,7 +63,7 @@ func TestResumeResolvesDaemonOwnerWithoutPicker(t *testing.T) {
 			var port session.Port
 			if scenario == "self" {
 				// No expectations: any call, including Subscribe, fails the test.
-				port = sessionmocks.NewMockPort(t)
+				port = sessiontest.NewPort(t)
 				i.port = port
 			} else {
 				port = targetPort(t, owner)

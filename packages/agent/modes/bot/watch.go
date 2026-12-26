@@ -25,7 +25,7 @@ type TurnResult struct {
 // WatchTurns follows port events from its current sequence and calls onTurn
 // each time the session goes from running to idle. It resubscribes after a
 // dropped subscription and returns when ctx ends or the session closes.
-func WatchTurns(ctx context.Context, port session.Port, onTurn func(TurnResult)) error {
+func WatchTurns(ctx context.Context, port session.StatePort, onTurn func(TurnResult)) error {
 	snap, err := port.Snapshot(ctx)
 	if err != nil {
 		return err

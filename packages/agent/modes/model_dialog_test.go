@@ -2,6 +2,7 @@ package modes
 
 import (
 	"context"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"strings"
 	"testing"
 
@@ -9,7 +10,6 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 )
@@ -82,9 +82,9 @@ func TestModelDialogReasoningNavigationAppliesToInteractive(t *testing.T) {
 		view:          pickerView(provider.Model{Provider: "openai-codex", ID: "gpt-5.6-luna", Reasoning: true}),
 		reasoning:     "high",
 	}
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	called := make(chan struct{})
-	port.EXPECT().SetReasoning(mock.Anything, "xhigh").RunAndReturn(func(context.Context, string) error {
+	port.MockModelPort.EXPECT().SetReasoning(mock.Anything, "xhigh").RunAndReturn(func(context.Context, string) error {
 		close(called)
 		return nil
 	}).Once()

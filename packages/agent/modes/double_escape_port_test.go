@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -27,11 +27,11 @@ func TestPortDoubleEscapeRestoresEditableDraft(t *testing.T) {
 	path := file.Path
 	require.NoError(t, file.Close())
 	client := newMockSessionClient(t)
-	oldPort, nextPort := sessionmocks.NewMockPort(t), sessionmocks.NewMockPort(t)
+	oldPort, nextPort := sessiontest.NewPort(t), sessiontest.NewPort(t)
 	client.EXPECT().Create(mock.Anything, session.CreateSpec{CWD: cwd, Fork: &session.ForkSpec{ParentPath: path, UpToMessage: 2, Hidden: true}}).Return(session.Info{ID: "branch"}, nil).Once()
 	client.EXPECT().Attach(mock.Anything, session.ID("branch")).Return(nextPort, nil).Once()
-	nextPort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "branch", CWD: cwd, Run: session.RunStateIdle}, Messages: msgs[:2]}, nil).Once()
-	nextPort.EXPECT().Subscribe(mock.Anything, mock.Anything).Return(make(chan session.Event), nil).Once()
+	nextPort.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "branch", CWD: cwd, Run: session.RunStateIdle}, Messages: msgs[:2]}, nil).Once()
+	nextPort.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).Return(make(chan session.Event), nil).Once()
 	i := NewInteractive(InteractiveConfig{Port: oldPort, Client: client, SessionsRoot: root})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -76,7 +76,7 @@ func TestPortDoubleEscapeRestoresEditableDraft(t *testing.T) {
 	require.False(t, i.sessionLoading)
 	i.ed.SetValue("edited draft")
 	submitted := make(chan session.Input, 1)
-	nextPort.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error { submitted <- in; return nil }).Once()
+	nextPort.MockTurnPort.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error { submitted <- in; return nil }).Once()
 	i.handleKey(ctx, tui.Key{Kind: tui.KeyEnter})
 	select {
 	case in := <-submitted:
@@ -87,7 +87,7 @@ func TestPortDoubleEscapeRestoresEditableDraft(t *testing.T) {
 }
 
 func TestPortSessionTreeGatesUseDaemonState(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	client := newMockSessionClient(t)
 	i := NewInteractive(InteractiveConfig{Port: port, Client: client, CWD: t.TempDir(), SessionsRoot: t.TempDir()})
 	i.portInfo = session.Info{Run: session.RunStateIdle, SessionPath: "/session.jsonl"}
@@ -109,7 +109,7 @@ func TestPortSessionTreeGatesUseDaemonState(t *testing.T) {
 }
 
 func TestPortTreeSwitchFailureDoesNotRestoreDraft(t *testing.T) {
-	i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t)})
+	i := NewInteractive(InteractiveConfig{Port: sessiontest.NewPort(t)})
 	i.sessionID = "original"
 	i.sessionLoading = true
 	i.ed.SetValue("existing draft")
@@ -124,7 +124,7 @@ func TestPortTreeCheckoutBlocksSlashSuggestionAndReleasesStaleGate(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	client := newMockSessionClient(t)
-	oldPort := sessionmocks.NewMockPort(t)
+	oldPort := sessiontest.NewPort(t)
 	i := NewInteractive(InteractiveConfig{Port: oldPort, Client: client})
 	i.runCtx = ctx
 	i.sessionID = "original"
@@ -185,7 +185,7 @@ func TestPortTreeUnknownParentKeepsSessionAndDraft(t *testing.T) {
 	require.NoError(t, file.Close())
 	client := newMockSessionClient(t)
 	client.EXPECT().Create(mock.Anything, session.CreateSpec{CWD: cwd, Fork: &session.ForkSpec{ParentPath: path, UpToMessage: 0, Hidden: true}}).Return(session.Info{}, session.ErrForkParentNotFound).Once()
-	i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t), Client: client, SessionsRoot: root})
+	i := NewInteractive(InteractiveConfig{Port: sessiontest.NewPort(t), Client: client, SessionsRoot: root})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	i.runCtx = ctx
@@ -226,7 +226,7 @@ func TestPortHistoricalTreeCarriesOriginalParentIdentity(t *testing.T) {
 		require.Equal(t, 1, spec.Fork.UpToMessage)
 		return session.Info{}, session.ErrForkParentNotFound
 	}).Once()
-	i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t), Client: client, SessionsRoot: root, CWD: cwd})
+	i := NewInteractive(InteractiveConfig{Port: sessiontest.NewPort(t), Client: client, SessionsRoot: root, CWD: cwd})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	i.runCtx = ctx
@@ -257,7 +257,7 @@ func TestCtrlCDuringDaemonCheckout(t *testing.T) {
 			defer cancel()
 			client := newMockSessionClient(t)
 			detached := false
-			i := NewInteractive(InteractiveConfig{Port: sessionmocks.NewMockPort(t), Client: client, Detach: func() { detached = true }})
+			i := NewInteractive(InteractiveConfig{Port: sessiontest.NewPort(t), Client: client, Detach: func() { detached = true }})
 			i.runCtx = ctx
 			i.sessionID = "original"
 			entered, release := make(chan struct{}), make(chan struct{})

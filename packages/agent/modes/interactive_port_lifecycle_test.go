@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -29,9 +29,9 @@ func startLifecycle(t *testing.T, client SessionClient) *lifecycleRun {
 
 func startLifecyclePath(t *testing.T, client SessionClient, path string) *lifecycleRun {
 	t.Helper()
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 4)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", SessionPath: path, Run: session.RunStateIdle}}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", SessionPath: path, Run: session.RunStateIdle}}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 	term := &keyTerminal{in: make(chan byte, 64)}
 	r := &lifecycleRun{term: term, done: make(chan error, 1), detach: make(chan struct{}, 4)}

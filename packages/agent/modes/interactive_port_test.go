@@ -12,6 +12,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/stretchr/testify/mock"
@@ -24,8 +25,8 @@ func portUserMessage(text string) provider.Message {
 
 // expectPortSubscribe makes Subscribe return a test-owned channel and
 // records the afterSeq it was called with.
-func expectPortSubscribe(port *sessionmocks.MockPort, events chan session.Event, after *uint64) {
-	port.EXPECT().Subscribe(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, seq uint64) (<-chan session.Event, error) {
+func expectPortSubscribe(port *sessiontest.Port, events chan session.Event, after *uint64) {
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, seq uint64) (<-chan session.Event, error) {
 		if after != nil {
 			*after = seq
 		}
@@ -89,9 +90,9 @@ func (r *portRun) waitExit(t *testing.T) error {
 }
 
 func TestInteractivePortStreamingRender(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 16)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}, Seq: 3}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}, Seq: 3}, nil).Once()
 	var after uint64
 	expectPortSubscribe(port, events, &after)
 
@@ -116,7 +117,7 @@ func TestInteractivePortStreamingRender(t *testing.T) {
 }
 
 func TestInteractivePortHydratesMidTurn(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 4)
 	args := json.RawMessage(`{"path":"notes.txt"}`)
 	snap := session.Snapshot{
@@ -133,7 +134,7 @@ func TestInteractivePortHydratesMidTurn(t *testing.T) {
 			"ext": {"k": {Level: "info", Text: "extstatusline"}},
 		}},
 	}
-	port.EXPECT().Snapshot(mock.Anything).Return(snap, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(snap, nil).Once()
 	var after uint64
 	expectPortSubscribe(port, events, &after)
 
@@ -156,7 +157,7 @@ func TestInteractivePortHydratesMidTurn(t *testing.T) {
 }
 
 func TestInteractivePortHydratesPartialToolArgs(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 4)
 	snap := session.Snapshot{
 		Info: session.Info{ID: "s1", Run: session.RunStateRunning},
@@ -165,7 +166,7 @@ func TestInteractivePortHydratesPartialToolArgs(t *testing.T) {
 			{ID: "c1", Name: "bash", ArgsPartial: `{"command":"l`, State: "composing"},
 		}},
 	}
-	port.EXPECT().Snapshot(mock.Anything).Return(snap, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(snap, nil).Once()
 	expectPortSubscribe(port, events, nil)
 
 	r := startPortInteractive(t, port, nil)
@@ -185,12 +186,12 @@ func TestInteractivePortHydratesPartialToolArgs(t *testing.T) {
 }
 
 func TestInteractivePortResnapshotOnMessagesReplaced(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 4)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1"}, Seq: 1, Messages: []provider.Message{portUserMessage("oldtranscript")}}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1"}, Seq: 1, Messages: []provider.Message{portUserMessage("oldtranscript")}}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 	resnapped := make(chan struct{})
-	port.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(context.Context) (session.Snapshot, error) {
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(context.Context) (session.Snapshot, error) {
 		close(resnapped)
 		return session.Snapshot{Info: session.Info{ID: "s1"}, Seq: 5, Messages: []provider.Message{portUserMessage("compactedsummary")}}, nil
 	}).Once()
@@ -210,9 +211,9 @@ func TestInteractivePortResnapshotOnMessagesReplaced(t *testing.T) {
 // A session that keeps publishing while each snapshot is on its way must not
 // send the view into an endless series of snapshots.
 func TestInteractivePortResnapshotCatchesUpWithBusySession(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 64)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1"}, Seq: 1}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1"}, Seq: 1}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 	loop := make(chan func())
 	seq := uint64(2)
@@ -221,14 +222,14 @@ func TestInteractivePortResnapshotCatchesUpWithBusySession(t *testing.T) {
 		events <- session.Event{Seq: seq, Kind: session.EvNote, Data: session.NoteEvent{Note: session.Note{Level: "info", Text: text}}}
 	}
 	requested, applied := make(chan struct{}), make(chan struct{})
-	port.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(context.Context) (session.Snapshot, error) {
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(context.Context) (session.Snapshot, error) {
 		at := seq
 		note("firstwave")
 		close(requested)
 		<-applied // so this snapshot is outdated
 		return session.Snapshot{Info: session.Info{ID: "s1"}, Seq: at}, nil
 	}).Once()
-	port.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(context.Context) (session.Snapshot, error) {
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(context.Context) (session.Snapshot, error) {
 		at := seq
 		note("secondwave")
 		// Run the loop often enough that it would read an event left to it.
@@ -254,9 +255,9 @@ func TestInteractivePortResnapshotCatchesUpWithBusySession(t *testing.T) {
 func startHeldResnapshot(t *testing.T, second session.Snapshot) *Interactive {
 	t.Helper()
 	i, ctx := newPortAlertInteractive(t, &alertTestTerminal{})
-	port := i.port.(*sessionmocks.MockPort)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "alert"}, Seq: 2}, nil).Once()
-	port.EXPECT().Snapshot(mock.Anything).Return(second, nil).Once()
+	port := i.port.(*sessiontest.Port)
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "alert"}, Seq: 2}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(second, nil).Once()
 	i.handleSessionEvent(ctx, session.Event{Seq: 2, Kind: session.EvMessagesReplaced, Data: session.MessagesReplacedEvent{}})
 	// A refresh is pending already, so this one must not start another.
 	i.handleSessionEvent(ctx, session.Event{Seq: 3, Kind: session.EvMessagesReplaced, Data: session.MessagesReplacedEvent{}})
@@ -319,7 +320,7 @@ func TestInteractivePortCoveredTurnAlertsOnce(t *testing.T) {
 func TestInteractivePortRefreshKeepsTurnEnd(t *testing.T) {
 	i, ctx := newPortAlertInteractive(t, &alertTestTerminal{})
 	idle := session.Info{ID: "alert", Run: session.RunStateIdle}
-	i.port.(*sessionmocks.MockPort).EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: idle, Seq: 4}, nil).Once()
+	i.port.(*sessiontest.Port).MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: idle, Seq: 4}, nil).Once()
 	i.handleSessionEvent(ctx, session.Event{Seq: 2, Kind: session.EvInfo, Data: session.InfoEvent{Info: session.Info{ID: "alert", Run: session.RunStateRunning}}})
 	i.handleSessionEvent(ctx, session.Event{Seq: 3, Kind: session.EvMessagesReplaced, Data: session.MessagesReplacedEvent{}})
 	i.handleSessionEvent(ctx, session.Event{Seq: 4, Kind: session.EvAgent, Agent: core.EvTurnEnd{Stop: provider.StopEnd}})
@@ -329,8 +330,8 @@ func TestInteractivePortRefreshKeepsTurnEnd(t *testing.T) {
 
 func TestInteractivePortResnapshotRetriesForSkippedRequest(t *testing.T) {
 	i, ctx := newPortAlertInteractive(t, &alertTestTerminal{})
-	port := i.port.(*sessionmocks.MockPort)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{}, errors.New("lost")).Twice()
+	port := i.port.(*sessiontest.Port)
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{}, errors.New("lost")).Twice()
 	for seq := uint64(2); seq <= 3; seq++ {
 		i.handleSessionEvent(ctx, session.Event{Seq: seq, Kind: session.EvMessagesReplaced, Data: session.MessagesReplacedEvent{}})
 	}
@@ -361,7 +362,7 @@ func TestOpenPortStreamRetriesOnlyExpiredSnapshots(t *testing.T) {
 		"refused":        {subscribe: []error{refused}, want: refused},
 	} {
 		t.Run(name, func(t *testing.T) {
-			port := sessionmocks.NewMockPort(t)
+			port := sessionmocks.NewMockStatePort(t)
 			for n, err := range tc.subscribe {
 				seq := uint64(n + 1)
 				port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Seq: seq}, nil).Once()
@@ -380,7 +381,7 @@ func TestOpenPortStreamRetriesOnlyExpiredSnapshots(t *testing.T) {
 // The deadline of the calls bounds the subscribe, but not the stream.
 func TestOpenPortStreamDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		port := sessionmocks.NewMockPort(t)
+		port := sessionmocks.NewMockStatePort(t)
 		port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{}, nil).Twice()
 		var stream context.Context
 		port.EXPECT().Subscribe(mock.Anything, uint64(0)).RunAndReturn(func(ctx context.Context, _ uint64) (<-chan session.Event, error) {
@@ -408,9 +409,9 @@ func TestOpenPortStreamDeadline(t *testing.T) {
 }
 
 func TestInteractivePortDetachedByOtherExits(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 2)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1"}}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1"}}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 
 	r := startPortInteractive(t, port, nil)
@@ -424,14 +425,14 @@ func TestInteractivePortDetachedByOtherExits(t *testing.T) {
 }
 
 func TestInteractivePortSuccessorReattach(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 2)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1"}, Messages: []provider.Message{portUserMessage("beforeclear")}}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1"}, Messages: []provider.Message{portUserMessage("beforeclear")}}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 
-	successor := sessionmocks.NewMockPort(t)
+	successor := sessiontest.NewPort(t)
 	successorEvents := make(chan session.Event, 2)
-	successor.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s2"}, Seq: 9, Messages: []provider.Message{portUserMessage("freshsession")}}, nil).Once()
+	successor.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s2"}, Seq: 9, Messages: []provider.Message{portUserMessage("freshsession")}}, nil).Once()
 	var after uint64
 	expectPortSubscribe(successor, successorEvents, &after)
 
@@ -458,13 +459,13 @@ func TestInteractivePortSuccessorReattach(t *testing.T) {
 }
 
 func TestInteractivePortDropsEventsCoveredBySnapshot(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 8)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1"}, Seq: 1}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1"}, Seq: 1}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 	covered := portUserMessage("coveredmessage")
 	resnapped := make(chan struct{})
-	port.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(context.Context) (session.Snapshot, error) {
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(context.Context) (session.Snapshot, error) {
 		close(resnapped)
 		return session.Snapshot{Info: session.Info{ID: "s1"}, Seq: 3, Messages: []provider.Message{covered}}, nil
 	}).Once()
@@ -485,12 +486,12 @@ func TestInteractivePortDropsEventsCoveredBySnapshot(t *testing.T) {
 }
 
 func TestInteractivePortBlockingSnapshotKeepsLoopResponsive(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 8)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1"}, Seq: 1}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1"}, Seq: 1}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 	release := make(chan struct{})
-	port.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(ctx context.Context) (session.Snapshot, error) {
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(ctx context.Context) (session.Snapshot, error) {
 		select {
 		case <-release:
 		case <-ctx.Done():

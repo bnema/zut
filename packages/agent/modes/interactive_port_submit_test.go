@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
@@ -78,13 +78,13 @@ func waitSignal(t *testing.T, ch <-chan struct{}, what string) {
 }
 
 func TestInteractivePortSubmitSendsInput(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 4)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 	called := make(chan struct{})
 	var got session.Input
-	port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error {
+	port.MockTurnPort.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error {
 		got = in
 		close(called)
 		return nil
@@ -100,13 +100,13 @@ func TestInteractivePortSubmitSendsInput(t *testing.T) {
 func TestInteractivePortEscAbortsRunningWork(t *testing.T) {
 	for _, run := range []session.RunState{session.RunStateRunning, session.RunStateCompacting} {
 		t.Run(string(run), func(t *testing.T) {
-			port := sessionmocks.NewMockPort(t)
+			port := sessiontest.NewPort(t)
 			events := make(chan session.Event, 4)
-			port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: run}}, nil).Once()
+			port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: run}}, nil).Once()
 			expectPortSubscribe(port, events, nil)
 			called := make(chan struct{})
-			port.EXPECT().SlideBackQueued(mock.Anything).Return(session.Input{}, session.ErrUnknownRequest).Once()
-			port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
+			port.MockQueuePort.EXPECT().SlideBackQueued(mock.Anything).Return(session.Input{}, session.ErrUnknownRequest).Once()
+			port.MockTurnPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
 				close(called)
 				return nil
 			}).Once()
@@ -120,11 +120,11 @@ func TestInteractivePortEscAbortsRunningWork(t *testing.T) {
 }
 
 func TestInteractivePortSubmitErrorShown(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 4)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}}, nil).Once()
 	expectPortSubscribe(port, events, nil)
-	port.EXPECT().Submit(mock.Anything, mock.Anything).Return(errors.New("daemonrefused")).Once()
+	port.MockTurnPort.EXPECT().Submit(mock.Anything, mock.Anything).Return(errors.New("daemonrefused")).Once()
 
 	r, term := startPortKeys(t, port)
 	term.send("boom\r")
@@ -138,17 +138,17 @@ func TestInteractivePortSlideBackRestoresEditor(t *testing.T) {
 			name = "Esc"
 		}
 		t.Run(name, func(t *testing.T) {
-			port := sessionmocks.NewMockPort(t)
+			port := sessiontest.NewPort(t)
 			events := make(chan session.Event, 4)
-			port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}, Queue: []session.QueuedInput{{Input: session.Input{Text: "queued draft"}}}}, nil).Once()
+			port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}, Queue: []session.QueuedInput{{Input: session.Input{Text: "queued draft"}}}}, nil).Once()
 			expectPortSubscribe(port, events, nil)
 			slid := make(chan struct{})
-			port.EXPECT().SlideBackQueued(mock.Anything).RunAndReturn(func(context.Context) (session.Input, error) {
+			port.MockQueuePort.EXPECT().SlideBackQueued(mock.Anything).RunAndReturn(func(context.Context) (session.Input, error) {
 				close(slid)
 				return session.Input{Text: "queued draft"}, nil
 			}).Once()
 			if esc {
-				port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
+				port.MockTurnPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
 					select {
 					case <-slid:
 					default:
@@ -195,13 +195,13 @@ func onPortLoop(t *testing.T, i *Interactive, fn func()) {
 }
 
 func TestInteractivePortRecallKeepsTypingAndSerializes(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 4)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateRunning}}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 	entered, release := make(chan struct{}), make(chan struct{})
 	returned := make(chan struct{})
-	port.EXPECT().SlideBackQueued(mock.Anything).RunAndReturn(func(ctx context.Context) (session.Input, error) {
+	port.MockQueuePort.EXPECT().SlideBackQueued(mock.Anything).RunAndReturn(func(ctx context.Context) (session.Input, error) {
 		close(entered)
 		select {
 		case <-release:
@@ -212,7 +212,7 @@ func TestInteractivePortRecallKeepsTypingAndSerializes(t *testing.T) {
 		}
 	}).Once()
 	aborted := make(chan struct{})
-	port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
+	port.MockTurnPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
 		select {
 		case <-returned:
 		default:
@@ -263,7 +263,7 @@ func TestInteractivePortRecallKeepsTypingAndSerializes(t *testing.T) {
 }
 
 func TestInteractivePortEmptyQueueAltUpNavigatesEditor(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := NewInteractive(InteractiveConfig{Terminal: &alertTestTerminal{}, Port: port})
 	i.ed.SetValue("first\nsecond")
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyUp, Alt: true})
@@ -273,9 +273,9 @@ func TestInteractivePortEmptyQueueAltUpNavigatesEditor(t *testing.T) {
 }
 
 func TestInteractivePortRecallDropsStaleSessionResult(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	entered, release := make(chan struct{}), make(chan struct{})
-	port.EXPECT().SlideBackQueued(mock.Anything).RunAndReturn(func(context.Context) (session.Input, error) {
+	port.MockQueuePort.EXPECT().SlideBackQueued(mock.Anything).RunAndReturn(func(context.Context) (session.Input, error) {
 		close(entered)
 		<-release
 		return session.Input{Text: "old session"}, nil
@@ -299,14 +299,14 @@ func TestInteractivePortRecallDropsStaleSessionResult(t *testing.T) {
 }
 
 func TestInteractivePortLateEscBeforeRecallCallbackAborts(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	returned := make(chan struct{})
-	port.EXPECT().SlideBackQueued(mock.Anything).RunAndReturn(func(context.Context) (session.Input, error) {
+	port.MockQueuePort.EXPECT().SlideBackQueued(mock.Anything).RunAndReturn(func(context.Context) (session.Input, error) {
 		close(returned)
 		return session.Input{Text: "queued draft"}, nil
 	}).Once()
 	aborted := make(chan struct{})
-	port.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
+	port.MockTurnPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
 		close(aborted)
 		return nil
 	}).Once()
@@ -333,10 +333,10 @@ func TestInteractivePortLateEscBeforeRecallCallbackAborts(t *testing.T) {
 }
 
 func TestInteractivePortRecallAbortsOriginalSessionAfterSwitch(t *testing.T) {
-	oldPort := sessionmocks.NewMockPort(t)
-	newPort := sessionmocks.NewMockPort(t)
+	oldPort := sessiontest.NewPort(t)
+	newPort := sessiontest.NewPort(t)
 	entered, release := make(chan struct{}), make(chan struct{})
-	oldPort.EXPECT().SlideBackQueued(mock.Anything).RunAndReturn(func(ctx context.Context) (session.Input, error) {
+	oldPort.MockQueuePort.EXPECT().SlideBackQueued(mock.Anything).RunAndReturn(func(ctx context.Context) (session.Input, error) {
 		close(entered)
 		select {
 		case <-release:
@@ -346,7 +346,7 @@ func TestInteractivePortRecallAbortsOriginalSessionAfterSwitch(t *testing.T) {
 		}
 	}).Once()
 	aborted := make(chan struct{})
-	oldPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
+	oldPort.MockTurnPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
 		close(aborted)
 		return nil
 	}).Once()
@@ -377,13 +377,13 @@ func TestInteractivePortRecallAbortsOriginalSessionAfterSwitch(t *testing.T) {
 func TestInteractivePortCtrlCClearsSessionQueue(t *testing.T) {
 	for name, clearErr := range map[string]error{"ok": nil, "old daemon": session.ErrUnknownRequest} {
 		t.Run(name, func(t *testing.T) {
-			port := sessionmocks.NewMockPort(t)
+			port := sessiontest.NewPort(t)
 			events := make(chan session.Event, 4)
 			queue := []session.QueuedInput{{ID: "1", Input: session.Input{Text: "queued draft"}}, {ID: "2", Input: session.Input{Text: "report", HostEvent: true}}}
-			port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}, Queue: queue}, nil).Once()
+			port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}, Queue: queue}, nil).Once()
 			expectPortSubscribe(port, events, nil)
 			called := make(chan struct{})
-			port.EXPECT().ClearQueuedUser(mock.Anything).RunAndReturn(func(context.Context) error {
+			port.MockQueuePort.EXPECT().ClearQueuedUser(mock.Anything).RunAndReturn(func(context.Context) error {
 				close(called)
 				if clearErr == nil {
 					events <- session.Event{Seq: 1, Kind: session.EvQueue, Data: session.QueueEvent{Queue: queue[1:]}}
@@ -408,12 +408,12 @@ func TestInteractivePortCtrlCClearsSessionQueue(t *testing.T) {
 }
 
 func TestInteractivePortCtrlCOldDaemonStillReachesExitMenu(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 4)
 	queue := []session.QueuedInput{{ID: "1", Input: session.Input{Text: "queued draft"}}}
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}, Queue: queue}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}, Queue: queue}, nil).Once()
 	expectPortSubscribe(port, events, nil)
-	port.EXPECT().ClearQueuedUser(mock.Anything).Return(session.ErrUnknownRequest).Once()
+	port.MockQueuePort.EXPECT().ClearQueuedUser(mock.Anything).Return(session.ErrUnknownRequest).Once()
 	r, term := startPortKeys(t, port)
 	require.Eventually(t, r.i.portHasUserQueued, 5*time.Second, 10*time.Millisecond)
 	term.send("\x03")
@@ -432,8 +432,8 @@ func TestInteractivePortCtrlCOldDaemonStillReachesExitMenu(t *testing.T) {
 func TestPortClearQueuedUserReportsResult(t *testing.T) {
 	for name, clearErr := range map[string]error{"success": nil, "failure": errors.New("boom")} {
 		t.Run(name, func(t *testing.T) {
-			port := sessionmocks.NewMockPort(t)
-			port.EXPECT().ClearQueuedUser(mock.Anything).Return(clearErr).Once()
+			port := sessiontest.NewPort(t)
+			port.MockQueuePort.EXPECT().ClearQueuedUser(mock.Anything).Return(clearErr).Once()
 			i := newQueuePortInteractive(t, port, session.Snapshot{
 				Queue: []session.QueuedInput{{ID: "1", Input: session.Input{Text: "queued draft"}}},
 			}, InteractiveConfig{})
@@ -455,9 +455,9 @@ func TestPortClearQueuedUserReportsResult(t *testing.T) {
 }
 
 func TestSubmitUsesSessionPort(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	submitted := make(chan session.Input, 1)
-	port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error {
+	port.MockTurnPort.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error {
 		submitted <- in
 		return nil
 	}).Once()

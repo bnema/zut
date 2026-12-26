@@ -267,7 +267,7 @@ func (i *Interactive) subagentsStatus(ok, errMsg string) {
 }
 
 // residentPort returns the attached session port, which owns residents.
-func (i *Interactive) residentPort() session.Port {
+func (i *Interactive) residentPort() session.ResidentPort {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return i.port

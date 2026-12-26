@@ -3,10 +3,10 @@ package modes
 import (
 	"context"
 	"encoding/json"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"strings"
 	"testing"
 
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -68,7 +68,7 @@ func newStreamRaceInteractive(t *testing.T, client provider.Client, tools core.R
 	// The daemon runs the agent and streams its events; the client keeps
 	// only the projected transcript.
 	i := &Interactive{
-		port:      sessionmocks.NewMockPort(t),
+		port:      sessiontest.NewPort(t),
 		view:      &tui.View{Theme: tui.Dark},
 		toolCalls: map[string]*tui.ToolCallView{},
 		dirty:     make(chan struct{}, 1),

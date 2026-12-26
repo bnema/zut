@@ -13,7 +13,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/internal/sessionindex"
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -479,7 +479,7 @@ func TestSearchReaderClosedBySessionChanges(t *testing.T) {
 		t.Run(fmt.Sprintf("session result %d", kind), func(t *testing.T) {
 			i, _ := readerFixture(t)
 			openReader(t, i, []string{"watcher"}, 0)
-			next := sessionmocks.NewMockPort(t)
+			next := sessiontest.NewPort(t)
 			res := sessionResult{kind: kind, gen: i.sessionGen, id: "next", port: next, events: make(chan session.Event), cancel: func() {},
 				snap: session.Snapshot{Info: session.Info{ID: "next"}, Messages: []provider.Message{jumpTextMsg(provider.RoleUser, "x")}}}
 			i.applySessionResult(context.Background(), res)

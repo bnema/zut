@@ -237,7 +237,7 @@ func TestHeadlessModelWarningAfterRPCClear(t *testing.T) {
 func TestPublishedModelWarningStopsWithTheRun(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	port := sessionmocks.NewMockPort(t)
+	port := sessionmocks.NewMockStatePort(t)
 	port.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(ctx context.Context) (session.Snapshot, error) {
 		return session.Snapshot{Notes: []session.Note{{Level: "warning", Text: "[model] late"}}}, ctx.Err()
 	}).Once()

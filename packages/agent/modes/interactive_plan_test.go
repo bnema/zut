@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 )
@@ -53,7 +53,7 @@ func TestInteractiveTracksCurrentPlanStep(t *testing.T) {
 // A new daemon turn (Info.Run running) must not wipe the session-scoped
 // counters the live EvPlanUpdate set.
 func TestInteractivePlanCountersSurviveSecondTurn(t *testing.T) {
-	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{Info: session.Info{Run: session.RunStateIdle}}, InteractiveConfig{Terminal: &alertTestTerminal{}})
+	i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{Info: session.Info{Run: session.RunStateIdle}}, InteractiveConfig{Terminal: &alertTestTerminal{}})
 	i.handleEvent(core.EvPlanUpdate{CallID: "plan-1", Update: core.PlanUpdate{Plan: []core.PlanStep{
 		{Step: "one", Status: core.PlanCompleted},
 		{Step: "two", Status: core.PlanInProgress},
@@ -73,7 +73,7 @@ func TestInteractiveAttachSeedsPlanCountersAndSnapshots(t *testing.T) {
 		{Step: "two", Status: core.PlanInProgress},
 		{Step: "three", Status: core.PlanPending},
 	}}}
-	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{
+	i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{
 		Info: session.Info{Run: session.RunStateIdle, PlanStep: &session.PlanStepSummary{Index: 2, Total: 3, Text: "two"}},
 		Plan: plan,
 	}, InteractiveConfig{})
@@ -89,7 +89,7 @@ func TestInteractiveAttachSeedsPlanCountersAndSnapshots(t *testing.T) {
 // goroutine while another renders a frame. Run under -race, it guards the
 // copy-on-write snapshot map and the render clone that carries it.
 func TestInteractivePlanSnapshotsRaceWithRender(t *testing.T) {
-	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{
+	i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{
 		Info: session.Info{Run: session.RunStateIdle},
 		Messages: []provider.Message{
 			{Role: provider.RoleAssistant, Content: []provider.Content{provider.ToolCallBlock{ID: "plan-1", Name: "plan", Arguments: []byte(`{"action":"set"}`)}}},

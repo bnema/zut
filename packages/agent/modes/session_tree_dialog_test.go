@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -278,15 +278,15 @@ func TestSessionTreeHistoricalSelectionCreatesBranchFromOldSegment(t *testing.T)
 	// Historical rows ask the daemon to fork the selected historical era;
 	// the daemon retains ownership of branch policy and materialization.
 	i, _, client, _ := newTreePortInteractiveAt(t, root, cwd, path)
-	nextPort := sessionmocks.NewMockPort(t)
+	nextPort := sessiontest.NewPort(t)
 	var createdSpec session.CreateSpec
 	client.EXPECT().Create(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, spec session.CreateSpec) (session.Info, error) {
 		createdSpec = spec
 		return session.Info{ID: "branch"}, nil
 	}).Once()
 	client.EXPECT().Attach(mock.Anything, session.ID("branch")).Return(nextPort, nil).Once()
-	nextPort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "branch", CWD: cwd, Run: session.RunStateIdle}}, nil).Once()
-	nextPort.EXPECT().Subscribe(mock.Anything, mock.Anything).Return(make(chan session.Event), nil).Once()
+	nextPort.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "branch", CWD: cwd, Run: session.RunStateIdle}}, nil).Once()
+	nextPort.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).Return(make(chan session.Event), nil).Once()
 	i.applySessionTreeTarget(target, 1)
 	awaitSessionSwitch(t, i)
 	if createdSpec.ResumePath != "" || createdSpec.Fork == nil {
@@ -493,11 +493,11 @@ func TestSessionTreeCheckoutRefreshesLastTurnUsageIncludingZero(t *testing.T) {
 		i.mu.Lock()
 		i.lastCtxInput = 99
 		i.mu.Unlock()
-		nextPort := sessionmocks.NewMockPort(t)
+		nextPort := sessiontest.NewPort(t)
 		client.EXPECT().Create(mock.Anything, mock.Anything).Return(session.Info{ID: "branch"}, nil).Once()
 		client.EXPECT().Attach(mock.Anything, session.ID("branch")).Return(nextPort, nil).Once()
-		nextPort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "branch", CWD: cwd, Run: session.RunStateIdle, ContextUsed: used}}, nil).Once()
-		nextPort.EXPECT().Subscribe(mock.Anything, mock.Anything).Return(make(chan session.Event), nil).Once()
+		nextPort.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "branch", CWD: cwd, Run: session.RunStateIdle, ContextUsed: used}}, nil).Once()
+		nextPort.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).Return(make(chan session.Event), nil).Once()
 		i.applySessionTreeTarget(target, 1)
 		awaitSessionSwitch(t, i)
 		if i.lastCtxInput != used {
@@ -507,14 +507,14 @@ func TestSessionTreeCheckoutRefreshesLastTurnUsageIncludingZero(t *testing.T) {
 }
 
 // newTreePortInteractiveAt attaches to an idle session already stored at path.
-func newTreePortInteractiveAt(t *testing.T, root, cwd, path string) (*Interactive, *sessionmocks.MockPort, *mockSessionClient, string) {
+func newTreePortInteractiveAt(t *testing.T, root, cwd, path string) (*Interactive, *sessiontest.Port, *mockSessionClient, string) {
 	t.Helper()
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{
+	port := sessiontest.NewPort(t)
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{
 		Info: session.Info{ID: "original", CWD: cwd, SessionPath: path, Run: session.RunStateIdle},
 		Seq:  1,
 	}, nil).Once()
-	port.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
 	client := newMockSessionClient(t)
 	i := NewInteractive(InteractiveConfig{Port: port, Client: client, SessionsRoot: root})
 	ctx, cancel := context.WithCancel(context.Background())

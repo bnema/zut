@@ -26,7 +26,7 @@ func TestChangeCWDReportsLockFailureAndMovesParentPath(t *testing.T) {
 	other, err := flock.TryLock(newPath + ".lock")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = other.Close() })
-	s.h.EXPECT().ChangeCWD(mock.Anything, "/w/next").RunAndReturn(func(context.Context, string) error {
+	s.h.MockWorkspacePort.EXPECT().ChangeCWD(mock.Anything, "/w/next").RunAndReturn(func(context.Context, string) error {
 		s.set(func(i *session.Info) { i.SessionPath = newPath })
 		return nil
 	}).Once()

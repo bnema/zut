@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -63,11 +63,11 @@ func TestNextPromptSuggestionsSettingDefaultsEnabledAndToggles(t *testing.T) {
 // nextPromptOn opts a test into the feature, which is off by default.
 var nextPromptOn = true
 
-func newPortNextPromptInteractive(t *testing.T, enabled *bool) (*Interactive, *sessionmocks.MockPort, context.Context) {
+func newPortNextPromptInteractive(t *testing.T, enabled *bool) (*Interactive, *sessiontest.Port, context.Context) {
 	t.Helper()
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "np", Run: session.RunStateIdle}, Seq: 1}, nil).Once()
-	port.EXPECT().Subscribe(mock.Anything, uint64(0x1)).Return(make(chan session.Event), nil).Once()
+	port := sessiontest.NewPort(t)
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "np", Run: session.RunStateIdle}, Seq: 1}, nil).Once()
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(0x1)).Return(make(chan session.Event), nil).Once()
 	i := NewInteractive(InteractiveConfig{Port: port, Terminal: &alertTestTerminal{}, CWD: t.TempDir(), NextPromptSuggestionsEnabled: enabled})
 	i.rend = tui.NewRenderer(io.Discard)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -106,7 +106,7 @@ func nextPromptInFlight(i *Interactive) bool {
 
 func TestNextPromptShownAfterCleanTurn(t *testing.T) {
 	i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
-	port.EXPECT().PredictNextPrompt(mock.Anything).Return("run the tests", nil).Once()
+	port.MockTurnPort.EXPECT().PredictNextPrompt(mock.Anything).Return("run the tests", nil).Once()
 	var seq uint64 = 1
 	runNextPromptTurn(ctx, i, &seq, nil, core.EvTurnEnd{Stop: provider.StopEnd})
 	drainLoopCall(t, i)
@@ -153,9 +153,9 @@ func TestNextPromptNotRequested(t *testing.T) {
 
 // blockingPrediction makes PredictNextPrompt wait for cancellation and
 // returns a channel closed once the request observed it.
-func blockingPrediction(port *sessionmocks.MockPort) chan struct{} {
+func blockingPrediction(port *sessiontest.Port) chan struct{} {
 	cancelled := make(chan struct{})
-	port.EXPECT().PredictNextPrompt(mock.Anything).RunAndReturn(func(ctx context.Context) (string, error) {
+	port.MockTurnPort.EXPECT().PredictNextPrompt(mock.Anything).RunAndReturn(func(ctx context.Context) (string, error) {
 		<-ctx.Done()
 		close(cancelled)
 		return "late", nil
@@ -175,7 +175,7 @@ func waitClosed(t *testing.T, ch chan struct{}, what string) {
 func TestNextPromptResultSurvivesKeypress(t *testing.T) {
 	i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
 	release := make(chan struct{})
-	port.EXPECT().PredictNextPrompt(mock.Anything).RunAndReturn(func(ctx context.Context) (string, error) {
+	port.MockTurnPort.EXPECT().PredictNextPrompt(mock.Anything).RunAndReturn(func(ctx context.Context) (string, error) {
 		select {
 		case <-release:
 			return "late", ctx.Err()
@@ -200,7 +200,7 @@ func TestNextPromptStaleAfterSubmit(t *testing.T) {
 	i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
 	cancelled := blockingPrediction(port)
 	submitted := make(chan struct{})
-	port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, session.Input) error { close(submitted); return nil }).Once()
+	port.MockTurnPort.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, session.Input) error { close(submitted); return nil }).Once()
 	var seq uint64 = 1
 	runNextPromptTurn(ctx, i, &seq, nil, core.EvTurnEnd{Stop: provider.StopEnd})
 	i.mu.Lock()
@@ -221,7 +221,7 @@ func TestNextPromptUnknownRequestIsSilent(t *testing.T) {
 	i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
 	finished := make(chan struct{})
 	i.nextPromptFinished = func() { close(finished) }
-	port.EXPECT().PredictNextPrompt(mock.Anything).Return("", fmt.Errorf("predict: %w", session.ErrUnknownRequest)).Once()
+	port.MockTurnPort.EXPECT().PredictNextPrompt(mock.Anything).Return("", fmt.Errorf("predict: %w", session.ErrUnknownRequest)).Once()
 	var seq uint64 = 1
 	runNextPromptTurn(ctx, i, &seq, nil, core.EvTurnEnd{Stop: provider.StopEnd})
 	waitClosed(t, finished, "prediction goroutine")
@@ -303,7 +303,7 @@ func startedNextPrompt(t *testing.T, i *Interactive) uint64 {
 func TestNextPromptViewKeysKeepGhostAndRequest(t *testing.T) {
 	i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
 	// The request may not reach the port before the test ends.
-	port.EXPECT().PredictNextPrompt(mock.Anything).RunAndReturn(func(ctx context.Context) (string, error) {
+	port.MockTurnPort.EXPECT().PredictNextPrompt(mock.Anything).RunAndReturn(func(ctx context.Context) (string, error) {
 		<-ctx.Done()
 		return "", ctx.Err()
 	}).Maybe()
@@ -365,7 +365,7 @@ func TestNextPromptLateResultDroppedWhileShellOrLoading(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
 			release := make(chan struct{})
-			port.EXPECT().PredictNextPrompt(mock.Anything).RunAndReturn(func(context.Context) (string, error) {
+			port.MockTurnPort.EXPECT().PredictNextPrompt(mock.Anything).RunAndReturn(func(context.Context) (string, error) {
 				<-release
 				return "late", nil
 			}).Once()
@@ -428,7 +428,7 @@ func TestNextPromptDismissedBySlashSubmit(t *testing.T) {
 			i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
 			asked := make(chan struct{})
 			if tc.session {
-				port.EXPECT().InvokeExtensionCommand(mock.Anything, strings.TrimPrefix(tc.text, "/"), "").RunAndReturn(func(context.Context, string, string) error {
+				port.MockExtensionPort.EXPECT().InvokeExtensionCommand(mock.Anything, strings.TrimPrefix(tc.text, "/"), "").RunAndReturn(func(context.Context, string, string) error {
 					close(asked)
 					return nil
 				}).Once()
@@ -448,7 +448,7 @@ func TestNextPromptDismissedBySlashSubmit(t *testing.T) {
 func TestNextPromptDismissedByShellSubmit(t *testing.T) {
 	i, port, ctx := newPortNextPromptInteractive(t, &nextPromptOn)
 	cancelled := blockingPrediction(port)
-	port.EXPECT().RunShell(mock.Anything, "echo hello").Return(session.ShellResult{Output: "hello\n"}, nil).Once()
+	port.MockShellPort.EXPECT().RunShell(mock.Anything, "echo hello").Return(session.ShellResult{Output: "hello\n"}, nil).Once()
 	var seq uint64 = 1
 	runNextPromptTurn(ctx, i, &seq, nil, core.EvTurnEnd{Stop: provider.StopEnd})
 	version := startedNextPrompt(t, i)
@@ -556,7 +556,7 @@ func TestNextPromptFinderDismissesBeforeAttach(t *testing.T) {
 func TestNextPromptProgrammaticSubmitDismissesOnLoop(t *testing.T) {
 	i, port, _ := newPortNextPromptInteractive(t, &nextPromptOn)
 	submitted := make(chan struct{})
-	port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, session.Input) error {
+	port.MockTurnPort.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, session.Input) error {
 		close(submitted)
 		return nil
 	}).Once()

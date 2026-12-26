@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/tui"
 )
 
@@ -110,7 +110,7 @@ func TestFinderResumeWiring(t *testing.T) {
 		attached <- id
 		return nil, context.Canceled
 	}).Once()
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, Port: sessionmocks.NewMockPort(t), Client: client})
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, Port: sessiontest.NewPort(t), Client: client})
 	i.openFinderResume(resumePlan{TargetCWD: "/a/g", CurrentCWD: "/a/z", Live: true})
 	require.True(t, i.finderResume.Active())
 	require.True(t, i.confirmChildActive())

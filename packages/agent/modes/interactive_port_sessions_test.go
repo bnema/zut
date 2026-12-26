@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -32,10 +32,10 @@ func startSessionsPort(t *testing.T, client SessionClient, msgs ...provider.Mess
 // receives the Interactive, as runTUIWithClientLog wires it.
 func startSessionsPortDetach(t *testing.T, client SessionClient, detach func(*Interactive), msgs ...provider.Message) *sessionsRun {
 	t.Helper()
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	r := &sessionsRun{events: make(chan session.Event, 4), cancel: make(chan struct{})}
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", CWD: "/w", SessionPath: "/w/s1.jsonl", Run: session.RunStateIdle}, Messages: msgs}, nil).Once()
-	port.EXPECT().Subscribe(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, _ uint64) (<-chan session.Event, error) {
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", CWD: "/w", SessionPath: "/w/s1.jsonl", Run: session.RunStateIdle}, Messages: msgs}, nil).Once()
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, _ uint64) (<-chan session.Event, error) {
 		go func() { <-ctx.Done(); close(r.cancel) }()
 		return r.events, nil
 	}).Once()
@@ -61,9 +61,9 @@ func startSessionsPortDetach(t *testing.T, client SessionClient, detach func(*In
 }
 
 // targetPort is a session the TUI switches to.
-func targetPort(t *testing.T, id string) *sessionmocks.MockPort {
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: id}, Seq: 5, Messages: []provider.Message{portUserMessage("hello-" + id)}}, nil).Once()
+func targetPort(t *testing.T, id string) *sessiontest.Port {
+	port := sessiontest.NewPort(t)
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: id}, Seq: 5, Messages: []provider.Message{portUserMessage("hello-" + id)}}, nil).Once()
 	expectPortSubscribe(port, make(chan session.Event), nil)
 	return port
 }
@@ -148,8 +148,8 @@ func TestPortSessionsSwitchErrorKeepsSessionWithNote(t *testing.T) {
 // on s1, so the Detach hook (which asks SessionID) releases s1, not s2.
 func TestPortSessionsFailedSwitchDetachReleasesOriginal(t *testing.T) {
 	client := newMockSessionClient(t)
-	s2 := sessionmocks.NewMockPort(t)
-	s2.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{}, errors.New("gone")).Once()
+	s2 := sessiontest.NewPort(t)
+	s2.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{}, errors.New("gone")).Once()
 	client.EXPECT().Attach(mock.Anything, session.ID("s2")).Return(s2, nil).Once()
 	released := make(chan session.ID, 1)
 	r := startSessionsPortDetach(t, client, func(i *Interactive) { released <- i.SessionID() })

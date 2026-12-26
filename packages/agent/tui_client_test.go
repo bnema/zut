@@ -38,7 +38,7 @@ func attachTestInfos() []session.Info {
 func TestDaemonSessionClientAttachReturnsPort(t *testing.T) {
 	infos := twoSessions()
 	sessions := startCLIDaemon(t, infos...)
-	sessions[0].h.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: infos[0]}, nil).Maybe()
+	sessions[0].h.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: infos[0]}, nil).Maybe()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	c, err := dialExistingDaemon(ctx)
@@ -244,16 +244,16 @@ func TestDaemonClientRetriesExpiredSnapshotAttach(t *testing.T) {
 	h := sessions[0].h
 	// Replace the harness's default Subscribe behavior after its daemon watcher
 	// has subscribed. All client subscriptions below are explicitly controlled.
-	h.EXPECT().Subscribe(mock.Anything, mock.Anything).Unset()
+	h.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).Unset()
 	dropped := make(chan session.Event, 1)
-	h.EXPECT().Subscribe(mock.Anything, uint64(0)).Return((<-chan session.Event)(dropped), nil).Once()
-	h.EXPECT().Subscribe(mock.Anything, uint64(0)).Return(nil, session.ErrSeqTooOld).Once()
-	h.EXPECT().Subscribe(mock.Anything, uint64(10)).Return(nil, session.ErrSeqTooOld).Once()
+	h.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(0)).Return((<-chan session.Event)(dropped), nil).Once()
+	h.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(0)).Return(nil, session.ErrSeqTooOld).Once()
+	h.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(10)).Return(nil, session.ErrSeqTooOld).Once()
 	live := make(chan session.Event, 1)
 	live <- session.Event{Seq: 21, Session: "abc123", Kind: session.EvTitle, Data: session.TitleEvent{Title: "live"}}
-	h.EXPECT().Subscribe(mock.Anything, uint64(20)).Return((<-chan session.Event)(live), nil).Once()
+	h.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(20)).Return((<-chan session.Event)(live), nil).Once()
 	snapshots := 0
-	h.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(context.Context) (session.Snapshot, error) {
+	h.MockStatePort.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(context.Context) (session.Snapshot, error) {
 		snapshots++
 		seq := uint64(10)
 		if snapshots >= 3 {
@@ -285,7 +285,7 @@ func TestDaemonClientBurstRecovery(t *testing.T) {
 	for _, expired := range []bool{false, true} {
 		t.Run(fmt.Sprint("expired=", expired), func(t *testing.T) {
 			h := startCLIDaemon(t, twoSessions()[0])[0].h
-			h.EXPECT().Subscribe(mock.Anything, mock.Anything).Unset()
+			h.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).Unset()
 			const count = daemonclient.SubscriberBuffer*3 + 10
 			var diagnosticsMu sync.Mutex
 			var afterSeqs []uint64
@@ -302,7 +302,7 @@ func TestDaemonClientBurstRecovery(t *testing.T) {
 				t.Logf("burst recovery timeout: Subscribe after=%v last_delivered=%d\nclient logs:\n%s\ngoroutines:\n%s", after, lastDelivered, strings.Join(logs, "\n"), stacks[:n])
 			}
 			initial := true
-			h.EXPECT().Subscribe(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, after uint64) (<-chan session.Event, error) {
+			h.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, after uint64) (<-chan session.Event, error) {
 				diagnosticsMu.Lock()
 				afterSeqs = append(afterSeqs, after)
 				first := initial
@@ -323,7 +323,7 @@ func TestDaemonClientBurstRecovery(t *testing.T) {
 				}
 				return ch, nil
 			}).Maybe()
-			h.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Seq: count, Info: twoSessions()[0]}, nil).Maybe()
+			h.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Seq: count, Info: twoSessions()[0]}, nil).Maybe()
 			// A standard-library pipe observes the overflow log without polling or
 			// racing the consumer against the daemon's event writer.
 			reader, writer := io.Pipe()
@@ -410,14 +410,14 @@ func TestDaemonClientBurstRecovery(t *testing.T) {
 
 func TestDaemonClientRepeatedSlowDropsRecover(t *testing.T) {
 	h := startCLIDaemon(t, twoSessions()[0])[0].h
-	h.EXPECT().Subscribe(mock.Anything, mock.Anything).Unset()
+	h.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).Unset()
 	subscribed := make(chan chan session.Event, 1)
-	h.EXPECT().Subscribe(mock.Anything, uint64(0)).RunAndReturn(func(context.Context, uint64) (<-chan session.Event, error) {
+	h.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(0)).RunAndReturn(func(context.Context, uint64) (<-chan session.Event, error) {
 		ch := make(chan session.Event, 1)
 		subscribed <- ch
 		return ch, nil
 	}).Times(7)
-	h.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: twoSessions()[0]}, nil).Times(6)
+	h.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: twoSessions()[0]}, nil).Times(6)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	c, err := dialExistingDaemon(ctx)

@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/tui"
 )
 
@@ -72,7 +72,7 @@ func TestFinderDecorateLive(t *testing.T) {
 
 func newFinderPortInteractive(t *testing.T, client SessionClient, root string) *Interactive {
 	t.Helper()
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, Port: sessionmocks.NewMockPort(t), Client: client, CWD: "/work/a", SessionsRoot: root})
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Terminal: &alertTestTerminal{}, Port: sessiontest.NewPort(t), Client: client, CWD: "/work/a", SessionsRoot: root})
 	i.finderDelay, i.finderRetryDelay = 0, 0
 	t.Cleanup(i.closeFinderIndex)
 	t.Cleanup(i.closeFinder)

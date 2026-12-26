@@ -10,12 +10,13 @@ import (
 	"github.com/bnema/zut/packages/agent/internal/flock"
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 )
 
 // reconcilingSession composes the generated doubles of a handle and of its
 // optional Reconciler.
 type reconcilingSession struct {
-	*sessionmocks.MockHandle
+	*sessiontest.Handle
 	*mockReconciler
 }
 

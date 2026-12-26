@@ -14,15 +14,16 @@ import (
 	"github.com/bnema/zut/packages/agent/daemonproto"
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/agent/subagents"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
-// scriptedSession backs a generated MockHandle with an event log: Subscribe
+// scriptedSession backs a sessiontest.Handle with an event log: Subscribe
 // replays after afterSeq then streams live; Submit publishes a title event.
 type scriptedSession struct {
-	h *sessionmocks.MockHandle
+	h *sessiontest.Handle
 
 	mu     sync.Mutex
 	info   session.Info
@@ -35,22 +36,22 @@ type scriptedSession struct {
 
 func newScriptedSession(t *testing.T, id string) *scriptedSession {
 	s := &scriptedSession{
-		h:      sessionmocks.NewMockHandle(t),
+		h:      sessiontest.NewHandle(t),
 		info:   session.Info{ID: id, CWD: "/w", Attach: session.AttachStateDetached, Run: session.RunStateIdle},
 		subs:   map[chan session.Event]bool{},
 		done:   make(chan struct{}),
 		closed: make(chan string, 1),
 	}
-	s.h.EXPECT().Info().RunAndReturn(func() session.Info { s.mu.Lock(); defer s.mu.Unlock(); return s.info }).Maybe()
-	s.h.EXPECT().Done().Return(s.done).Maybe()
-	s.h.EXPECT().CloseReason().Return("user_exit").Maybe()
-	s.h.EXPECT().Idle().Return(true).Maybe()
-	s.h.EXPECT().SetAttach(mock.Anything, mock.Anything, mock.Anything).Run(func(_ context.Context, st session.AttachState, _ string) {
+	s.h.MockStatePort.EXPECT().Info().RunAndReturn(func() session.Info { s.mu.Lock(); defer s.mu.Unlock(); return s.info }).Maybe()
+	s.h.MockLifecyclePort.EXPECT().Done().Return(s.done).Maybe()
+	s.h.MockLifecyclePort.EXPECT().CloseReason().Return("user_exit").Maybe()
+	s.h.MockLifecyclePort.EXPECT().Idle().Return(true).Maybe()
+	s.h.MockLifecyclePort.EXPECT().SetAttach(mock.Anything, mock.Anything, mock.Anything).Run(func(_ context.Context, st session.AttachState, _ string) {
 		s.mu.Lock()
 		s.info.Attach = st
 		s.mu.Unlock()
 	}).Maybe()
-	s.h.EXPECT().Subscribe(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, after uint64) (<-chan session.Event, error) {
+	s.h.MockStatePort.EXPECT().Subscribe(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, after uint64) (<-chan session.Event, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if after > uint64(len(s.log)) {
@@ -71,11 +72,11 @@ func newScriptedSession(t *testing.T, id string) *scriptedSession {
 		})
 		return ch, nil
 	}).Maybe()
-	s.h.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error {
+	s.h.MockTurnPort.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error {
 		s.publish(in.Text)
 		return nil
 	}).Maybe()
-	s.h.EXPECT().Close(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, reason string) error {
+	s.h.MockLifecyclePort.EXPECT().Close(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, reason string) error {
 		s.once.Do(func() {
 			s.mu.Lock()
 			for ch := range s.subs {
@@ -158,21 +159,21 @@ func TestClientAgainstRealDaemon(t *testing.T) {
 	reader := dial(t, path, Options{ClientVersion: "daemon-v", ClientKind: "tui"})
 	readPort := reader.Port("s1", false)
 	rows := []subagents.ResidentSnapshot{{ID: "child", State: subagents.ResidentRunning, PendingFollowUps: 2}}
-	s1.h.EXPECT().ResidentList(mock.Anything, 1, 2).Return(rows, 4, nil).Once()
+	s1.h.MockResidentPort.EXPECT().ResidentList(mock.Anything, 1, 2).Return(rows, 4, nil).Once()
 	listed, total, err := readPort.ResidentList(ctx, 1, 2)
 	require.NoError(t, err)
 	require.Equal(t, rows, listed)
 	require.Equal(t, 4, total)
 	page := subagents.ResidentHistoryPage{Items: []subagents.ResidentHistoryItem{{Type: "tool_result", ToolID: "tool", ToolResult: json.RawMessage(`{"text":"result"}`)}}, OlderCursor: "next"}
-	s1.h.EXPECT().ResidentHistory(mock.Anything, "child", "older", 10).Return(page, nil).Once()
+	s1.h.MockResidentPort.EXPECT().ResidentHistory(mock.Anything, "child", "older", 10).Return(page, nil).Once()
 	history, err := readPort.ResidentHistory(ctx, "child", "older", 10)
 	require.NoError(t, err)
 	require.Equal(t, page, history)
-	s1.h.EXPECT().ResidentHistory(mock.Anything, "missing", "", 0).Return(subagents.ResidentHistoryPage{}, errors.New("unknown child")).Once()
+	s1.h.MockResidentPort.EXPECT().ResidentHistory(mock.Anything, "missing", "", 0).Return(subagents.ResidentHistoryPage{}, errors.New("unknown child")).Once()
 	_, err = readPort.ResidentHistory(ctx, "missing", "", 0)
 	require.ErrorContains(t, err, "unknown child")
 	// Missing paging fields decode to zero, without changing protocol version.
-	s1.h.EXPECT().ResidentList(mock.Anything, 0, 0).Return(nil, 4, nil).Once()
+	s1.h.MockResidentPort.EXPECT().ResidentList(mock.Anything, 0, 0).Return(nil, 4, nil).Once()
 	var empty daemonproto.ResidentListData
 	require.NoError(t, reader.call(ctx, portFrame{Type: "port", Session: "s1", Method: "resident_list"}, &empty))
 	require.Equal(t, 4, empty.Total)
@@ -204,20 +205,20 @@ func TestClientAgainstRealDaemon(t *testing.T) {
 
 	// Model profile slots round-trip, including the empty-slot sentinel.
 	prof := session.QuickModelShortcut{Provider: "openai", Model: "gpt-5", Reasoning: "high", FastMode: true}
-	s1.h.EXPECT().AssignProfile(mock.Anything, 2, prof, false).Return(nil).Once()
-	s1.h.EXPECT().ClearProfile(mock.Anything, 4).Return(session.ErrProfileEmpty).Once()
+	s1.h.MockProfilePort.EXPECT().AssignProfile(mock.Anything, 2, prof, false).Return(nil).Once()
+	s1.h.MockProfilePort.EXPECT().ClearProfile(mock.Anything, 4).Return(session.ErrProfileEmpty).Once()
 	require.NoError(t, port.AssignProfile(ctx, 2, prof, false))
 	require.ErrorIs(t, port.ClearProfile(ctx, 4), session.ErrProfileEmpty)
 
 	// Advisor changes round-trip with their status; busy maps back to ErrBusy.
 	advSpec := "anthropic/claude-opus-4-7:high"
 	advStatus := session.AdvisorStatus{Enabled: true, Model: advSpec, Mode: "auto", Effective: session.AdvisorEffectiveClient}
-	s1.h.EXPECT().SetAdvisor(mock.Anything, session.AdvisorChange{Model: &advSpec}).Return(advStatus, nil).Once()
+	s1.h.MockAdvisorPort.EXPECT().SetAdvisor(mock.Anything, session.AdvisorChange{Model: &advSpec}).Return(advStatus, nil).Once()
 	gotAdv, err := port.SetAdvisor(ctx, session.AdvisorChange{Model: &advSpec})
 	require.NoError(t, err)
 	require.Equal(t, advStatus, gotAdv)
 	advOff := false
-	s1.h.EXPECT().SetAdvisor(mock.Anything, session.AdvisorChange{Enabled: &advOff}).Return(session.AdvisorStatus{}, session.ErrBusy).Once()
+	s1.h.MockAdvisorPort.EXPECT().SetAdvisor(mock.Anything, session.AdvisorChange{Enabled: &advOff}).Return(session.AdvisorStatus{}, session.ErrBusy).Once()
 	_, err = port.SetAdvisor(ctx, session.AdvisorChange{Enabled: &advOff})
 	require.ErrorIs(t, err, session.ErrBusy)
 

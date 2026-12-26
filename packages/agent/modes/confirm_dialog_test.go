@@ -11,7 +11,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/extproto"
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
@@ -22,12 +22,12 @@ func btwPendingConfirm(id string, call core.ToolCallConfirmation) session.Event 
 }
 
 func TestBtwForkConfirmationAttachesDiffBeforeDecision(t *testing.T) {
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessiontest.NewPort(t)})
 	i.toolCalls["call-1"] = &tui.ToolCallView{ID: "call-1", Name: "edit"}
 	btw, dialog := i.btwDialog, i.confirmDialog
 	fork := openBtwFork(t, btw, "edit it", i.invalidate)
 	answered := make(chan core.ConfirmDecision, 1)
-	fork.port.EXPECT().AnswerConfirmation(mock.Anything, "c1", mock.Anything).RunAndReturn(func(_ context.Context, _ string, d core.ConfirmDecision) error {
+	fork.port.MockRequestPort.EXPECT().AnswerConfirmation(mock.Anything, "c1", mock.Anything).RunAndReturn(func(_ context.Context, _ string, d core.ConfirmDecision) error {
 		answered <- d
 		return nil
 	}).Once()
@@ -68,7 +68,7 @@ func TestBtwForkConfirmationAttachesDiffBeforeDecision(t *testing.T) {
 }
 
 func TestBtwForkConfirmationRejectsClosedSideChatGeneration(t *testing.T) {
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessiontest.NewPort(t)})
 	d := i.btwDialog
 	openBtwFork(t, d, "", nil)
 	d.mu.Lock()
@@ -84,7 +84,7 @@ func TestBtwForkConfirmationRejectsClosedSideChatGeneration(t *testing.T) {
 }
 
 func TestBtwCloseCancelsSideChatConfirmation(t *testing.T) {
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessiontest.NewPort(t)})
 	d := i.btwDialog
 	mainResp := make(chan core.ConfirmDecision, 1)
 	i.confirmDialog.Enqueue(&confirmRequest{toolName: "main", resp: mainResp})
@@ -120,7 +120,7 @@ func newConfirmationInputInteractive(t *testing.T) *Interactive {
 	i := NewInteractive(InteractiveConfig{
 		Theme:    tui.Dark,
 		Terminal: tui.NewProcTerm(),
-		Port:     sessionmocks.NewMockPort(t),
+		Port:     sessiontest.NewPort(t),
 		Client:   client,
 	})
 	i.portInfo.SessionPath = filepath.Join(t.TempDir(), "s.jsonl")
@@ -307,7 +307,7 @@ func TestConfirmDialogExtensionPanelTakesAndReturnsFocus(t *testing.T) {
 	}
 
 	sent := make(chan struct{})
-	i.port.(*sessionmocks.MockPort).EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", extproto.PanelKeyFromHost{Type: "panel_close", PanelID: "todos"}).
+	i.port.(*sessiontest.Port).MockExtensionPort.EXPECT().ExtensionPanelInput(mock.Anything, "todo", "todos", extproto.PanelKeyFromHost{Type: "panel_close", PanelID: "todos"}).
 		RunAndReturn(func(context.Context, string, string, extproto.PanelKeyFromHost) error { close(sent); return nil }).Once()
 	i.handleKey(context.Background(), tui.Key{Kind: tui.KeyEsc})
 	waitSignal(t, sent, "ExtensionPanelInput(panel_close)")
@@ -333,7 +333,7 @@ func TestCancellingSlashDrainsPendingConfirmation(t *testing.T) {
 	cancelled := make(chan struct{})
 	i.cancelTurn = func() { close(cancelled) }
 	aborted := make(chan struct{})
-	i.port.(*sessionmocks.MockPort).EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
+	i.port.(*sessiontest.Port).MockTurnPort.EXPECT().Abort(mock.Anything).RunAndReturn(func(context.Context) error {
 		close(aborted)
 		return nil
 	}).Once()

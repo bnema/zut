@@ -5,12 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 )
@@ -62,7 +62,7 @@ func answerContent(text string) []provider.Content {
 
 func TestTurnRecoveryModeRendersOneRecoveryStatus(t *testing.T) {
 	i := newNotesTestInteractive()
-	i.port = sessionmocks.NewMockPort(t)
+	i.port = sessiontest.NewPort(t)
 
 	i.handleEvent(core.EvTurnRecovery{Reason: core.TurnRecoveryReasonCommentaryOnly, Attempt: 1})
 

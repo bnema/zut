@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -14,7 +14,7 @@ import (
 
 // StopLength also covers a full context window, not only the output limit.
 func TestLengthStopMessageCoversBothLimits(t *testing.T) {
-	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{Info: session.Info{Run: session.RunStateIdle}}, InteractiveConfig{Terminal: &alertTestTerminal{}})
+	i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{Info: session.Info{Run: session.RunStateIdle}}, InteractiveConfig{Terminal: &alertTestTerminal{}})
 	i.handleEvent(core.EvTurnEnd{Stop: provider.StopLength})
 	i.mu.Lock()
 	defer i.mu.Unlock()

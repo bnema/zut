@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -16,7 +16,7 @@ func TestPortGoalTransitionAlerts(t *testing.T) {
 		for _, status := range []core.GoalStatus{core.GoalBlocked, core.GoalPaused} {
 			for _, infoFirst := range []bool{true, false} {
 				term := &alertTestTerminal{}
-				i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{Info: session.Info{ID: "s1", Goal: &session.GoalSummary{Status: string(core.GoalActive)}}}, InteractiveConfig{Terminal: term, TerminalAlertsEnabled: &enabled})
+				i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{Info: session.Info{ID: "s1", Goal: &session.GoalSummary{Status: string(core.GoalActive)}}}, InteractiveConfig{Terminal: term, TerminalAlertsEnabled: &enabled})
 				goal := session.Event{Kind: session.EvGoal, Data: session.GoalEvent{Status: string(status)}}
 				info := session.Event{Kind: session.EvInfo, Data: session.InfoEvent{Info: session.Info{ID: "s1", Goal: &session.GoalSummary{Status: string(status)}}}}
 				events := []session.Event{goal, info, goal}
@@ -48,9 +48,9 @@ func TestPortGoalCommandForms(t *testing.T) {
 		{"/goal ship it", session.GoalCommand{Op: "set", Objective: "ship it"}},
 	} {
 		t.Run(tt.command, func(t *testing.T) {
-			port := sessionmocks.NewMockPort(t)
+			port := sessiontest.NewPort(t)
 			called := make(chan struct{})
-			port.EXPECT().SetGoal(mock.Anything, tt.want).RunAndReturn(func(context.Context, session.GoalCommand) error { close(called); return nil }).Once()
+			port.MockGoalPort.EXPECT().SetGoal(mock.Anything, tt.want).RunAndReturn(func(context.Context, session.GoalCommand) error { close(called); return nil }).Once()
 			i := newQueuePortInteractive(t, port, session.Snapshot{}, InteractiveConfig{})
 			i.runSlash(context.Background(), tt.command)
 			waitSignal(t, called, "SetGoal")
@@ -61,7 +61,7 @@ func TestPortGoalCommandForms(t *testing.T) {
 // Bare /goal and /goal status read client state; no SetGoal call (the mock
 // has no expectation for it).
 func TestPortGoalStatusIsLocal(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1", Goal: &session.GoalSummary{Objective: "ship it", Status: "active"}}}, InteractiveConfig{})
 	i.runSlash(context.Background(), "/goal")
 	require.Equal(t, "goal active: ship it", i.statusOK)
@@ -77,13 +77,13 @@ func TestPortGoalStatusIsLocal(t *testing.T) {
 	i.handleSessionEvent(context.Background(), session.Event{Seq: 3, Kind: session.EvGoal, Data: session.GoalEvent{}})
 	i.runSlash(context.Background(), "/goal")
 	require.Equal(t, "no autonomous goal", i.statusOK)
-	port.AssertNotCalled(t, "SetGoal", mock.Anything, mock.Anything)
+	port.MockGoalPort.AssertNotCalled(t, "SetGoal", mock.Anything, mock.Anything)
 }
 
 // /goal history renders the snapshot history, then the fresher history a
 // GoalEvent carries; an event without history (older daemon) keeps it.
 func TestPortGoalHistoryFollowsGoalEvents(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s1"}, GoalHistory: []core.SessionGoal{{Objective: "first", Status: core.GoalDone}}}, InteractiveConfig{})
 	i.runSlash(context.Background(), "/goal history")
 	require.Equal(t, "goal history: done (user): first", i.statusOK)
@@ -97,5 +97,5 @@ func TestPortGoalHistoryFollowsGoalEvents(t *testing.T) {
 	i.handleSessionEvent(context.Background(), session.Event{Seq: 3, Kind: session.EvGoal, Data: session.GoalEvent{Status: ""}})
 	i.runSlash(context.Background(), "/goal history")
 	require.Equal(t, want, i.statusOK)
-	port.AssertNotCalled(t, "SetGoal", mock.Anything, mock.Anything)
+	port.MockGoalPort.AssertNotCalled(t, "SetGoal", mock.Anything, mock.Anything)
 }

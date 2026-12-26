@@ -10,7 +10,7 @@ import (
 	"github.com/bnema/zut/packages/tui"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -19,9 +19,9 @@ import (
 // open. The daemon persists daemon-owned toggles and refreshes its tools
 // (session TestApplySettingsPersistsAndRefreshes); the TUI only applies the
 // launch-time limits and mirrors the applied value.
-func newPortSettingsInteractive(t *testing.T, cfg InteractiveConfig) (*Interactive, *sessionmocks.MockPort) {
+func newPortSettingsInteractive(t *testing.T, cfg InteractiveConfig) (*Interactive, *sessiontest.Port) {
 	t.Helper()
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	cfg.Port = port
 	cfg.Terminal = &alertTestTerminal{}
 	i := NewInteractive(cfg)
@@ -31,10 +31,10 @@ func newPortSettingsInteractive(t *testing.T, cfg InteractiveConfig) (*Interacti
 }
 
 // expectApplySettings records each patch and returns the scripted errors.
-func expectApplySettings(port *sessionmocks.MockPort, errs ...error) <-chan session.SettingsPatch {
+func expectApplySettings(port *sessiontest.Port, errs ...error) <-chan session.SettingsPatch {
 	got := make(chan session.SettingsPatch, len(errs))
 	for _, err := range errs {
-		port.EXPECT().ApplySettings(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, p session.SettingsPatch) error {
+		port.MockSettingsPort.EXPECT().ApplySettings(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, p session.SettingsPatch) error {
 			got <- p
 			return err
 		}).Once()
@@ -197,7 +197,7 @@ func TestPortSettingResultOwnedByInputLoop(t *testing.T) {
 		for _, applyErr := range []error{nil, errors.New("disk full")} {
 			i, port := newPortSettingsInteractive(t, InteractiveConfig{})
 			entered, release := make(chan struct{}), make(chan struct{})
-			port.EXPECT().ApplySettings(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, session.SettingsPatch) error {
+			port.MockSettingsPort.EXPECT().ApplySettings(mock.Anything, mock.Anything).RunAndReturn(func(context.Context, session.SettingsPatch) error {
 				close(entered)
 				<-release
 				return applyErr

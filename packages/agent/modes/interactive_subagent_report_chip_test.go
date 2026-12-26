@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/assert"
 )
@@ -25,7 +25,7 @@ func TestSlidingInChipSummarizesSubagentReports(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			term := &alertTestTerminal{}
-			i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{
+			i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{
 				Info:  session.Info{Run: session.RunStateRunning},
 				Queue: []session.QueuedInput{{Input: tt.input}},
 			}, InteractiveConfig{Theme: tui.Dark, Terminal: term})

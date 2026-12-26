@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -146,13 +146,13 @@ func portScreenCursor(data string, rows, cols int) (screen string, cursorRow, cu
 func TestInteractivePortReplyRemainsOnScreen(t *testing.T) {
 	for _, history := range []int{0, 40} {
 		t.Run(fmt.Sprintf("history_%d", history), func(t *testing.T) {
-			port := sessionmocks.NewMockPort(t)
+			port := sessiontest.NewPort(t)
 			events := make(chan session.Event, 32)
 			var messages []provider.Message
 			for n := 0; n < history; n++ {
 				messages = append(messages, portUserMessage(fmt.Sprintf("history line %d", n)))
 			}
-			port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}, Messages: messages, Seq: 1}, nil).Once()
+			port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}, Messages: messages, Seq: 1}, nil).Once()
 			expectPortSubscribe(port, events, nil)
 			r := startPortInteractive(t, port, nil)
 			seq := uint64(1)
@@ -189,7 +189,7 @@ func TestInteractivePortReplyRemainsOnScreen(t *testing.T) {
 			r.i.mu.Lock()
 			snapshot := session.Snapshot{Info: r.i.portInfo, Messages: append([]provider.Message(nil), r.i.portMsgs...), Seq: seq + 1}
 			r.i.mu.Unlock()
-			port.EXPECT().Snapshot(mock.Anything).Return(snapshot, nil).Once()
+			port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(snapshot, nil).Once()
 			send(session.Event{Kind: session.EvMessagesReplaced, Data: session.MessagesReplacedEvent{}})
 			require.Eventually(t, func() bool { r.i.mu.Lock(); defer r.i.mu.Unlock(); return r.i.lastSeq == seq }, time.Second, 10*time.Millisecond)
 			require.Eventually(t, func() bool { return strings.Contains(portScreen(r.term.String()), reply) }, time.Second, 10*time.Millisecond)

@@ -169,7 +169,7 @@ func (b *rpcBridge) subscribe() error {
 // pump forwards events of the current session until its stream ends. port
 // is that session's port, captured at subscribe time: clear swaps b.h, so
 // pending declines must not read it.
-func (b *rpcBridge) pump(port session.Port, events <-chan session.Event, done chan struct{}) {
+func (b *rpcBridge) pump(port session.RequestPort, events <-chan session.Event, done chan struct{}) {
 	defer close(done)
 	for ev := range events {
 		switch ev.Kind {

@@ -123,7 +123,7 @@ func (s *Service) RunBridge(ctx context.Context, port session.Port, ready func(e
 	return err
 }
 
-func disableWebSearch(ctx context.Context, port session.Port) error {
+func disableWebSearch(ctx context.Context, port session.SettingsPort) error {
 	off := false
 	return port.ApplySettings(ctx, session.SettingsPatch{WebSearchEnabled: &off})
 }

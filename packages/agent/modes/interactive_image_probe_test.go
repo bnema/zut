@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/mock"
@@ -52,9 +52,9 @@ func TestInteractiveGraphicsReplyShowsImages(t *testing.T) {
 	var picture bytes.Buffer
 	require.NoError(t, png.Encode(&picture, image.NewRGBA(image.Rect(0, 0, 8, 8))))
 
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 4)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{
 		Info: session.Info{ID: "s1", Run: session.RunStateIdle},
 		Messages: []provider.Message{
 			{Role: provider.RoleAssistant, Content: []provider.Content{
@@ -97,9 +97,9 @@ func TestInteractiveGraphicsReplyRespectsDisabledSetting(t *testing.T) {
 
 func TestInteractiveProbeStartupOutput(t *testing.T) {
 	setUnknownTerminal(t, "xterm-256color")
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 4)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 
 	disabled := false
@@ -119,9 +119,9 @@ func TestInteractiveProbeStartupOutput(t *testing.T) {
 
 func TestInteractiveDoesNotAskADumbTerminal(t *testing.T) {
 	setUnknownTerminal(t, "dumb")
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 4)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1", Run: session.RunStateIdle}}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 
 	r, term := startPortKeys(t, port)

@@ -7,17 +7,17 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
-func startPortSettings(t *testing.T, info session.Info) (*sessionmocks.MockPort, *portRun, *keyTerminal) {
+func startPortSettings(t *testing.T, info session.Info) (*sessiontest.Port, *portRun, *keyTerminal) {
 	t.Helper()
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	events := make(chan session.Event, 4)
 	info.ID, info.Run = "s1", session.RunStateIdle
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: info}, nil).Once()
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: info}, nil).Once()
 	expectPortSubscribe(port, events, nil)
 	r, term := startPortKeys(t, port)
 	return port, r, term
@@ -27,7 +27,7 @@ func TestInteractivePortModelCommandSetsModel(t *testing.T) {
 	port, _, term := startPortSettings(t, session.Info{})
 	called := make(chan struct{})
 	var gotProv, gotModel string
-	port.EXPECT().SetModel(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, p, m string) error {
+	port.MockModelPort.EXPECT().SetModel(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, p, m string) error {
 		gotProv, gotModel = p, m
 		close(called)
 		return nil
@@ -42,7 +42,7 @@ func TestInteractivePortFastTogglesFromInfo(t *testing.T) {
 	port, r, term := startPortSettings(t, session.Info{FastMode: true})
 	called := make(chan struct{})
 	got := true
-	port.EXPECT().SetFastMode(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, enabled bool) error {
+	port.MockModelPort.EXPECT().SetFastMode(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, enabled bool) error {
 		got = enabled
 		close(called)
 		return nil
@@ -57,7 +57,7 @@ func TestInteractivePortProfileAppliesProfile(t *testing.T) {
 	port, r, term := startPortSettings(t, profileInfo(0, map[int]session.QuickModelShortcut{2: profSol}))
 	require.Eventually(t, func() bool { return len(r.i.SessionInfo().Profiles) == 9 }, 5*time.Second, 10*time.Millisecond)
 	called := make(chan struct{})
-	port.EXPECT().ApplyProfile(mock.Anything, 2).RunAndReturn(func(context.Context, int) error {
+	port.MockProfilePort.EXPECT().ApplyProfile(mock.Anything, 2).RunAndReturn(func(context.Context, int) error {
 		close(called)
 		return nil
 	}).Once()
@@ -68,16 +68,16 @@ func TestInteractivePortProfileAppliesProfile(t *testing.T) {
 func TestInteractivePortProfileErrorShown(t *testing.T) {
 	port, r, term := startPortSettings(t, profileInfo(0, map[int]session.QuickModelShortcut{3: profSol}))
 	require.Eventually(t, func() bool { return len(r.i.SessionInfo().Profiles) == 9 }, 5*time.Second, 10*time.Millisecond)
-	port.EXPECT().ApplyProfile(mock.Anything, 3).Return(errors.New("daemonrefused")).Once()
+	port.MockProfilePort.EXPECT().ApplyProfile(mock.Anything, 3).Return(errors.New("daemonrefused")).Once()
 	term.send("/profile 3\r")
 	r.waitOutput(t, "profile 3: daemonrefused")
 }
 
 // Without Run, so the direct call does not race the render loop.
 func TestInteractivePortReasoningPickSetsReasoning(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	called := make(chan struct{})
-	port.EXPECT().SetReasoning(mock.Anything, "high").RunAndReturn(func(context.Context, string) error {
+	port.MockModelPort.EXPECT().SetReasoning(mock.Anything, "high").RunAndReturn(func(context.Context, string) error {
 		close(called)
 		return nil
 	}).Once()
@@ -87,10 +87,10 @@ func TestInteractivePortReasoningPickSetsReasoning(t *testing.T) {
 }
 
 func TestInteractivePortSettingToggleAppliesPatch(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	called := make(chan struct{})
 	var got session.SettingsPatch
-	port.EXPECT().ApplySettings(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, p session.SettingsPatch) error {
+	port.MockSettingsPort.EXPECT().ApplySettings(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, p session.SettingsPatch) error {
 		got = p
 		close(called)
 		return nil

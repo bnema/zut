@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/tui"
 	"github.com/stretchr/testify/require"
@@ -15,7 +15,7 @@ import (
 func TestSnapshotInfoNoteKeepsShownError(t *testing.T) {
 	note := session.Note{Level: "error", Text: "http 400: nope"}
 	snap := session.Snapshot{Notes: []session.Note{{Level: "info", Text: "[ext] ready"}, note}}
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessiontest.NewPort(t)})
 	i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvNote, Data: session.NoteEvent{Note: note}})
 
 	i.hydrateLocked(snap)
@@ -30,7 +30,7 @@ func TestSnapshotInfoNoteKeepsShownError(t *testing.T) {
 func TestSnapshotRepetitionStopIsShownOnce(t *testing.T) {
 	const reason = "stopped a repetitive loop after 3 identical attempts"
 	snap := session.Snapshot{Notes: []session.Note{{Level: "error", Text: reason}}}
-	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
+	i := NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessiontest.NewPort(t)})
 	i.handleSessionEvent(context.Background(), session.Event{Kind: session.EvAgent, Agent: core.EvRepetitionGuard{Stage: core.RepetitionGuardStopped, Count: 3}})
 	require.Equal(t, reason, i.statusErr)
 
@@ -45,7 +45,7 @@ func TestSnapshotErrorIsShownOnce(t *testing.T) {
 	live := func(i *Interactive, ev session.Event) { i.handleSessionEvent(context.Background(), ev) }
 
 	newView := func() *Interactive {
-		return NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessionmocks.NewMockPort(t)})
+		return NewInteractive(InteractiveConfig{Theme: tui.Dark, Port: sessiontest.NewPort(t)})
 	}
 
 	attaching := newView()

@@ -6,14 +6,14 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
 
 func TestCanResumeSessionSelectionRejectsBusyTurn(t *testing.T) {
-	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{Info: session.Info{Run: session.RunStateIdle}}, InteractiveConfig{})
+	i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{Info: session.Info{Run: session.RunStateIdle}}, InteractiveConfig{})
 	if !i.canResumeSessionSelection() {
 		t.Fatal("idle session rejected selection")
 	}
@@ -28,10 +28,10 @@ func TestCanResumeSessionSelectionRejectsBusyTurn(t *testing.T) {
 func TestSlashPromptsSubmitThroughPort(t *testing.T) {
 	for _, command := range []string{"/study", "/skill:review focus here"} {
 		t.Run(command, func(t *testing.T) {
-			port := sessionmocks.NewMockPort(t)
+			port := sessiontest.NewPort(t)
 			called := make(chan session.Input, 1)
-			port.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error { called <- in; return nil }).Once()
-			port.EXPECT().SkillList(mock.Anything).Return(reviewSkillList(), nil).Maybe()
+			port.MockTurnPort.EXPECT().Submit(mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, in session.Input) error { called <- in; return nil }).Once()
+			port.MockSkillPort.EXPECT().SkillList(mock.Anything).Return(reviewSkillList(), nil).Maybe()
 			i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{Run: session.RunStateRunning}}, InteractiveConfig{CWD: t.TempDir()})
 			i.runSlash(context.Background(), command)
 			if command != "/study" {
@@ -58,7 +58,7 @@ func TestSlashPromptsSubmitThroughPort(t *testing.T) {
 }
 
 func TestSessionInfoWaitingResidentsReplacesStaleResponseActivity(t *testing.T) {
-	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{Info: session.Info{Run: session.RunStateIdle}}, InteractiveConfig{})
+	i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{Info: session.Info{Run: session.RunStateIdle}}, InteractiveConfig{})
 	ctx := context.Background()
 	info := session.Info{ID: "s1", Run: session.RunStateRunning, Provider: "test", Model: "test-model"}
 	sendInfo := func() {

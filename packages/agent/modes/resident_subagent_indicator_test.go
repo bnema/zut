@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/agent/subagents"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -109,7 +109,7 @@ func newResidentIndicatorPortInteractive(t *testing.T, term *residentIndicatorTe
 	for index := range residents {
 		residents[index] = session.ResidentSummary{ID: fmt.Sprintf("child-%02d", index), Profile: fmt.Sprintf("agent-%02d", index), State: string(subagents.ResidentRunning)}
 	}
-	i := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{Info: session.Info{Run: session.RunStateIdle, Residents: residents}}, InteractiveConfig{Terminal: term, Theme: tui.Dark})
+	i := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{Info: session.Info{Run: session.RunStateIdle, Residents: residents}}, InteractiveConfig{Terminal: term, Theme: tui.Dark})
 	i.clock = func() time.Time { return time.Date(2026, time.August, 13, 12, 0, 0, 0, time.UTC) }
 	i.rend.Resize(term.cols, term.rows)
 	return i

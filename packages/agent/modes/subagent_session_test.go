@@ -11,6 +11,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/agent/subagents"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
@@ -217,7 +218,7 @@ func TestInteractiveResidentChildMouseReportingFollowsOverlay(t *testing.T) {
 }
 
 func TestResidentChildSessionPagesOlderHistoryThroughPort(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessionmocks.NewMockResidentPort(t)
 	msg := func(text string) subagents.ResidentHistoryItem {
 		raw, err := json.Marshal(provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: text}}})
 		if err != nil {
@@ -238,7 +239,7 @@ func TestResidentChildSessionPagesOlderHistoryThroughPort(t *testing.T) {
 }
 
 func TestResidentChildSessionReportsPortError(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessionmocks.NewMockResidentPort(t)
 	port.EXPECT().ResidentHistory(mock.Anything, "child", "", 200).Return(subagents.ResidentHistoryPage{}, errors.New("unknown child")).Once()
 	session := newResidentChildSession(port, "child", tui.Dark)
 	if !session.BeginLoad() {
@@ -267,7 +268,8 @@ func residentSummaryFixture(id, state string) session.ResidentSummary {
 func TestInteractiveResidentInfoEventRefreshesOpenChildSession(t *testing.T) {
 	root := t.TempDir()
 	writeResidentJournal(t, root, "child", core.EvAssistantMessage{Message: provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: "first"}}}})
-	port := journalPort(t, root)
+	port := sessiontest.NewPort(t)
+	port.MockResidentPort = journalPort(t, root)
 	interactive := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s", Residents: []session.ResidentSummary{{ID: "child", State: string(subagents.ResidentRunning)}}}}, InteractiveConfig{Theme: tui.Dark})
 	interactive.openResidentChildSession("child")
 	child := interactive.residentChildSession
@@ -288,7 +290,7 @@ func TestInteractiveResidentInfoEventRefreshesOpenChildSession(t *testing.T) {
 func TestInteractiveResidentInfoEventReloadsOnlyOnHistoryChange(t *testing.T) {
 	// No ResidentHistory expectation for the unchanged events: the mock fails
 	// the test if a reload reaches the port.
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	interactive := &Interactive{}
 	child := newResidentChildSession(port, "child", tui.Dark)
 	interactive.residentChildSession = child
@@ -339,7 +341,7 @@ func TestResidentListChangedIgnoresLiveOnlyFields(t *testing.T) {
 // ReloadRecent keeps the current transcript visible until the new one is
 // complete.
 func TestResidentChildSessionReloadKeepsMessagesUntilReady(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessionmocks.NewMockResidentPort(t)
 	item := func(text string) subagents.ResidentHistoryItem {
 		raw, err := json.Marshal(provider.Message{Role: provider.RoleAssistant, Content: []provider.Content{provider.TextBlock{Text: text}}})
 		if err != nil {
@@ -392,9 +394,9 @@ func residentLoadIdle(child *residentChildSession) bool {
 
 func TestInteractiveInputDownOpensResidentPickerAndEnterOpensLiveChild(t *testing.T) {
 	spec := subagents.ResidentChildSpec{ID: "child"}
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().ResidentList(mock.Anything, mock.Anything, mock.Anything).Return([]subagents.ResidentSnapshot{{ID: spec.ID, State: subagents.ResidentIdle}}, 1, nil)
-	port.EXPECT().ResidentHistory(mock.Anything, spec.ID, "", 200).Return(subagents.ResidentHistoryPage{}, nil).Maybe()
+	port := sessiontest.NewPort(t)
+	port.MockResidentPort.EXPECT().ResidentList(mock.Anything, mock.Anything, mock.Anything).Return([]subagents.ResidentSnapshot{{ID: spec.ID, State: subagents.ResidentIdle}}, 1, nil)
+	port.MockResidentPort.EXPECT().ResidentHistory(mock.Anything, spec.ID, "", 200).Return(subagents.ResidentHistoryPage{}, nil).Maybe()
 	interactive := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{ID: "s", Residents: []session.ResidentSummary{{ID: spec.ID, State: string(subagents.ResidentIdle)}}}}, InteractiveConfig{Theme: tui.Dark})
 	interactive.ed.SetValue("draft")
 
@@ -432,9 +434,9 @@ func containsLine(lines []string, needle string) bool {
 
 // journalPort serves ResidentHistory from on-disk resident journals, as the
 // daemon does, so child-session tests exercise real history pages.
-func journalPort(t *testing.T, root string) *sessionmocks.MockPort {
+func journalPort(t *testing.T, root string) *sessionmocks.MockResidentPort {
 	t.Helper()
-	port := sessionmocks.NewMockPort(t)
+	port := sessionmocks.NewMockResidentPort(t)
 	port.EXPECT().ResidentHistory(mock.Anything, mock.Anything, mock.Anything, mock.Anything).RunAndReturn(func(_ context.Context, childID, cursor string, limit int) (subagents.ResidentHistoryPage, error) {
 		return subagents.ReadResidentHistoryPage(filepath.Join(root, childID), cursor, limit)
 	}).Maybe()
@@ -464,14 +466,14 @@ func writeResidentJournal(t *testing.T, root, childID string, events ...core.Age
 // /subagents kill and send run ResidentAction off the input goroutine and
 // report through the status line once it returns.
 func TestSubagentsSlashActionsRunAsynchronously(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	interactive := newQueuePortInteractive(t, port, session.Snapshot{}, InteractiveConfig{Theme: tui.Dark})
 	release := make(chan struct{})
-	port.EXPECT().ResidentAction(mock.Anything, session.ResidentCommand{Op: "stop", ChildID: "child"}).RunAndReturn(func(context.Context, session.ResidentCommand) error {
+	port.MockResidentPort.EXPECT().ResidentAction(mock.Anything, session.ResidentCommand{Op: "stop", ChildID: "child"}).RunAndReturn(func(context.Context, session.ResidentCommand) error {
 		<-release
 		return nil
 	}).Once()
-	port.EXPECT().ResidentAction(mock.Anything, session.ResidentCommand{Op: "resume", ChildID: "child", Prompt: "go on"}).Return(errors.New("busy")).Once()
+	port.MockResidentPort.EXPECT().ResidentAction(mock.Anything, session.ResidentCommand{Op: "resume", ChildID: "child", Prompt: "go on"}).Return(errors.New("busy")).Once()
 
 	// Returns while the daemon call is still blocked.
 	interactive.runResidentSubagents(context.Background(), []string{"kill", "child"})
@@ -483,7 +485,7 @@ func TestSubagentsSlashActionsRunAsynchronously(t *testing.T) {
 }
 
 func TestSubagentsSlashResultSubcommandRemoved(t *testing.T) {
-	interactive := newQueuePortInteractive(t, sessionmocks.NewMockPort(t), session.Snapshot{}, InteractiveConfig{Theme: tui.Dark})
+	interactive := newQueuePortInteractive(t, sessiontest.NewPort(t), session.Snapshot{}, InteractiveConfig{Theme: tui.Dark})
 	interactive.runResidentSubagents(context.Background(), []string{"result", "child"})
 	interactive.mu.Lock()
 	defer interactive.mu.Unlock()

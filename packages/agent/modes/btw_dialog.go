@@ -142,7 +142,7 @@ func (d *btwDialog) liveRemoteLocked(rem *btwRemote, generation uint64) bool {
 
 // answerRemote calls fn on the fork's port only while rem is still the live
 // side session of generation; a closed or replaced fork rejects the answer.
-func (d *btwDialog) answerRemote(rem *btwRemote, generation uint64, id string, fn func(context.Context, session.Port) error) error {
+func (d *btwDialog) answerRemote(rem *btwRemote, generation uint64, id string, fn func(context.Context, session.RequestPort) error) error {
 	d.mu.Lock()
 	if !d.liveRemoteLocked(rem, generation) {
 		d.mu.Unlock()
@@ -179,7 +179,7 @@ func (d *btwDialog) handleRemotePending(rem *btwRemote, generation uint64, ev se
 		id := data.Pending.ID
 		// Off the event loop, which must keep draining.
 		go func() {
-			_ = d.answerRemote(rem, generation, id, func(ctx context.Context, port session.Port) error {
+			_ = d.answerRemote(rem, generation, id, func(ctx context.Context, port session.RequestPort) error {
 				return port.AnswerQuestion(ctx, id, nil)
 			})
 		}()
@@ -215,11 +215,11 @@ func (d *btwDialog) handleRemotePending(rem *btwRemote, generation uint64, ev se
 		d.mu.Unlock()
 		id := p.ID
 		pendingHook(local, p, func(dec core.ConfirmDecision) {
-			_ = d.answerRemote(rem, generation, id, func(ctx context.Context, port session.Port) error {
+			_ = d.answerRemote(rem, generation, id, func(ctx context.Context, port session.RequestPort) error {
 				return port.AnswerConfirmation(ctx, id, dec)
 			})
 		}, func(answers []tools.QuestionAnswer) {
-			_ = d.answerRemote(rem, generation, id, func(ctx context.Context, port session.Port) error {
+			_ = d.answerRemote(rem, generation, id, func(ctx context.Context, port session.RequestPort) error {
 				return port.AnswerQuestion(ctx, id, answers)
 			})
 		})

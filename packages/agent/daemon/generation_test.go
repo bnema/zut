@@ -36,7 +36,7 @@ func TestGenerationMovesWithOpenSessions(t *testing.T) {
 	require.NoError(t, err)
 	moved("forget", func() { d.forget(d.lookup("forgotten"), "exit") })
 	newPath := filepath.Join(t.TempDir(), "new.jsonl")
-	closed.h.EXPECT().ChangeCWD(mock.Anything, "/w/next").RunAndReturn(func(context.Context, string) error {
+	closed.h.MockWorkspacePort.EXPECT().ChangeCWD(mock.Anything, "/w/next").RunAndReturn(func(context.Context, string) error {
 		closed.set(func(i *session.Info) { i.SessionPath = newPath })
 		return nil
 	}).Once()

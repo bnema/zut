@@ -3,10 +3,10 @@ package modes
 import (
 	"context"
 	"errors"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"strings"
 	"testing"
 
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 )
@@ -14,7 +14,7 @@ import (
 // Without Run: refreshDictation is driven directly with a queued result.
 // The transcript is a draft: it lands in the editor and is never submitted.
 func TestInteractivePortDictationInsertsDraft(t *testing.T) {
-	port := sessionmocks.NewMockPort(t) // no Submit expectation: a call fails the test
+	port := sessiontest.NewPort(t) // no Submit expectation: a call fails the test
 	i := NewInteractive(InteractiveConfig{Terminal: &alertTestTerminal{}, Port: port})
 	events := make(chan dictationEvent, 1)
 	done := make(chan struct{})

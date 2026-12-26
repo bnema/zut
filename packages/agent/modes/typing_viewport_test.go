@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"github.com/bnema/zut/packages/tui"
@@ -75,9 +75,9 @@ func newTypingSession(t *testing.T, before, after int, size image.Point) *typing
 	t.Helper()
 	messages := imageTranscript(t, before, after, size)
 
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "typing", Run: session.RunStateIdle}, Messages: messages, Seq: 1}, nil).Once()
-	port.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
+	port := sessiontest.NewPort(t)
+	port.MockStatePort.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "typing", Run: session.RunStateIdle}, Messages: messages, Seq: 1}, nil).Once()
+	port.MockStatePort.EXPECT().Subscribe(mock.Anything, uint64(1)).Return(make(chan session.Event), nil).Once()
 
 	s := &typingSession{term: &alertTestTerminal{cols: typingCols, rows: typingRows}, seq: 1}
 	s.i = NewInteractive(InteractiveConfig{Port: port, Terminal: s.term, Theme: tui.Dark, CWD: "/work/project"})

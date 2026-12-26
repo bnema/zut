@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/bnema/zut/packages/agent/session"
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"github.com/bnema/zut/packages/tui"
 )
 
@@ -19,8 +19,8 @@ func TestJumpCommandIsUnknown(t *testing.T) {
 	require.False(t, isKnownSlashCommand("/jump"))
 	require.Empty(t, newSlashSuggester().matches("/jump"))
 
-	port := sessionmocks.NewMockPort(t)
-	port.EXPECT().InvokeExtensionCommand(mock.Anything, "jump", "").
+	port := sessiontest.NewPort(t)
+	port.MockExtensionPort.EXPECT().InvokeExtensionCommand(mock.Anything, "jump", "").
 		Return(errors.New("zut daemon: unknown extension command: jump")).Once()
 	i := newQueuePortInteractive(t, port, session.Snapshot{Info: session.Info{Run: session.RunStateIdle}}, InteractiveConfig{})
 

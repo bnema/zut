@@ -2,9 +2,9 @@ package modes
 
 import (
 	"context"
+	"github.com/bnema/zut/packages/agent/session/sessiontest"
 	"testing"
 
-	"github.com/bnema/zut/packages/agent/session/sessionmocks"
 	"github.com/stretchr/testify/mock"
 )
 
@@ -16,9 +16,9 @@ func TestRunSlashCommandNameCaseInsensitive(t *testing.T) {
 }
 
 func TestRunSlashPreservesArgumentCase(t *testing.T) {
-	port := sessionmocks.NewMockPort(t)
+	port := sessiontest.NewPort(t)
 	called := make(chan struct{})
-	port.EXPECT().ChangeCWD(mock.Anything, "/Users/Example/Mixed Case").RunAndReturn(func(context.Context, string) error {
+	port.MockWorkspacePort.EXPECT().ChangeCWD(mock.Anything, "/Users/Example/Mixed Case").RunAndReturn(func(context.Context, string) error {
 		close(called)
 		return nil
 	}).Once()
