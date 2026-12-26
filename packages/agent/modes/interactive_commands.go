@@ -1176,16 +1176,9 @@ func (i *Interactive) portSwitchWithTreeSelection(label string, resolve func(con
 			fail(fmt.Errorf("attach %s: %w", id, err))
 			return
 		}
-		snap, err := port.Snapshot(callCtx)
+		snap, events, subCancel, err := openPortStream(callCtx, ctx, port)
 		if err != nil {
-			fail(fmt.Errorf("session snapshot: %w", err))
-			return
-		}
-		subCtx, subCancel := context.WithCancel(ctx)
-		events, err := port.Subscribe(subCtx, snap.Seq)
-		if err != nil {
-			subCancel()
-			fail(fmt.Errorf("session subscribe: %w", err))
+			fail(err)
 			return
 		}
 		res.id, res.port, res.snap, res.events, res.cancel = id, port, snap, events, subCancel

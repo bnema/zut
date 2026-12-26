@@ -3,9 +3,11 @@ package modes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bnema/zut/packages/agent/session"
@@ -203,6 +205,206 @@ func TestInteractivePortResnapshotOnMessagesReplaced(t *testing.T) {
 	defer r.i.mu.Unlock()
 	require.Len(t, r.i.portMsgs, 1)
 	require.Equal(t, "compactedsummary", r.i.portMsgs[0].Content[0].(provider.TextBlock).Text)
+}
+
+// A session that keeps publishing while each snapshot is on its way must not
+// send the view into an endless series of snapshots.
+func TestInteractivePortResnapshotCatchesUpWithBusySession(t *testing.T) {
+	port := sessionmocks.NewMockPort(t)
+	events := make(chan session.Event, 64)
+	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "s1"}, Seq: 1}, nil).Once()
+	expectPortSubscribe(port, events, nil)
+	loop := make(chan func())
+	seq := uint64(2)
+	note := func(text string) {
+		seq++
+		events <- session.Event{Seq: seq, Kind: session.EvNote, Data: session.NoteEvent{Note: session.Note{Level: "info", Text: text}}}
+	}
+	requested, applied := make(chan struct{}), make(chan struct{})
+	port.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(context.Context) (session.Snapshot, error) {
+		at := seq
+		note("firstwave")
+		close(requested)
+		<-applied // so this snapshot is outdated
+		return session.Snapshot{Info: session.Info{ID: "s1"}, Seq: at}, nil
+	}).Once()
+	port.EXPECT().Snapshot(mock.Anything).RunAndReturn(func(context.Context) (session.Snapshot, error) {
+		at := seq
+		note("secondwave")
+		// Run the loop often enough that it would read an event left to it.
+		for range 30 {
+			ran := make(chan struct{})
+			loop <- func() { close(ran) }
+			<-ran
+		}
+		return session.Snapshot{Info: session.Info{ID: "s1"}, Seq: at, Messages: []provider.Message{portUserMessage("freshtranscript")}}, nil
+	}).Once()
+
+	r := startPortInteractive(t, port, nil, func(i *Interactive) { i.loopCalls = loop })
+	events <- session.Event{Seq: 2, Kind: session.EvMessagesReplaced, Data: session.MessagesReplacedEvent{}}
+	<-requested
+	r.waitOutput(t, "firstwave")
+	close(applied)
+	r.waitOutput(t, "freshtranscript")
+	r.waitOutput(t, "secondwave")
+}
+
+// startHeldResnapshot attaches a session and brings it to a pending refresh
+// that holds the event stream, with every event up to Seq 3 applied.
+func startHeldResnapshot(t *testing.T, second session.Snapshot) *Interactive {
+	t.Helper()
+	i, ctx := newPortAlertInteractive(t, &alertTestTerminal{})
+	port := i.port.(*sessionmocks.MockPort)
+	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: session.Info{ID: "alert"}, Seq: 2}, nil).Once()
+	port.EXPECT().Snapshot(mock.Anything).Return(second, nil).Once()
+	i.handleSessionEvent(ctx, session.Event{Seq: 2, Kind: session.EvMessagesReplaced, Data: session.MessagesReplacedEvent{}})
+	// A refresh is pending already, so this one must not start another.
+	i.handleSessionEvent(ctx, session.Event{Seq: 3, Kind: session.EvMessagesReplaced, Data: session.MessagesReplacedEvent{}})
+	i.applySessionResult(ctx, <-i.sessionResults)
+	require.Equal(t, i.events, i.heldEvents)
+	return i
+}
+
+func TestInteractivePortHeldEventsKeepOneShotEffects(t *testing.T) {
+	i := startHeldResnapshot(t, session.Snapshot{Info: session.Info{ID: "alert", Run: session.RunStateIdle}, Seq: 6})
+	i.applySessionResult(t.Context(), <-i.sessionResults)
+	require.Nil(t, i.heldEvents)
+	// The snapshot covers these events, which were left unread.
+	insert := session.Event{Seq: 4, Kind: session.EvExtInsert, Data: session.ExtInsertEvent{Text: "inserted"}}
+	covered := []session.Event{
+		insert,
+		{Seq: 5, Kind: session.EvAgent, Agent: core.EvUserMessage{Message: portUserMessage("covered")}},
+		{Seq: 6, Kind: session.EvAgent, Agent: core.EvTurnEnd{Stop: provider.StopEnd}},
+		insert, // replayed
+	}
+	for _, ev := range covered {
+		require.False(t, i.handleSessionEvent(t.Context(), ev))
+	}
+	require.Equal(t, "inserted", i.ed.Value())
+	require.Empty(t, i.portMsgs)
+	require.NotNil(t, i.pendingAlert)
+}
+
+// Core reports a turn end after each step and retry, so only the last one
+// before the session went idle counts.
+func TestInteractivePortCoveredTurnAlertsOnce(t *testing.T) {
+	end := func(stop provider.StopReason) core.EvTurnEnd { return core.EvTurnEnd{Stop: stop} }
+	for name, tc := range map[string]struct {
+		run   session.RunState
+		turns []core.AgentEvent
+		alert bool
+	}{
+		"steps":     {session.RunStateIdle, []core.AgentEvent{end(provider.StopToolUse), core.EvTurnStart{}, end(provider.StopEnd)}, true},
+		"cancelled": {session.RunStateIdle, []core.AgentEvent{end(provider.StopToolUse), core.EvTurnStart{}, end(provider.StopAborted)}, false},
+		"busy":      {session.RunStateRunning, []core.AgentEvent{end(provider.StopEnd)}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			last := uint64(3 + len(tc.turns))
+			i := startHeldResnapshot(t, session.Snapshot{Info: session.Info{ID: "alert", Run: tc.run}, Seq: last})
+			i.applySessionResult(t.Context(), <-i.sessionResults)
+			for n, ev := range tc.turns {
+				require.Nil(t, i.pendingAlert, "alert before every covered event was read")
+				i.handleSessionEvent(t.Context(), session.Event{Seq: uint64(4 + n), Kind: session.EvAgent, Agent: ev})
+			}
+			require.Equal(t, tc.alert, i.pendingAlert != nil)
+			if tc.run == session.RunStateRunning {
+				i.handleSessionEvent(t.Context(), session.Event{Seq: last + 1, Kind: session.EvInfo, Data: session.InfoEvent{Info: session.Info{ID: "alert", Run: session.RunStateIdle}}})
+				require.NotNil(t, i.pendingAlert)
+			}
+		})
+	}
+}
+
+// A turn that ended before the refresh was applied still alerts.
+func TestInteractivePortRefreshKeepsTurnEnd(t *testing.T) {
+	i, ctx := newPortAlertInteractive(t, &alertTestTerminal{})
+	idle := session.Info{ID: "alert", Run: session.RunStateIdle}
+	i.port.(*sessionmocks.MockPort).EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Info: idle, Seq: 4}, nil).Once()
+	i.handleSessionEvent(ctx, session.Event{Seq: 2, Kind: session.EvInfo, Data: session.InfoEvent{Info: session.Info{ID: "alert", Run: session.RunStateRunning}}})
+	i.handleSessionEvent(ctx, session.Event{Seq: 3, Kind: session.EvMessagesReplaced, Data: session.MessagesReplacedEvent{}})
+	i.handleSessionEvent(ctx, session.Event{Seq: 4, Kind: session.EvAgent, Agent: core.EvTurnEnd{Stop: provider.StopEnd}})
+	i.applySessionResult(ctx, <-i.sessionResults)
+	require.NotNil(t, i.pendingAlert)
+}
+
+func TestInteractivePortResnapshotRetriesForSkippedRequest(t *testing.T) {
+	i, ctx := newPortAlertInteractive(t, &alertTestTerminal{})
+	port := i.port.(*sessionmocks.MockPort)
+	port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{}, errors.New("lost")).Twice()
+	for seq := uint64(2); seq <= 3; seq++ {
+		i.handleSessionEvent(ctx, session.Event{Seq: seq, Kind: session.EvMessagesReplaced, Data: session.MessagesReplacedEvent{}})
+	}
+	i.applySessionResult(ctx, <-i.sessionResults)
+	require.Empty(t, i.statusErr)
+	i.applySessionResult(ctx, <-i.sessionResults)
+	require.Contains(t, i.statusErr, "lost") // no further request to serve
+	require.Zero(t, i.resnapshotGen)
+}
+
+func TestInteractivePortResnapshotAcceptsRestartedSequence(t *testing.T) {
+	i := startHeldResnapshot(t, session.Snapshot{Info: session.Info{ID: "alert"}, Seq: 0, Messages: []provider.Message{portUserMessage("restarted")}})
+	i.applySessionResult(t.Context(), <-i.sessionResults)
+	require.Nil(t, i.heldEvents)
+	require.Len(t, i.portMsgs, 1)
+	i.handleSessionEvent(t.Context(), session.Event{Seq: 1, Kind: session.EvTitle, Data: session.TitleEvent{Title: "live"}})
+	require.Equal(t, "live", i.sessionTitle)
+}
+
+func TestOpenPortStreamRetriesOnlyExpiredSnapshots(t *testing.T) {
+	refused := errors.New("refused")
+	for name, tc := range map[string]struct {
+		subscribe []error
+		want      error
+	}{
+		"expired once":   {subscribe: []error{session.ErrSeqTooOld, nil}},
+		"always expired": {subscribe: []error{session.ErrSeqTooOld, session.ErrSeqTooOld, session.ErrSeqTooOld}, want: session.ErrSeqTooOld},
+		"refused":        {subscribe: []error{refused}, want: refused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			port := sessionmocks.NewMockPort(t)
+			for n, err := range tc.subscribe {
+				seq := uint64(n + 1)
+				port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{Seq: seq}, nil).Once()
+				port.EXPECT().Subscribe(mock.Anything, seq).Return(nil, err).Once()
+			}
+			snap, _, cancel, err := openPortStream(t.Context(), t.Context(), port)
+			require.ErrorIs(t, err, tc.want)
+			if err == nil {
+				cancel()
+				require.Equal(t, uint64(len(tc.subscribe)), snap.Seq)
+			}
+		})
+	}
+}
+
+// The deadline of the calls bounds the subscribe, but not the stream.
+func TestOpenPortStreamDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		port := sessionmocks.NewMockPort(t)
+		port.EXPECT().Snapshot(mock.Anything).Return(session.Snapshot{}, nil).Twice()
+		var stream context.Context
+		port.EXPECT().Subscribe(mock.Anything, uint64(0)).RunAndReturn(func(ctx context.Context, _ uint64) (<-chan session.Event, error) {
+			stream = ctx
+			return nil, nil
+		}).Once()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, _, stop, err := openPortStream(ctx, t.Context(), port)
+		require.NoError(t, err)
+		<-ctx.Done()
+		synctest.Wait()
+		require.NoError(t, stream.Err())
+		stop()
+
+		port.EXPECT().Subscribe(mock.Anything, uint64(0)).RunAndReturn(func(ctx context.Context, _ uint64) (<-chan session.Event, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}).Once()
+		ctx, cancel = context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, _, _, err = openPortStream(ctx, t.Context(), port)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
 }
 
 func TestInteractivePortDetachedByOtherExits(t *testing.T) {

@@ -383,6 +383,19 @@ type Interactive struct {
 	// portClearUnsupportedGen+1 marks the sessionGen whose daemon lacks
 	// ClearQueuedUser (0 = none); Ctrl+C then skips the queue clear.
 	portClearUnsupportedGen uint64
+	// heldEvents is the stream left unread, terminal notices included, until
+	// a pending snapshot is applied or fails; nil when none is. A session
+	// switch replaces events, which releases it.
+	heldEvents <-chan session.Event
+	// resnapshotGen+1 marks the sessionGen with a snapshot refresh in flight
+	// (0 = none).
+	resnapshotGen uint64
+	// resnapshotAgain records a request made while one was in flight. That one
+	// serves it, unless it fails.
+	resnapshotAgain bool
+	// handledSeq is the newest event Seq read from the stream. It trails
+	// lastSeq while events covered by a refreshed snapshot are still unread.
+	handledSeq uint64
 	// lastSeq is the newest applied event Seq; replayed events at or below
 	// it (already covered by a snapshot) are dropped.
 	lastSeq uint64
@@ -1093,6 +1106,9 @@ func (i *Interactive) Run(ctx context.Context) error {
 	for {
 		i.mu.Lock()
 		sessionEvents := i.events
+		if sessionEvents == i.heldEvents {
+			sessionEvents = nil // resumes once the pending snapshot is applied
+		}
 		i.mu.Unlock()
 		select {
 		case <-ctx.Done():

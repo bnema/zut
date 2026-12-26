@@ -308,21 +308,42 @@ func (i *Interactive) QueuedInputs() []session.QueuedInput {
 	return append([]session.QueuedInput(nil), i.portQueue...)
 }
 
+// openPortStream snapshots the session and subscribes after the snapshot
+// sequence, so no event is missed or applied twice. A busy session can expire
+// that sequence while a large snapshot is on its way; a fresh one is then
+// fetched. ctx bounds the calls, streamCtx the returned stream.
+func openPortStream(ctx, streamCtx context.Context, port session.Port) (session.Snapshot, <-chan session.Event, context.CancelFunc, error) {
+	const attempts = 3
+	for attempt := 1; ; attempt++ {
+		snap, err := port.Snapshot(ctx)
+		if err != nil {
+			return session.Snapshot{}, nil, nil, fmt.Errorf("session snapshot: %w", err)
+		}
+		subCtx, cancel := context.WithCancel(streamCtx)
+		stop := context.AfterFunc(ctx, cancel)
+		events, err := port.Subscribe(subCtx, snap.Seq)
+		if !stop() { // ctx ended, and the stream with it
+			err = ctx.Err()
+		}
+		if err == nil {
+			return snap, events, cancel, nil
+		}
+		cancel()
+		if attempt == attempts || !errors.Is(err, session.ErrSeqTooOld) {
+			return session.Snapshot{}, nil, nil, fmt.Errorf("session subscribe: %w", err)
+		}
+	}
+}
+
 // attachPort snapshots the session, hydrates the view and subscribes after
 // the snapshot sequence so no event is missed or applied twice.
 func (i *Interactive) attachPort(ctx context.Context) error {
 	i.mu.Lock()
 	port := i.port
 	i.mu.Unlock()
-	snap, err := port.Snapshot(ctx)
+	snap, events, cancel, err := openPortStream(ctx, ctx, port)
 	if err != nil {
-		return fmt.Errorf("session snapshot: %w", err)
-	}
-	subCtx, cancel := context.WithCancel(ctx)
-	events, err := port.Subscribe(subCtx, snap.Seq)
-	if err != nil {
-		cancel()
-		return fmt.Errorf("session subscribe: %w", err)
+		return err
 	}
 	i.mu.Lock()
 	if i.subCancel != nil {
@@ -356,7 +377,7 @@ func (i *Interactive) hydrateLocked(snap session.Snapshot) {
 	if snap.Info.ID != "" {
 		i.sessionID = session.ID(snap.Info.ID)
 	}
-	i.lastSeq = snap.Seq
+	i.lastSeq, i.handledSeq = snap.Seq, snap.Seq
 	i.portMsgs = append([]provider.Message(nil), snap.Messages...)
 	i.portRev++
 	i.portToolMsg = nil
@@ -625,17 +646,54 @@ func (i *Interactive) applyPortAgentTranscriptLocked(ev core.AgentEvent) {
 	}
 }
 
+// applyCoveredTurnLocked keeps the alert and the next-prompt suggestion of a
+// turn that ended while a refreshed snapshot was on its way.
+func (i *Interactive) applyCoveredTurnLocked(ev core.AgentEvent) {
+	switch e := ev.(type) {
+	case core.EvTurnStart:
+		i.portTurnEnd = nil
+	case core.EvTurnEnd:
+		i.portTurnEnd = &e
+	}
+	i.finishCoveredTurnLocked()
+}
+
+// finishCoveredTurnLocked ends the last covered turn once every covered event
+// is read: core also reports a turn end after each step and retry. While the
+// session is busy, the info event that makes it idle does this instead.
+func (i *Interactive) finishCoveredTurnLocked() {
+	end := i.portTurnEnd
+	if end == nil || i.busy || i.handledSeq < i.lastSeq {
+		return
+	}
+	i.schedulePortTurnAlertLocked()
+	i.maybeRequestNextPromptLocked(end)
+	i.invalidate()
+}
+
 // handleSessionEvent applies one daemon event. done reports that Run must
 // return (nil error): the session was taken over or closed without successor.
 func (i *Interactive) handleSessionEvent(ctx context.Context, ev session.Event) (done bool) {
 	// Seq 0 marks client-synthesized terminal events; never drop those.
 	if ev.Seq != 0 {
 		i.mu.Lock()
-		if ev.Seq <= i.lastSeq {
-			i.mu.Unlock()
-			return false
+		unread := ev.Seq > i.handledSeq
+		if unread {
+			i.handledSeq = ev.Seq
 		}
-		i.lastSeq = ev.Seq
+		if ev.Seq <= i.lastSeq {
+			// A snapshot covers this event's state, but not extension input.
+			_, insert := ev.Data.(session.ExtInsertEvent)
+			if unread {
+				i.applyCoveredTurnLocked(ev.Agent)
+			}
+			if !unread || !insert {
+				i.mu.Unlock()
+				return false
+			}
+		} else {
+			i.lastSeq = ev.Seq
+		}
 		i.mu.Unlock()
 	}
 	switch ev.Kind {
@@ -879,10 +937,18 @@ func (i *Interactive) deliverSessionResult(ctx context.Context, res sessionResul
 // resnapshot refetches the full state after the daemon replaced messages
 // (compaction, fork, clear) without blocking the Run loop. The live
 // subscription continues; events the snapshot already covers are dropped by
-// Seq once it is applied.
+// Seq once it is applied. One refresh runs at a time: a request made meanwhile
+// needs no other unless that one fails, since its event outdates a snapshot
+// taken before it.
 func (i *Interactive) resnapshot(ctx context.Context) {
 	i.mu.Lock()
 	port, gen := i.port, i.sessionGen
+	if i.resnapshotGen == gen+1 {
+		i.resnapshotAgain = true
+		i.mu.Unlock()
+		return
+	}
+	i.resnapshotGen, i.resnapshotAgain = gen+1, false
 	i.mu.Unlock()
 	timeout := i.sessionCallTimeout()
 	go func() {
@@ -921,18 +987,10 @@ func (i *Interactive) reattachSuccessor(ctx context.Context, successor session.I
 			i.deliverSessionResult(ctx, res)
 			return
 		}
-		snap, err := port.Snapshot(callCtx)
-		if err != nil {
-			res.err = fmt.Errorf("session snapshot: %w", err)
-			i.deliverSessionResult(ctx, res)
-			return
-		}
 		// The stream outlives the bounded call: scope it to the Run ctx.
-		subCtx, subCancel := context.WithCancel(ctx)
-		events, err := port.Subscribe(subCtx, snap.Seq)
+		snap, events, subCancel, err := openPortStream(callCtx, ctx, port)
 		if err != nil {
-			subCancel()
-			res.err = fmt.Errorf("session subscribe: %w", err)
+			res.err = err
 			i.deliverSessionResult(ctx, res)
 			return
 		}
@@ -961,16 +1019,28 @@ func (i *Interactive) applySessionResult(ctx context.Context, res sessionResult)
 	}
 	switch res.kind {
 	case sessionResultResnapshot:
-		if res.err != nil {
+		held := i.heldEvents != nil && i.heldEvents == i.events
+		i.heldEvents, i.resnapshotGen = nil, 0
+		if res.err != nil && i.resnapshotAgain {
+			i.mu.Unlock()
+			i.resnapshot(ctx)
+			return false
+		} else if res.err != nil {
 			i.statusErr, i.statusOK = res.err.Error(), ""
-		} else if res.snap.Seq < i.lastSeq {
+		} else if res.snap.Seq < i.lastSeq && !held {
 			// Newer events were applied while the call ran; this snapshot
-			// would roll them back. Fetch a fresh one instead.
+			// would roll them back. Fetch a fresh one instead, and hold the
+			// stream meanwhile: a busy session would outrun every retry.
+			// If that one is still older, the session's sequence restarted.
+			i.heldEvents = i.events
 			i.mu.Unlock()
 			i.resnapshot(ctx)
 			return false
 		} else {
+			handled, end := i.handledSeq, i.portTurnEnd
 			i.hydrateLocked(res.snap)
+			i.handledSeq, i.portTurnEnd = min(handled, res.snap.Seq), end
+			i.finishCoveredTurnLocked()
 		}
 	case sessionResultSuccessor:
 		if res.err != nil {
