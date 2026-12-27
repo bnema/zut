@@ -2,17 +2,20 @@ package provider
 
 import (
 	"bytes"
+	"encoding/base64"
+	"fmt"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"image/png"
-	"strings"
 
+	"github.com/bnema/zut/packages/internal/imagelimit"
 	xdraw "golang.org/x/image/draw"
 
-	// Register decoders for the formats we want to accept on input.
+	// With JPEG and PNG above, these register every format Anthropic accepts.
 	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
+
+	_ "golang.org/x/image/webp"
 )
 
 // anthMaxImageSide is Anthropic's per-image dimension cap when a
@@ -23,6 +26,14 @@ import (
 // longest side is well below their cap and still readable for the
 // kinds of screenshots / charts the model usually consumes.
 const anthMaxImageSide = 2000
+
+// anthMaxImageBase64 caps the base64 size of one image. Amazon Bedrock allows
+// 5 MB and the Claude API 10 MB; the stricter limit fits both, and the model
+// downsamples larger images anyway. Pixel dimensions do not bound this size: a
+// 16-bit PNG screenshot can exceed 10 MB within anthMaxImageSide.
+const anthMaxImageBase64 = 5_000_000
+
+const anthJPEGQuality = 85
 
 // anthSniffImageMIME returns the media type implied by an image's
 // leading magic bytes, independent of any declared type or stdlib
@@ -42,90 +53,103 @@ func anthSniffImageMIME(data []byte) string {
 	return ""
 }
 
-// anthShrinkImageBytesIfTooBig returns data unchanged when the image
-// already fits within Anthropic's per-image dimension cap. When it
-// doesn't, the image is decoded, resampled with Catmull-Rom (a good
-// balance of quality and speed for downscaling), and re-encoded in
-// the same format. The MIME type may be rewritten when re-encoding
-// requires a format change (e.g. an image originally tagged image/gif
-// is shipped as image/png after resize, since stdlib only encodes
-// gif at the package's own narrow API which is awkward for a single
-// frame).
+// anthFitImage returns an image that respects Anthropic's per-image dimension
+// and size caps, with the media type of its actual bytes. An image within both
+// caps is returned unchanged. It runs on every outbound request, so an oversized
+// image already stored in a transcript cannot block its session.
 //
-// Errors during decode/encode return the original bytes untouched so
-// the caller's existing flow continues to work; Anthropic will then
-// emit its own clearer error than we could synthesise. We log no
-// failures here because this runs on every outbound request and is
-// best-effort.
-func anthShrinkImageBytesIfTooBig(data []byte, mime string) ([]byte, string) {
-	if len(data) == 0 {
-		return data, mime
-	}
-	// Reconcile the declared media type with the actual bytes before
-	// anything else. Callers can mislabel images (a .png that is really
-	// JPEG, an extension that hardcodes a type), and so can already-
-	// persisted session transcripts created before this fix existed.
-	// Anthropic rejects the whole request when the declared type
-	// disagrees with the bytes it sniffs, which would make such a
-	// session impossible to continue. Sniffing the magic bytes here
-	// (independent of stdlib decoder registration, and resilient to a
-	// DecodeConfig failure below) makes the mismatch impossible to ship
-	// and lets a previously-broken session resume cleanly.
+// ok is false when the header is unreadable or a needed reduction is unsafe or
+// fails. The caller must not send the image: Anthropic would reject the whole
+// request, and every later one that carries the same transcript. Pixel data of
+// an image within both caps is not checked, because decoding it is expensive.
+func anthFitImage(data []byte, mime string) (out []byte, outMIME string, ok bool) {
+	// Callers and stored transcripts can mislabel images (a .png that is
+	// really JPEG), and Anthropic rejects a type that disagrees with the bytes.
 	if real := anthSniffImageMIME(data); real != "" {
 		mime = real
 	}
-	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil {
-		return data, mime
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return data, mime, false
 	}
-	if cfg.Width <= anthMaxImageSide && cfg.Height <= anthMaxImageSide {
-		return data, mime
+	if cfg.Width <= anthMaxImageSide && cfg.Height <= anthMaxImageSide && anthImageSizeFits(data, anthMaxImageBase64) {
+		return data, mime, true
 	}
-	// Compute target dimensions preserving aspect ratio, longest side
-	// clamped to anthMaxImageSide.
-	tw, th := cfg.Width, cfg.Height
-	if tw >= th {
-		th = th * anthMaxImageSide / tw
-		tw = anthMaxImageSide
-	} else {
-		tw = tw * anthMaxImageSide / th
-		th = anthMaxImageSide
+	if !imagelimit.Decodable(cfg) {
+		return data, mime, false
 	}
-	if tw < 1 {
-		tw = 1
+	if reduced, reducedMIME, ok := anthReduceImage(data, anthMaxImageBase64); ok {
+		return reduced, reducedMIME, true
 	}
-	if th < 1 {
-		th = 1
-	}
+	return data, mime, false
+}
 
-	src, _, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		return data, mime
+// anthReduceImage re-encodes an image within anthMaxImageSide and maxBase64.
+// Only the first frame of an animated GIF is kept.
+func anthReduceImage(data []byte, maxBase64 int) (out []byte, mime string, ok bool) {
+	src, format, err := image.Decode(bytes.NewReader(data))
+	// A GIF can hold an empty frame in a canvas that is not empty.
+	if err != nil || src.Bounds().Empty() {
+		return nil, "", false
 	}
-	dst := image.NewRGBA(image.Rect(0, 0, tw, th))
+	side := min(anthMaxImageSide, max(src.Bounds().Dx(), src.Bounds().Dy()))
+	// Drawing into RGBA reduces 16-bit channels to 8 bits before encoding.
+	scaled := anthScaleImage(src, side)
+	if format != "jpeg" {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, scaled); err != nil {
+			return nil, "", false
+		}
+		if anthImageSizeFits(buf.Bytes(), maxBase64) {
+			return buf.Bytes(), "image/png", true
+		}
+	}
+	// JPEG drops transparency but keeps far more detail than a smaller PNG.
+	for {
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, anthFlattenImage(scaled), &jpeg.Options{Quality: anthJPEGQuality}); err != nil {
+			return nil, "", false
+		}
+		if anthImageSizeFits(buf.Bytes(), maxBase64) {
+			return buf.Bytes(), "image/jpeg", true
+		}
+		if side /= 2; side == 0 {
+			return nil, "", false
+		}
+		scaled = anthScaleImage(src, side)
+	}
+}
+
+func anthImageSizeFits(data []byte, maxBase64 int) bool {
+	return base64.StdEncoding.EncodedLen(len(data)) <= maxBase64
+}
+
+// anthScaleImage draws src with its longest side at side pixels, using
+// Catmull-Rom (a good balance of quality and speed for downscaling).
+func anthScaleImage(src image.Image, side int) *image.RGBA {
+	w, h := src.Bounds().Dx(), src.Bounds().Dy()
+	longest := max(w, h)
+	dst := image.NewRGBA(image.Rect(0, 0, max(1, w*side/longest), max(1, h*side/longest)))
+	if side == longest {
+		xdraw.Draw(dst, dst.Bounds(), src, src.Bounds().Min, xdraw.Src)
+		return dst
+	}
 	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), xdraw.Over, nil)
+	return dst
+}
 
-	var buf bytes.Buffer
-	switch strings.ToLower(format) {
-	case "jpeg":
-		if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 85}); err != nil {
-			return data, mime
-		}
-		return buf.Bytes(), "image/jpeg"
-	case "png", "gif":
-		// gifs are re-encoded as png so the call site stays simple
-		// (avoiding a single-frame Encode helper). Anthropic accepts
-		// image/png happily; the visual result is the same for the
-		// model's vision pipeline.
-		if err := png.Encode(&buf, dst); err != nil {
-			return data, mime
-		}
-		nextMime := mime
-		if strings.ToLower(format) == "gif" {
-			nextMime = "image/png"
-		}
-		return buf.Bytes(), nextMime
-	default:
-		return data, mime
+// anthFlattenImage puts img on white, because JPEG has no transparency.
+func anthFlattenImage(img *image.RGBA) image.Image {
+	if img.Opaque() {
+		return img
 	}
+	dst := image.NewRGBA(img.Bounds())
+	xdraw.Draw(dst, dst.Bounds(), image.NewUniform(color.White), image.Point{}, xdraw.Src)
+	xdraw.Draw(dst, dst.Bounds(), img, img.Bounds().Min, xdraw.Over)
+	return dst
+}
+
+// anthOmittedImageText replaces an image that anthFitImage refused.
+func anthOmittedImageText(data []byte, mime string) string {
+	return fmt.Sprintf("[image omitted: %s, %d bytes, unreadable or too large to send]", mime, len(data))
 }

@@ -325,6 +325,24 @@ func bedrockMessagesHaveToolBlocks(msgs []bedrockMessage) bool {
 	return false
 }
 
+// bedrockImageContent returns the image block for img, or a text note when the
+// image cannot be sent.
+func bedrockImageContent(img ImageBlock) map[string]interface{} {
+	data, mime, ok := anthFitImage(img.Data, img.MimeType)
+	if !ok {
+		return map[string]interface{}{"text": anthOmittedImageText(data, mime)}
+	}
+	return map[string]interface{}{
+		"image": map[string]interface{}{
+			// Bedrock Converse uses the bare format name (jpeg/png/gif/webp).
+			"format": strings.TrimPrefix(mime, "image/"),
+			"source": map[string]interface{}{
+				"bytes": base64.StdEncoding.EncodeToString(data),
+			},
+		},
+	}
+}
+
 func (c *bedrockClient) buildRequest(req Request) (*bedrockRequest, error) {
 	out := &bedrockRequest{}
 
@@ -388,17 +406,7 @@ func (c *bedrockClient) buildRequest(req Request) (*bedrockRequest, error) {
 					},
 				})
 			case ImageBlock:
-				data, mime := anthShrinkImageBytesIfTooBig(v.Data, v.MimeType)
-				// Bedrock Converse uses the bare format name (jpeg/png/gif/webp).
-				imgFmt := strings.TrimPrefix(mime, "image/")
-				bm.Content = append(bm.Content, map[string]interface{}{
-					"image": map[string]interface{}{
-						"format": imgFmt,
-						"source": map[string]interface{}{
-							"bytes": base64.StdEncoding.EncodeToString(data),
-						},
-					},
-				})
+				bm.Content = append(bm.Content, bedrockImageContent(v))
 			case ToolResultBlock:
 				var resultContent []map[string]interface{}
 				for _, inner := range v.Content {
@@ -406,16 +414,7 @@ func (c *bedrockClient) buildRequest(req Request) (*bedrockRequest, error) {
 					case TextBlock:
 						resultContent = append(resultContent, map[string]interface{}{"text": iv.Text})
 					case ImageBlock:
-						data, mime := anthShrinkImageBytesIfTooBig(iv.Data, iv.MimeType)
-						imgFmt := strings.TrimPrefix(mime, "image/")
-						resultContent = append(resultContent, map[string]interface{}{
-							"image": map[string]interface{}{
-								"format": imgFmt,
-								"source": map[string]interface{}{
-									"bytes": base64.StdEncoding.EncodeToString(data),
-								},
-							},
-						})
+						resultContent = append(resultContent, bedrockImageContent(iv))
 					}
 				}
 				status := "success"

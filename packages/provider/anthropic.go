@@ -563,15 +563,7 @@ func convertAnthContent(blocks []Content, renameTools bool) []interface{} {
 			}
 			out = append(out, anthTextBlock{Type: "text", Text: v.Text})
 		case ImageBlock:
-			data, mime := anthShrinkImageBytesIfTooBig(v.Data, v.MimeType)
-			out = append(out, anthImageBlock{
-				Type: "image",
-				Source: anthImageSource{
-					Type:      "base64",
-					MediaType: mime,
-					Data:      base64.StdEncoding.EncodeToString(data),
-				},
-			})
+			out = append(out, anthImageContent(v))
 		case ToolCallBlock:
 			args := v.Arguments
 			if len(args) == 0 || !json.Valid(args) {
@@ -602,6 +594,23 @@ func convertAnthContent(blocks []Content, renameTools bool) []interface{} {
 	return out
 }
 
+// anthImageContent returns the image block for img, or a text note when the
+// image cannot be sent.
+func anthImageContent(img ImageBlock) interface{} {
+	data, mime, ok := anthFitImage(img.Data, img.MimeType)
+	if !ok {
+		return anthTextBlock{Type: "text", Text: anthOmittedImageText(data, mime)}
+	}
+	return anthImageBlock{
+		Type: "image",
+		Source: anthImageSource{
+			Type:      "base64",
+			MediaType: mime,
+			Data:      base64.StdEncoding.EncodeToString(data),
+		},
+	}
+}
+
 func anthBuildToolResultContent(blocks []Content) (json.RawMessage, error) {
 	onlyText := true
 	var sb strings.Builder
@@ -629,15 +638,7 @@ func anthBuildToolResultContent(blocks []Content) (json.RawMessage, error) {
 		case TextBlock:
 			arr = append(arr, anthTextBlock{Type: "text", Text: v.Text})
 		case ImageBlock:
-			data, mime := anthShrinkImageBytesIfTooBig(v.Data, v.MimeType)
-			arr = append(arr, anthImageBlock{
-				Type: "image",
-				Source: anthImageSource{
-					Type:      "base64",
-					MediaType: mime,
-					Data:      base64.StdEncoding.EncodeToString(data),
-				},
-			})
+			arr = append(arr, anthImageContent(v))
 		}
 	}
 	return json.Marshal(arr)

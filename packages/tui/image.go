@@ -12,6 +12,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/bnema/zut/packages/internal/imagelimit"
 )
 
 // ImageProtocol describes which inline-image escape the current
@@ -158,23 +160,25 @@ func renderITerm2(data []byte, maxCellsWide, maxCellsHigh int) string {
 
 // kittyEnsurePNG returns data unchanged when it is already a PNG, and
 // otherwise decodes and re-encodes it to PNG so the Kitty graphics
-// protocol (f=100, PNG-only) can render it. On any decode/encode error
-// the original bytes are returned untouched: the worst case is the
-// pre-existing empty-box behaviour rather than a panic or a broken
-// escape, and ImageDimensions still works off the original bytes.
-func kittyEnsurePNG(data []byte) []byte {
+// protocol (f=100, PNG-only) can render it. ok is false when the image cannot
+// be converted or is too large to decode safely.
+func kittyEnsurePNG(data []byte) (out []byte, ok bool) {
 	if len(data) >= 8 && bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}) {
-		return data
+		return data, true
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || !imagelimit.Decodable(cfg) {
+		return nil, false
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
-		return data
+		return nil, false
 	}
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
-		return data
+		return nil, false
 	}
-	return buf.Bytes()
+	return buf.Bytes(), true
 }
 
 // renderKitty builds a Kitty graphics protocol sequence. Supports chunked
@@ -193,7 +197,10 @@ func renderKitty(data []byte, maxCellsWide, maxCellsHigh int) string {
 	// ghostty reserve the cell rectangle but paint nothing, leaving an
 	// empty box. Re-encode anything that is not already PNG to PNG so
 	// the image actually renders regardless of its source format.
-	data = kittyEnsurePNG(data)
+	data, ok := kittyEnsurePNG(data)
+	if !ok {
+		return "" // The caller shows its text fallback.
+	}
 	b64 := base64.StdEncoding.EncodeToString(data)
 	const chunk = 4096
 	var sb strings.Builder

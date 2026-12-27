@@ -626,13 +626,7 @@ func TestBedrockEventPayloadHelpers(t *testing.T) {
 func TestBedrockBuildRequestImageBlock(t *testing.T) {
 	client := &bedrockClient{region: "us-east-1"}
 
-	// Minimal 1×1 red JPEG (smallest valid JPEG we can construct inline).
-	// This is 26 bytes: SOI + minimal APP0 marker + EOI.
-	// We use a real tiny JPEG to exercise the shrink path too.
-	jpegBytes := []byte{
-		0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
-		0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xD9,
-	}
+	jpegBytes := encodeJPEG(t, makeRect(1, 1))
 
 	req, err := client.buildRequest(Request{
 		Model: "amazon.nova-pro-v1:0",
@@ -682,7 +676,7 @@ func TestBedrockBuildRequestImageBlock(t *testing.T) {
 func TestBedrockBuildRequestImageInToolResult(t *testing.T) {
 	client := &bedrockClient{region: "us-east-1"}
 
-	pngHeader := []byte{0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A} // PNG magic bytes
+	pngBytes := encodePNG(t, makeRect(1, 1))
 
 	req, err := client.buildRequest(Request{
 		Model: "amazon.nova-pro-v1:0",
@@ -699,7 +693,7 @@ func TestBedrockBuildRequestImageInToolResult(t *testing.T) {
 					ToolResultBlock{
 						CallID: "read-1",
 						Content: []Content{
-							ImageBlock{MimeType: "image/png", Data: pngHeader},
+							ImageBlock{MimeType: "image/png", Data: pngBytes},
 						},
 					},
 				},

@@ -49,6 +49,17 @@ Fetch keys from a password manager via `api_key_command` in `$ZUT_HOME/auth.json
 - Cached in process memory only; executed when the provider is selected (skipped by background discovery).
 - Treat `auth.json` as executable configuration.
 
+## Images on Anthropic and Bedrock
+
+These APIs reject a whole request when one image breaks their limits, so zut adapts images on every request. The transcript keeps the originals.
+
+- An image over 2000 px on a side is downscaled.
+- An image over 5 MB of base64 is re-encoded: a JPEG stays a JPEG, other formats become an 8-bit PNG, or a JPEG (transparency becomes white) when the PNG is still too heavy.
+- A GIF that needs reducing keeps only its first frame.
+- An image is replaced by a text note, which tells the model it was omitted, when its header is unreadable or when it needs reducing but cannot be decoded (such as an animated WebP) or exceeds 50 megapixels or 65,535 px on a side.
+
+Other images are sent as they are, without checking their pixel data.
+
 ## HTTP proxy
 
 Set `http_proxy` in `$ZUT_HOME/config.json` (applied at startup; restart after changes). Standard `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`, and `NO_PROXY` env vars take precedence. Keep proxy credentials in env vars, not `config.json`.

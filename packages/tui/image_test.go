@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"regexp"
@@ -86,6 +87,24 @@ func TestRenderKittyLeavesPNGUntouched(t *testing.T) {
 	raw := kittyDecodePayload(t, seq)
 	if !bytes.Equal(raw, src) {
 		t.Fatal("PNG payload was needlessly re-encoded")
+	}
+}
+
+func TestRenderKittyRefusesImagesItCannotConvert(t *testing.T) {
+	// The canvas is huge but the frame is one pixel, so decoding it is cheap
+	// and only the size limit can refuse it.
+	var hugeGIF bytes.Buffer
+	if err := gif.EncodeAll(&hugeGIF, &gif.GIF{
+		Image:  []*image.Paletted{image.NewPaletted(image.Rect(0, 0, 1, 1), color.Palette{color.Black, color.White})},
+		Delay:  []int{0},
+		Config: image.Config{Width: 10_000, Height: 10_000},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"huge": hugeGIF.Bytes(), "broken": []byte("broken")} {
+		if seq := renderKitty(data, 20, 10); seq != "" {
+			t.Errorf("%s image was rendered instead of using the text fallback", name)
+		}
 	}
 }
 
