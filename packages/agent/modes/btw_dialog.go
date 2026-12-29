@@ -743,7 +743,7 @@ func (d *btwDialog) completeTurn(idx int, generation uint64, errMsg string) {
 	d.nested = nil
 	for j := range d.turns[idx].Tools {
 		tool := &d.turns[idx].Tools[j]
-		tool.Running, tool.StartedAt, tool.StepStartedAt = nil, time.Time{}, time.Time{}
+		tool.Running, tool.StartedAt, tool.RunningSince = nil, time.Time{}, nil
 	}
 	d.loading = false
 	d.activity = agentActivity{}

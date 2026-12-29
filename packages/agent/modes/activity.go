@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 )
@@ -118,6 +119,36 @@ func newAgentActivity(provider, model string) agentActivity {
 	}}
 }
 
+// showPendingCall names a running call, else the first one still waiting.
+func (a *agentActivity) showPendingCall() {
+	found := false
+	for _, id := range a.toolOrder {
+		name, pending := a.pendingToolCalls[id]
+		switch {
+		case !pending:
+		case a.startedCalls[id]:
+			a.kind, a.tool = activityRunningTool, name
+			return
+		case !found:
+			a.kind, a.tool, found = activityPreparingTool, name, true
+		}
+	}
+}
+
+// restoreCalls rebuilds the call tracking from the live tools of a snapshot.
+func (a *agentActivity) restoreCalls(tools []session.LiveTool) {
+	a.pendingToolCalls, a.startedCalls, a.toolOrder = map[string]string{}, map[string]bool{}, nil
+	for _, t := range tools {
+		if t.State != "pending" && t.State != "running" {
+			continue
+		}
+		a.pendingToolCalls[t.ID] = t.Name
+		a.startedCalls[t.ID] = t.State == "running"
+		a.toolOrder = append(a.toolOrder, t.ID)
+	}
+	a.showPendingCall()
+}
+
 func (a *agentActivity) apply(ev core.AgentEvent) {
 	if a == nil {
 		return
@@ -127,6 +158,7 @@ func (a *agentActivity) apply(ev core.AgentEvent) {
 		a.kind = activityPreparingRequest
 		a.pendingToolCalls = nil
 		a.toolOrder = nil
+		a.startedCalls = nil
 	case core.EvRequestStarted:
 		a.kind = activitySendingRequest
 		if e.Provider != "" {
@@ -170,16 +202,7 @@ func (a *agentActivity) apply(ev core.AgentEvent) {
 			a.tool = ""
 			return
 		}
-		for _, id := range a.toolOrder {
-			if name, ok := a.pendingToolCalls[id]; ok {
-				a.kind = activityPreparingTool
-				if a.startedCalls[id] {
-					a.kind = activityRunningTool
-				}
-				a.tool = name
-				return
-			}
-		}
+		a.showPendingCall()
 	case core.EvServerTool:
 		// A provider-executed tool (the native advisor) runs inside the
 		// model request; the outcome is shown in the transcript.

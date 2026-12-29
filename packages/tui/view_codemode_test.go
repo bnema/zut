@@ -147,11 +147,11 @@ func TestCodemodeLive(t *testing.T) {
 	v := &View{Theme: Dark}
 	call := ToolCallView{ID: "p", Name: "codemode", Revision: 1, Args: "Fix it", RawJSONBuf: `{"title":"Fix it","code":"x"}`,
 		Activity: &provider.ToolActivity{Steps: codemodeTestSteps()[:3]}, Running: []provider.ToolStep{{Name: "bash", Target: "go test ./..."}},
-		Elapsed: 12 * time.Second, StepElapsed: 9 * time.Second}
+		Elapsed: 12 * time.Second, RunningElapsed: []time.Duration{9 * time.Second}}
 	got := stripANSI(strings.Join(v.RenderToolCall(call, 80), "\n"))
 	requireCodemodeRows(t, got, []string{"codemode Fix it 12s", "✓ Read      2 files", "✓ Edited", "◌ Running   go test ./...  9s"}, []string{"ctrl+o"})
 	// Clocks advance without a new revision.
-	call.StepElapsed += time.Second
+	call.RunningElapsed[0] += time.Second
 	got = stripANSI(strings.Join(v.RenderToolCall(call, 80), "\n"))
 	requireCodemodeRows(t, got, []string{"go test ./...  10s"}, nil)
 }

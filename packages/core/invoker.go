@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,8 +21,8 @@ type invokeHooks struct {
 	check    func(Tool, json.RawMessage) error
 	started  func(json.RawMessage)
 	progress func(string)
-	// nested refuses to start a call whose context ended during the guard.
-	nested bool
+	// abortIfDone refuses to start a call whose context ended during the guard.
+	abortIfDone bool
 }
 
 // guardToolCall runs every configured before-execute hook. Any refusal wins,
@@ -123,12 +124,9 @@ func (a *Agent) invokeTool(ctx context.Context, tc provider.ToolCallBlock, tools
 			}, denied
 		}
 	}
-	// The parent may have timed out or returned while the guard was running.
-	if err := ctx.Err(); err != nil && hooks.nested {
-		return ToolResult{
-			Content: []provider.Content{provider.TextBlock{Text: "aborted: " + err.Error()}},
-			IsError: true,
-		}, denied
+	// The turn or parent call may have ended while the guard was running.
+	if err := ctx.Err(); err != nil && hooks.abortIfDone {
+		return abortedResult(err), denied
 	}
 	if hooks.started != nil {
 		hooks.started(args)
@@ -148,10 +146,7 @@ func (a *Agent) invokeTool(ctx context.Context, tc provider.ToolCallBlock, tools
 			denied = true
 		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return ToolResult{
-				Content: []provider.Content{provider.TextBlock{Text: "aborted: " + err.Error()}},
-				IsError: true,
-			}, denied
+			return abortedResult(err), denied
 		}
 		return ToolResult{
 			Content: []provider.Content{provider.TextBlock{Text: err.Error()}},
@@ -161,6 +156,10 @@ func (a *Agent) invokeTool(ctx context.Context, tc provider.ToolCallBlock, tools
 	return out, denied
 }
 
+func abortedResult(err error) ToolResult {
+	return ToolResult{Content: []provider.Content{provider.TextBlock{Text: "aborted: " + err.Error()}}, IsError: true}
+}
+
 // NestedOutcome describes an invocation without committing its result to history.
 type NestedOutcome struct {
 	ID     string
@@ -168,6 +167,8 @@ type NestedOutcome struct {
 	Denied bool
 	// Step is bounded display metadata about the call.
 	Step provider.ToolStep
+	// Ended is the context error seen when the call completed.
+	Ended error
 }
 
 // NestedInvoker invokes tools without committing nested results. Every nested call
@@ -177,15 +178,16 @@ type NestedOutcome struct {
 type NestedInvoker interface {
 	Tools() Registry
 	Invoke(ctx context.Context, name string, args json.RawMessage) NestedOutcome
-	// InvokeAll runs calls to parallel-safe tools concurrently and returns their
-	// outcomes in call order.
+	// InvokeAll runs calls to parallel-safe tools concurrently, at most
+	// MaxParallelToolCalls at once, and returns one outcome per call in call
+	// order. A list with any other tool is refused and nothing runs.
 	InvokeAll(ctx context.Context, calls []NestedCall) []NestedOutcome
 }
 
 // NestedCall is one call of NestedInvoker.InvokeAll.
 type NestedCall struct {
-	Name string
-	Args json.RawMessage
+	Name string          `json:"name"`
+	Args json.RawMessage `json:"args"`
 }
 
 type nestedInvokerKey struct{}
@@ -430,36 +432,90 @@ func nestedSummary(content []provider.Content) string {
 func (n *nestedInvoker) Tools() Registry { return n.tools }
 
 func (n *nestedInvoker) Invoke(ctx context.Context, name string, args json.RawMessage) NestedOutcome {
-	return n.invoke(ctx, name, args, nil)
+	if !n.enter() {
+		return refusedOutcome(nestedClosedText)
+	}
+	defer n.inflight.Done()
+	return n.publish(n.run(ctx, n.nextID(), name, args, nil))
 }
 
 func (n *nestedInvoker) InvokeAll(ctx context.Context, calls []NestedCall) []NestedOutcome {
-	running := startBatch(len(calls), func(i int, guarded func()) NestedOutcome {
-		return n.invoke(ctx, calls[i].Name, calls[i].Args, guarded)
-	})
 	outcomes := make([]NestedOutcome, len(calls))
-	for i := range running {
-		outcomes[i] = <-running[i]
+	refuseAll := func(reason string) []NestedOutcome {
+		for i := range outcomes {
+			outcomes[i] = refusedOutcome(reason)
+		}
+		return outcomes
+	}
+	for _, call := range calls {
+		if tool, err := n.tools.Get(call.Name); err != nil || !IsParallelSafe(tool) {
+			return refuseAll(fmt.Sprintf("tool %q cannot run in parallel", call.Name))
+		}
+	}
+	if !n.enter() {
+		return refuseAll(nestedClosedText)
+	}
+	defer n.inflight.Done()
+	ids := make([]string, len(calls))
+	for i := range ids {
+		ids[i] = n.nextID()
+	}
+	running := startBatch(ctx, len(calls), func(i int, guarded func()) nestedRun {
+		return n.run(ctx, ids[i], calls[i].Name, calls[i].Args, guarded)
+	}, func(i int, err error) nestedRun {
+		return nestedRun{name: calls[i].Name, args: calls[i].Args, out: NestedOutcome{ID: ids[i], Result: abortedResult(err), Ended: err}}
+	})
+	// Publishing here keeps usage totals and result events in call order.
+	next := 0
+	defer func() {
+		// A panicking observer must not leave calls running behind close.
+		for _, run := range running[next:] {
+			<-run
+		}
+	}()
+	for next < len(running) {
+		run := <-running[next]
+		next++
+		outcomes[next-1] = n.publish(run)
 	}
 	return outcomes
 }
 
-func (n *nestedInvoker) invoke(ctx context.Context, name string, args json.RawMessage, onStart func()) NestedOutcome {
+const nestedClosedText = "nested tool calls are no longer available: parent tool finished"
+
+func refusedOutcome(reason string) NestedOutcome {
+	return NestedOutcome{Result: ToolResult{IsError: true, Content: []provider.Content{provider.TextBlock{Text: reason}}}}
+}
+
+// enter registers work that close must wait for.
+func (n *nestedInvoker) enter() bool {
 	n.lifetimeMu.Lock()
+	defer n.lifetimeMu.Unlock()
 	if n.closed {
-		n.lifetimeMu.Unlock()
-		return NestedOutcome{Result: ToolResult{IsError: true, Content: []provider.Content{provider.TextBlock{Text: "nested tool calls are no longer available: parent tool finished"}}}}
+		return false
 	}
 	n.inflight.Add(1)
-	n.lifetimeMu.Unlock()
-	defer n.inflight.Done()
-	id := n.parent.ID + "/" + strconv.FormatUint(n.counter.Add(1), 10)
+	return true
+}
+
+func (n *nestedInvoker) nextID() string {
+	return n.parent.ID + "/" + strconv.FormatUint(n.counter.Add(1), 10)
+}
+
+// nestedRun is an executed nested call that is not published yet.
+type nestedRun struct {
+	name string
+	args json.RawMessage // the arguments that were executed
+	out  NestedOutcome
+}
+
+func (n *nestedInvoker) run(ctx context.Context, id, name string, args json.RawMessage, onStart func()) nestedRun {
 	call := provider.ToolCallBlock{ID: id, Name: name, Arguments: args, Origin: n.parent.Origin}
 	effective := args
 	check, _ := ctx.Value(nestedCheckKey{}).(func(Tool, json.RawMessage) error)
 	result, denied := n.agent.invokeTool(withNestedInvoker(ctx, nil), call, n.tools, invokeHooks{
-		check:  check,
-		nested: true,
+		check:       check,
+		abortIfDone: true,
 		// These are the normalized arguments after guard rewrites and empty -> {}.
 		started: func(executed json.RawMessage) {
 			effective = executed
@@ -474,15 +530,21 @@ func (n *nestedInvoker) invoke(ctx context.Context, name string, args json.RawMe
 	if denied {
 		n.agent.markDeniedToolCall()
 	}
+	return nestedRun{name: name, args: effective, out: NestedOutcome{ID: id, Result: result, Denied: denied, Ended: ctx.Err()}}
+}
+
+func (n *nestedInvoker) publish(r nestedRun) NestedOutcome {
+	id, result, denied := r.out.ID, r.out.Result, r.out.Denied
 	n.agent.foldToolUsage(&result, n.sink)
 	var elapsed time.Duration
 	if result.Timing != nil {
 		elapsed = result.Timing.Duration
 	}
-	step := nestedStep(name, effective, result, denied, elapsed)
+	step := nestedStep(r.name, r.args, result, denied, elapsed)
 	if n.sink != nil {
 		published := step
-		n.sink(EvNestedToolResult{ID: id, ParentID: n.parent.ID, Name: name, IsError: result.IsError, Denied: denied, Summary: nestedSummary(result.Content), Step: &published})
+		n.sink(EvNestedToolResult{ID: id, ParentID: n.parent.ID, Name: r.name, IsError: result.IsError, Denied: denied, Summary: nestedSummary(result.Content), Step: &published})
 	}
-	return NestedOutcome{ID: id, Result: result, Denied: denied, Step: step}
+	r.out.Result, r.out.Step = result, step
+	return r.out
 }

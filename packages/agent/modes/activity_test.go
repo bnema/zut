@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bnema/zut/packages/agent/session"
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 )
@@ -64,6 +65,16 @@ func TestAgentActivityKeepsRunningParallelCall(t *testing.T) {
 	a.apply(core.EvToolCall{ID: "2", Name: "grep"})
 	a.apply(core.EvToolExecutionStarted{ID: "1", Name: "read"})
 	a.apply(core.EvToolExecutionStarted{ID: "2", Name: "grep"})
+	a.apply(core.EvToolResult{ID: "1", Result: core.ToolResult{}})
+
+	if got, want := a.label(), "Running tool: grep"; got != want {
+		t.Fatalf("label = %q, want %q", got, want)
+	}
+}
+
+func TestAgentActivityRestoresRunningCallsFromSnapshot(t *testing.T) {
+	a := newAgentActivity("provider", "model")
+	a.restoreCalls([]session.LiveTool{{ID: "1", Name: "read", State: "running"}, {ID: "2", Name: "grep", State: "running"}})
 	a.apply(core.EvToolResult{ID: "1", Result: core.ToolResult{}})
 
 	if got, want := a.label(), "Running tool: grep"; got != want {

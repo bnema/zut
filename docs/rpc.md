@@ -73,6 +73,8 @@ One JSON object per line (`\n`-delimited).
 | `compact_done` | `summary` | Compaction completed |
 | `error` | `message` | Non-fatal error |
 | `done` | — | Prompt or compact finished |
+
+Read-only tool calls can overlap: match events by `id` and `parent_id`, not by the latest start. `tool_result` and the `nested_tool_result` events of one parallel group arrive in request order.
 | `ext_alert` | `extension`, `kind`, optional `reason` | Extension alert |
 | `ext_widget` / `ext_widget_clear` / `ext_chrome_clear` | `extension`, ... | Extension chrome updates |
 

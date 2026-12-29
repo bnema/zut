@@ -459,6 +459,7 @@ func (i *Interactive) hydrateLocked(snap session.Snapshot) {
 		i.toolOrder = append(i.toolOrder, lt.ID)
 		i.stream.Gate(lt.ID)
 	}
+	i.activity.restoreCalls(snap.Live.Tools)
 }
 
 func toolResultText(r core.ToolResult) string {

@@ -71,7 +71,10 @@ def _rpc(method, params):
             raise CodemodeError("bad_request", "codemode bridge closed: " + str(error)) from error
     if not line:
         raise CodemodeError("closed", "codemode host disconnected")
-    reply = json.loads(line)
+    return _unwrap(json.loads(line))
+
+
+def _unwrap(reply):
     if "error" in reply:
         error = reply["error"]
         cls = ToolDenied if error["kind"] == "denied" else CodemodeError
@@ -172,26 +175,23 @@ def edit(files):
 
 
 def call(name, /, check=True, **args):
-    result = ToolResult(_rpc("call", {"name": name, "args": _in_cwd(name, args)}))
+    return _checked(ToolResult(_rpc("call", {"name": name, "args": _in_cwd(name, args)})), check)
+
+
+def _checked(result, check):
     if check and result.is_error:
         raise ToolError(result)
     return result
 
 
 def parallel(calls, check=True):
-    """Run read-only calls at once: [(name, {args}), ...]. Results keep the order."""
+    """Run read-only calls at once: [(name, args_dict), ...]. Results keep the order.
+
+    A denied call raises first; otherwise check raises for the first failed one.
+    """
     request = [{"name": name, "args": _in_cwd(name, dict(args))} for name, args in calls]
-    results = []
-    for reply in _rpc("parallel", {"calls": request}):
-        if "error" in reply:
-            error = reply["error"]
-            cls = ToolDenied if error["kind"] == "denied" else CodemodeError
-            raise cls(error["kind"], error["message"])
-        results.append(ToolResult(reply["result"]))
-    for result in results:
-        if check and result.is_error:
-            raise ToolError(result)
-    return results
+    results = [ToolResult(_unwrap(reply)) for reply in _rpc("parallel", {"calls": request})]
+    return [_checked(result, check) for result in results]
 
 
 class _Tools:

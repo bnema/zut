@@ -386,15 +386,16 @@ type ToolCallView struct {
 	// Activity lists finished nested calls and Running the ones in progress.
 	Activity *provider.ToolActivity
 	Running  []provider.ToolStep
-	// StartedAt and StepStartedAt are set by the owner while a call runs;
-	// Elapsed and StepElapsed are what the frame being rendered shows.
-	StartedAt     time.Time
-	StepStartedAt time.Time
-	Elapsed       time.Duration
-	StepElapsed   time.Duration
-	Timing        *provider.ToolTiming
-	Error         bool
-	Done          bool
+	// StartedAt and RunningSince, one per Running step, are set by the owner
+	// while a call runs; Elapsed and RunningElapsed are what the frame being
+	// rendered shows.
+	StartedAt      time.Time
+	RunningSince   []time.Time
+	Elapsed        time.Duration
+	RunningElapsed []time.Duration
+	Timing         *provider.ToolTiming
+	Error          bool
+	Done           bool
 
 	// Streaming is true while the model is still typing the tool
 	// call's JSON arguments. The TUI renders a live preview of any
@@ -1306,10 +1307,19 @@ func hashDisplay(h uint64, activity *provider.ToolActivity, timing *provider.Too
 	return h
 }
 
+// hashClocks covers the run times, which change without a new revision.
+func hashClocks(h uint64, tc ToolCallView) uint64 {
+	h = fnv64aWriteUint64(h, uint64(tc.Elapsed/time.Second))
+	for _, d := range tc.RunningElapsed {
+		h = fnv64aWriteUint64(h, uint64(d/time.Second))
+	}
+	return h
+}
+
 func hashLiveTool(tc ToolCallView) uint64 {
 	if tc.Revision != 0 {
 		// Only the clocks change without a new revision.
-		return uint64(tc.Elapsed/time.Second)<<32 | uint64(tc.StepElapsed/time.Second)
+		return hashClocks(fnv64aInit, tc)
 	}
 	h := fnv64aInit
 	for _, s := range []string{tc.ID, tc.Name, tc.Args, tc.Preview, tc.Result, tc.RawJSONBuf, tc.LivePath} {
@@ -1338,8 +1348,7 @@ func hashLiveTool(tc ToolCallView) uint64 {
 	for _, step := range tc.Running {
 		h = fnv64aWrite(h, []byte(step.Name+"\x00"+step.Target))
 	}
-	h = fnv64aWriteUint64(h, uint64(tc.Elapsed/time.Second))
-	h = fnv64aWriteUint64(h, uint64(tc.StepElapsed/time.Second))
+	h = hashClocks(h, tc)
 	if tc.Error {
 		h = fnv64aWriteByte(h, 'e')
 	}

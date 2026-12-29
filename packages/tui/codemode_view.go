@@ -92,8 +92,10 @@ func (v *View) renderCodemodeLive(tc ToolCallView, label string, width int) []st
 	if tc.Activity != nil {
 		body = v.codemodeSteps(tc.Activity, inner, false)
 	}
-	for _, step := range tc.Running {
-		step.DurationMS = tc.StepElapsed.Milliseconds()
+	for i, step := range tc.Running {
+		if i < len(tc.RunningElapsed) {
+			step.DurationMS = tc.RunningElapsed[i].Milliseconds()
+		}
 		body = append(body, v.codemodeStepRow(step, inner, true))
 	}
 	return append(lines, v.liveRows(body, width)...)

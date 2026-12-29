@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
@@ -128,7 +129,7 @@ func TestParallelToolCallsAreBounded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		agent := NewAgent(nil, "test", "", Registry{"read": sleepingTool(true, oneSecond)})
 		var calls [][2]string
-		for i := range maxParallelToolCalls + 1 {
+		for i := range MaxParallelToolCalls + 1 {
 			calls = append(calls, [2]string{strconv.Itoa(i), "read"})
 		}
 		start := time.Now()
@@ -173,13 +174,14 @@ func TestQueuedInputDoesNotSplitParallelBatch(t *testing.T) {
 type nestedBatch struct {
 	scriptedTool
 	outcomes chan []NestedOutcome
+	second   string // name of the second call, "read" when empty
 }
 
 func (n *nestedBatch) Execute(ctx context.Context, _ json.RawMessage, _ func(string)) (ToolResult, error) {
 	inv, _ := NestedInvokerFrom(ctx)
 	n.outcomes <- inv.InvokeAll(ctx, []NestedCall{
 		{Name: "read", Args: json.RawMessage(`{"id":"a"}`)},
-		{Name: "read", Args: json.RawMessage(`{"id":"b"}`)},
+		{Name: cmp.Or(n.second, "read"), Args: json.RawMessage(`{"id":"b"}`)},
 	})
 	return ToolResult{}, nil
 }
@@ -201,6 +203,120 @@ func TestNestedInvokeAllOverlapsAndKeepsCallOrder(t *testing.T) {
 		}
 		if !slices.Equal(got, []string{"1/1=a", "1/2=b"}) {
 			t.Fatalf("outcomes = %v", got)
+		}
+	})
+}
+
+func TestCancelledBatchStartsNoMoreCalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		ran := make(chan string, 3)
+		tool := &scriptedTool{parallel: true, run: func(_ context.Context, id string) { ran <- id }}
+		agent := NewAgent(nil, "test", "", Registry{"read": tool})
+		agent.BeforeToolExecute = func(provider.ToolCallBlock) (bool, string, json.RawMessage) {
+			cancel()
+			return true, "", nil
+		}
+
+		msg, _ := agent.executeTools(ctx, scriptedCalls(
+			[2]string{"1", "read"}, [2]string{"2", "read"}, [2]string{"3", "read"},
+		), func(AgentEvent) {})
+
+		if len(ran) != 0 {
+			t.Fatalf("executed %d calls after cancellation", len(ran))
+		}
+		if got := resultTexts(t, msg); len(got) != 3 || !strings.HasPrefix(got[0], "1=aborted:") || !strings.HasPrefix(got[2], "3=aborted:") {
+			t.Fatalf("results = %v", got)
+		}
+	})
+}
+
+func TestNestedInvokeAllRefusesSerialToolsBeforeRunningAny(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ran := make(chan string, 2)
+		record := func(_ context.Context, id string) { ran <- id }
+		parent := &nestedBatch{outcomes: make(chan []NestedOutcome, 1), second: "write"}
+		agent := NewAgent(nil, "test", "", Registry{
+			"batch": parent,
+			"read":  &scriptedTool{parallel: true, run: record},
+			"write": &scriptedTool{run: record},
+		})
+
+		agent.executeTools(t.Context(), scriptedCalls([2]string{"1", "batch"}), func(AgentEvent) {})
+
+		outcomes := <-parent.outcomes
+		if len(ran) != 0 || len(outcomes) != 2 || !outcomes[0].Result.IsError || !outcomes[1].Result.IsError {
+			t.Fatalf("ran %d calls, outcomes = %+v", len(ran), outcomes)
+		}
+	})
+}
+
+func TestNestedInvokeAllPublishesResultsInCallOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		parent := &nestedBatch{outcomes: make(chan []NestedOutcome, 1)}
+		// The first call is the slowest one.
+		slowFirst := func(id string) time.Duration {
+			if id == "a" {
+				return 2 * time.Second
+			}
+			return time.Second
+		}
+		agent := NewAgent(nil, "test", "", Registry{"batch": parent, "read": sleepingTool(true, slowFirst)})
+		var published []string
+
+		agent.executeTools(t.Context(), scriptedCalls([2]string{"1", "batch"}), func(ev AgentEvent) {
+			if r, ok := ev.(EvNestedToolResult); ok {
+				published = append(published, r.ID)
+			}
+		})
+
+		if !slices.Equal(published, []string{"1/1", "1/2"}) {
+			t.Fatalf("published = %v", published)
+		}
+	})
+}
+
+type usageTool struct{ scriptedTool }
+
+func (u *usageTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (ToolResult, error) {
+	res, err := u.scriptedTool.Execute(ctx, raw, progress)
+	res.Usage = &provider.Usage{InputTokens: 1}
+	return res, err
+}
+
+func TestParallelToolUsageTotalsGrowInCallOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		slowFirst := func(id string) time.Duration {
+			if id == "1" {
+				return 2 * time.Second
+			}
+			return time.Second
+		}
+		agent := NewAgent(nil, "test", "", Registry{"read": &usageTool{*sleepingTool(true, slowFirst)}})
+		var totals []int
+		agent.OnUsage = func(u provider.Usage) { totals = append(totals, u.InputTokens) }
+
+		agent.executeTools(t.Context(), scriptedCalls([2]string{"1", "read"}, [2]string{"2", "read"}), func(AgentEvent) {})
+
+		if !slices.Equal(totals, []int{1, 2}) {
+			t.Fatalf("totals = %v", totals)
+		}
+	})
+}
+
+func TestNestedInvokeAllObserverPanicFailsTheParentCall(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		parent := &nestedBatch{outcomes: make(chan []NestedOutcome, 1)}
+		agent := NewAgent(nil, "test", "", Registry{"batch": parent, "read": sleepingTool(true, oneSecond)})
+
+		_, hadError := agent.executeTools(t.Context(), scriptedCalls([2]string{"1", "batch"}), func(ev AgentEvent) {
+			if _, ok := ev.(EvNestedToolResult); ok {
+				panic("observer")
+			}
+		})
+
+		if !hadError {
+			t.Fatal("parent call did not fail")
 		}
 	})
 }

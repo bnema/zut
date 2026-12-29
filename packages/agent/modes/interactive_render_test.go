@@ -298,7 +298,7 @@ func TestInteractiveNestedToolActivity(t *testing.T) {
 	now = now.Add(3 * time.Second)
 	view := timedToolView(*tc, now)
 	require.Equal(t, 5*time.Second, view.Elapsed)
-	require.Equal(t, 3*time.Second, view.StepElapsed)
+	require.Equal(t, []time.Duration{3 * time.Second}, view.RunningElapsed)
 
 	step := provider.ToolStep{Name: "bash", Target: "make", IsError: true, Output: "FAIL"}
 	i.handleEvent(core.EvNestedToolResult{ID: "p/1", ParentID: "p", Name: "bash", IsError: true, Step: &step})

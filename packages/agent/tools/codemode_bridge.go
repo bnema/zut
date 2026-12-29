@@ -427,8 +427,8 @@ func (b *codemodeBridge) handle(ctx context.Context, line []byte) codemodeReply 
 // invokeParallel runs read-only calls at the same time. Every call is checked
 // before the first one runs; the reply holds one entry per call, in order.
 func (b *codemodeBridge) invokeParallel(ctx context.Context, calls []core.NestedCall) codemodeReply {
-	if b.calls+len(calls) > codemodeMaxCalls {
-		return codemodeFailure("limit", fmt.Sprintf("codemode permits at most %d tool calls", codemodeMaxCalls))
+	if refusal := b.checkBudget(len(calls)); refusal != nil {
+		return *refusal
 	}
 	for i, call := range calls {
 		name, resolveErr := b.resolveName(call.Name)
@@ -440,23 +440,77 @@ func (b *codemodeBridge) invokeParallel(ctx context.Context, calls []core.Nested
 		}
 		calls[i].Name = name
 	}
-	if err := ctx.Err(); err != nil {
-		return codemodeFailure("closed", err.Error())
-	}
-	b.calls += len(calls)
-	trial := 0
-	if b.trial != nil {
-		trial = b.trial.id // Read-only calls leave nothing to capture.
-	}
-	replies := []codemodeReply{}
-	for i, out := range b.inv.InvokeAll(core.WithNestedCheck(ctx, b.checkExecution), calls) {
-		b.activity.record(out, trial)
-		if ended := ctx.Err(); ended != nil && out.Result.IsError {
-			b.unseen = append(b.unseen, "nested call ended after the program stopped: "+calls[i].Name+": "+lateStatus(ended, out.Result.Data))
+	checked := core.WithNestedCheck(ctx, b.checkExecution)
+	trial := b.trialID() // Read-only calls leave nothing to capture.
+	replies := make([]codemodeReply, 0, len(calls))
+	size := 0
+	// Running one group at a time bounds what is held: a reply keeps only the
+	// text and data of a result, not its images.
+	for group := range slices.Chunk(calls, core.MaxParallelToolCalls) {
+		if err := ctx.Err(); err != nil {
+			return codemodeFailure("closed", err.Error())
 		}
-		replies = append(replies, b.outcomeReply(out))
+		b.calls += len(group)
+		for i, out := range b.inv.InvokeAll(checked, group) {
+			reply := b.account(out, group[i].Name, trial, out.Ended, nil)
+			encoded, err := json.Marshal(reply)
+			if err != nil {
+				return codemodeFailure("bad_request", "cannot encode a parallel result")
+			}
+			size += len(encoded)
+			replies = append(replies, reply)
+		}
+		if size > codemodeMaxLine {
+			return codemodeFailure("limit", "parallel results exceed 8 MiB; ask for fewer or smaller results")
+		}
 	}
 	return codemodeReply{Result: replies}
+}
+
+func (b *codemodeBridge) checkBudget(calls int) *codemodeReply {
+	if b.calls+calls <= codemodeMaxCalls {
+		return nil
+	}
+	refusal := codemodeFailure("limit", fmt.Sprintf("codemode permits at most %d tool calls", codemodeMaxCalls))
+	return &refusal
+}
+
+func (b *codemodeBridge) trialID() int {
+	if b.trial == nil {
+		return 0
+	}
+	return b.trial.id
+}
+
+// account records one finished call and describes it to the program. ended is
+// the context error seen when the call completed.
+func (b *codemodeBridge) account(out core.NestedOutcome, name string, trial int, ended error, notices []string) codemodeReply {
+	b.activity.record(out, trial)
+	if ended != nil {
+		if out.Result.IsError {
+			b.unseen = append(b.unseen, "nested call ended after the program stopped: "+name+": "+lateStatus(ended, out.Result.Data))
+		}
+		b.unseen = append(b.unseen, notices...)
+	}
+	return b.outcomeReply(out)
+}
+
+// outcomeReply counts one finished call and builds its reply.
+func (b *codemodeBridge) outcomeReply(out core.NestedOutcome) codemodeReply {
+	text := codemodeText(out.Result.Content)
+	if out.Denied {
+		b.denied++
+		return codemodeFailure("denied", text)
+	}
+	if out.Result.IsError {
+		b.errors++
+	}
+	b.mergeContext(out.Result.Context)
+	data, err := json.Marshal(out.Result.Data)
+	if err != nil {
+		data = []byte("null")
+	}
+	return codemodeReply{Result: map[string]any{"id": out.ID, "is_error": out.Result.IsError, "text": text, "data": json.RawMessage(data)}}
 }
 
 func codemodeUTF8Prefix(s string, max int) string {

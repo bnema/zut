@@ -55,6 +55,27 @@ type StreamRenderer struct {
 	streamed  bool
 	wroteText bool
 	lastWasNL bool
+	// Pending calls by ID, and whether several were pending at once: their
+	// output is then labelled, as parallel calls can interleave.
+	calls   map[string]string
+	overlap bool
+	diagID  string
+	midLine bool
+}
+
+// attribute starts the output of call id on its own labelled line.
+func (r *StreamRenderer) attribute(id string) {
+	if r.diagID == id {
+		return
+	}
+	if r.midLine {
+		fmt.Fprintln(r.diag)
+		r.midLine = false
+	}
+	r.diagID = id
+	if r.overlap {
+		fmt.Fprintf(r.diag, "[%s %s]\n", r.calls[id], id)
+	}
 }
 
 // NewStreamRenderer returns a stream formatter. A nil diag discards tool activity.
@@ -94,15 +115,24 @@ func (r *StreamRenderer) Handle(ev core.AgentEvent) {
 			r.writeText(AssistantText(e.Message))
 		}
 	case core.EvToolCall:
+		if r.calls == nil {
+			r.calls = map[string]string{}
+		}
+		r.calls[e.ID] = e.Name
+		r.overlap = r.overlap || len(r.calls) > 1
+		r.diagID, r.midLine = "", false
 		fmt.Fprintf(r.diag, "\n[tool] %s\n", e.Name)
 		if len(e.Args) > 0 {
 			fmt.Fprintf(r.diag, "%s\n", string(e.Args))
 		}
 	case core.EvToolProgress:
 		if e.Text != "" {
+			r.attribute(e.ID)
 			fmt.Fprint(r.diag, e.Text)
+			r.midLine = !strings.HasSuffix(e.Text, "\n")
 		}
 	case core.EvToolResult:
+		r.attribute(e.ID)
 		for _, c := range e.Result.Content {
 			if tb, ok := c.(provider.TextBlock); ok && tb.Text != "" {
 				fmt.Fprint(r.diag, tb.Text)
@@ -114,6 +144,9 @@ func (r *StreamRenderer) Handle(ev core.AgentEvent) {
 		if e.Result.IsError {
 			fmt.Fprintln(r.diag, "[tool error]")
 		}
+		delete(r.calls, e.ID)
+		r.overlap = r.overlap && len(r.calls) > 0
+		r.midLine = false
 	case core.EvTurnRecovery:
 		// Assistant text stays on stdout; the recovery notice is a
 		// host diagnostic and belongs on the diag channel.

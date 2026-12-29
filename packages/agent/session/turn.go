@@ -491,6 +491,27 @@ func (c *Controller) startTurn(in Input) error { return c.runTurn(in, false) }
 // steerable reports whether a busy Submit of in would steer the running turn
 // instead of waiting for it to end. Armed pins expand at turn start; steering
 // would bypass them, so the first eligible prompt queues instead.
+// showRunningTool names a tool that still runs, as calls can overlap.
+func (c *Controller) showRunningTool() {
+	if c.turn.projection.Activity.Kind != "tool" {
+		return
+	}
+	for _, t := range c.turn.live.Tools {
+		if t.State != "running" {
+			continue
+		}
+		name, since := t.Name, t.StartedAt
+		for _, call := range t.Calls {
+			if !call.Done {
+				name, since = call.Name, call.StartedAt
+				break
+			}
+		}
+		c.turn.projection.Activity = Activity{Kind: "tool", Tool: name, Since: since}
+		return
+	}
+}
+
 func (c *Controller) steerable(in Input) bool {
 	human := !in.HostEvent && (in.Origin == InputOriginUser || in.Origin == InputOriginTelegram)
 	steer := in.Mode == SubmitModeSteer || (human && (in.Mode == SubmitModeAuto || in.Mode == ""))
@@ -1048,6 +1069,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 			parent.Progress = NestedDisplayText(parent.Progress + line)
 			break
 		}
+		c.showRunningTool()
 	case core.EvToolProgress:
 		c.tool(e.ID).Progress += e.Text
 	case core.EvToolResult:
@@ -1058,6 +1080,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 		if r.IsError {
 			t.State = "error"
 		}
+		c.showRunningTool()
 	case core.EvUsage:
 		c.turn.projection.Usage = c.turn.projection.Usage.Add(e.Usage)
 		if !e.External {

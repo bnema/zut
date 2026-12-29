@@ -9,6 +9,25 @@ import (
 	"github.com/bnema/zut/packages/provider"
 )
 
+func TestStreamRendererLabelsInterleavedToolOutput(t *testing.T) {
+	var diag bytes.Buffer
+	r := NewStreamRenderer(&bytes.Buffer{}, &diag)
+	for _, ev := range []core.AgentEvent{
+		core.EvToolCall{ID: "1", Name: "grep"},
+		core.EvToolCall{ID: "2", Name: "web_search"},
+		core.EvToolProgress{ID: "1", Text: "a.go"},
+		core.EvToolProgress{ID: "2", Text: "searching"},
+		core.EvToolResult{ID: "1", Result: core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: "match"}}}},
+	} {
+		r.Handle(ev)
+	}
+
+	want := "\n[tool] grep\n\n[tool] web_search\n[grep 1]\na.go\n[web_search 2]\nsearching\n[grep 1]\nmatch\n"
+	if got := diag.String(); got != want {
+		t.Fatalf("diag = %q, want %q", got, want)
+	}
+}
+
 type streamTestClient struct {
 	events []provider.Event
 	err    error

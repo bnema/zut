@@ -445,3 +445,35 @@ func TestCodemodeSearchDescriptionOnce(t *testing.T) {
 		t.Fatal(reply, calls, blocked)
 	}
 }
+
+type parallelBridgeTool struct{ bridgeTestTool }
+
+func (parallelBridgeTool) ParallelSafe() bool { return true }
+
+func TestCodemodeBridgeParallelLimitsReplySize(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		inv := &bridgeTestInvoker{tools: core.NewRegistry(parallelBridgeTool{bridgeTestTool{name: "big"}})}
+		inv.invoke = func(context.Context, string, json.RawMessage) core.NestedOutcome {
+			calls++
+			return core.NestedOutcome{Result: core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: strings.Repeat("x", 1024*1024)}}}}
+		}
+		b := newCodemodeBridge(inv, "")
+		client, done := startBridge(t, b)
+		request := make([]core.NestedCall, 3*core.MaxParallelToolCalls)
+		for i := range request {
+			request[i] = core.NestedCall{Name: "big", Args: json.RawMessage(`{}`)}
+		}
+
+		bridgeError(t, client.request(t, "parallel", map[string]any{"calls": request}), "limit")
+
+		// The first group already exceeds the limit: no further group runs.
+		if calls != core.MaxParallelToolCalls {
+			t.Errorf("calls = %d", calls)
+		}
+		_ = client.w.Close()
+		if err := bridgeWait(t, done); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

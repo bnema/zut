@@ -877,6 +877,29 @@ func TestNestedCallsBoundedState(t *testing.T) {
 	require.Len(t, state.Calls, 8)
 }
 
+func TestNestedTailKeepsRunningCall(t *testing.T) {
+	var state LiveTool
+	state.StartNestedCall("slow", "web_open", "url", time.Unix(1, 0))
+	for j := range 10 {
+		id := fmt.Sprint(j)
+		state.StartNestedCall(id, "read", "file", time.Unix(2, 0))
+		state.FinishNestedCall(core.EvNestedToolResult{ID: id, Name: "read"})
+	}
+	_, running, since := state.NestedActivity()
+	require.Equal(t, []provider.ToolStep{{Name: "web_open", Target: "url"}}, running)
+	require.Equal(t, []time.Time{time.Unix(1, 0)}, since)
+}
+
+func TestActivityNamesAToolThatStillRuns(t *testing.T) {
+	c, ctx := newTestController(t)
+	require.NoError(t, c.call(ctx, func() {
+		c.applyAgentEvent(core.EvToolExecutionStarted{ID: "1", Name: "read"})
+		c.applyAgentEvent(core.EvToolExecutionStarted{ID: "2", Name: "grep"})
+		c.applyAgentEvent(core.EvToolResult{ID: "2"})
+		require.Equal(t, "read", c.turn.projection.Activity.Tool)
+	}))
+}
+
 func TestNestedCallsSnapshotReconnectOutsideTail(t *testing.T) {
 	var state LiveTool
 	for j := 0; j < 20; j++ {

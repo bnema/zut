@@ -422,7 +422,6 @@ func openWebPage(ctx context.Context, store *BrowsingStore, fetcher *webFetcher,
 	if !committed || id == "" {
 		return webPageError(webPageUnknown), nil
 	}
-	page.id = id
 	text := renderWebPage(page, line)
 	if text == webPageInvalid {
 		return webPageError(webPageInvalid), nil

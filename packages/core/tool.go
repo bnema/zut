@@ -33,8 +33,10 @@ type ToolPreviewer interface {
 }
 
 // ParallelTool is optionally implemented by tools whose calls may run at the
-// same time as other such calls. They must not change state the model can
-// observe and must be safe for concurrent use. Wrappers must forward it.
+// same time as other such calls. They must be safe for concurrent use, must not
+// change files or other external state, and no call may depend on another one
+// of the same batch. Internal caches, such as web references, are allowed.
+// Wrappers must forward it.
 type ParallelTool interface {
 	ParallelSafe() bool
 }

@@ -42,8 +42,8 @@ func lateStatus(ended error, data any) string {
 
 // invoke runs one nested call through the guarded invoker and accounts for it.
 func (b *codemodeBridge) invoke(ctx context.Context, name string, args json.RawMessage) codemodeReply {
-	if b.calls >= codemodeMaxCalls {
-		return codemodeFailure("limit", fmt.Sprintf("codemode permits at most %d tool calls", codemodeMaxCalls))
+	if refusal := b.checkBudget(1); refusal != nil {
+		return *refusal
 	}
 	if err := ctx.Err(); err != nil {
 		return codemodeFailure("closed", err.Error())
@@ -51,42 +51,16 @@ func (b *codemodeBridge) invoke(ctx context.Context, name string, args json.RawM
 	b.calls++
 	var notices []string
 	callCtx := context.WithValue(ctx, cleanupNoticeKey{}, func(notice string) { notices = append(notices, notice) })
-	trial := 0
+	trial := b.trialID()
 	callCtx = core.WithNestedCheck(callCtx, b.checkExecution)
 	if b.trial != nil {
-		trial = b.trial.id
 		callCtx = context.WithValue(callCtx, mutationHookKey{}, b.trial.capture)
 	}
 	out := b.inv.Invoke(callCtx, name, args)
-	b.activity.record(out, trial)
 	if b.trial != nil {
 		b.trial.settle()
 	}
-	if ended := ctx.Err(); ended != nil {
-		if out.Result.IsError {
-			b.unseen = append(b.unseen, "nested call ended after the program stopped: "+name+": "+lateStatus(ended, out.Result.Data))
-		}
-		b.unseen = append(b.unseen, notices...)
-	}
-	return b.outcomeReply(out)
-}
-
-// outcomeReply accounts for one finished call and describes it to the program.
-func (b *codemodeBridge) outcomeReply(out core.NestedOutcome) codemodeReply {
-	text := codemodeText(out.Result.Content)
-	if out.Denied {
-		b.denied++
-		return codemodeFailure("denied", text)
-	}
-	if out.Result.IsError {
-		b.errors++
-	}
-	b.mergeContext(out.Result.Context)
-	data, err := json.Marshal(out.Result.Data)
-	if err != nil {
-		data = []byte("null")
-	}
-	return codemodeReply{Result: map[string]any{"id": out.ID, "is_error": out.Result.IsError, "text": text, "data": json.RawMessage(data)}}
+	return b.account(out, name, trial, ctx.Err(), notices)
 }
 
 // editFiles checks every file's edits before the first write, then applies
@@ -104,8 +78,8 @@ func (b *codemodeBridge) editFiles(ctx context.Context, files []editArgs) codemo
 	if !ok {
 		return codemodeFailure("not_allowed", "the edit tool cannot check edits before writing")
 	}
-	if b.calls+len(files) > codemodeMaxCalls {
-		return codemodeFailure("limit", fmt.Sprintf("codemode permits at most %d tool calls", codemodeMaxCalls))
+	if refusal := b.checkBudget(len(files)); refusal != nil {
+		return *refusal
 	}
 	requests := make([]json.RawMessage, len(files))
 	seen := make(map[string]bool, len(files))

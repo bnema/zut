@@ -700,6 +700,11 @@ func (a *sessionAssembly) wireAgentExt(ctx context.Context, ag *core.Agent) *cor
 							content.WriteString(text.Text)
 						}
 					}
+					// A call that cannot be previewed cannot be approved: a
+					// parallel call may make its reference valid right after.
+					if preview.IsError {
+						return false, content.String(), nil
+					}
 				}
 			}
 			ok, reason, _ := gate.CheckToolCallContext(callCtx, core.ToolCallConfirmation{

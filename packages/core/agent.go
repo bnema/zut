@@ -1751,8 +1751,8 @@ func toolResultCommitMessage(err error) string {
 	return "tool result state could not be persisted"
 }
 
-// maxParallelToolCalls bounds the calls of one batch that run at once.
-const maxParallelToolCalls = 8
+// MaxParallelToolCalls bounds the calls of one batch that run at once.
+const MaxParallelToolCalls = 8
 
 // parallelBatchEnd returns the end of the batch starting at calls[start]:
 // consecutive parallel-safe calls form one batch, any other call runs alone.
@@ -1768,21 +1768,24 @@ func parallelBatchEnd(calls []provider.ToolCallBlock, start int, tools Registry)
 	return max(end, start+1)
 }
 
-// startBatch runs n calls, at most maxParallelToolCalls at once, and returns
-// one result channel per call. Guards and confirmations still run one call at a
-// time: a call starts only once the previous one called guarded or returned.
-// Only execution overlaps.
-func startBatch[T any](n int, run func(i int, guarded func()) T) []<-chan T {
+// startBatch runs n calls concurrently and returns one result channel per
+// call. Guards and confirmations still run one call at a time: a call starts
+// only once the previous one called guarded or returned. Once ctx ends, the
+// remaining calls get aborted instead of starting.
+func startBatch[T any](ctx context.Context, n int, run func(i int, guarded func()) T, aborted func(i int, err error) T) []<-chan T {
 	results := make([]<-chan T, n)
-	slots := make(chan struct{}, maxParallelToolCalls)
+	slots := make(chan struct{}, MaxParallelToolCalls)
 	for i := range n {
 		done := make(chan T, 1)
 		results[i] = done
-		if n == 1 {
-			done <- run(i, func() {})
-			break
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
 		}
-		slots <- struct{}{}
+		if err := ctx.Err(); err != nil {
+			done <- aborted(i, err)
+			continue
+		}
 		guarded := make(chan struct{})
 		release := sync.OnceFunc(func() { close(guarded) })
 		go func() {
@@ -1836,11 +1839,10 @@ func (a *Agent) executeToolsWithObservations(ctx context.Context, msg provider.M
 				}
 				a.mu.Unlock()
 			}
-			if !skipping {
-				batch := calls[batchStart:batchEnd]
-				running = startBatch(len(batch), func(i int, guarded func()) ToolResult {
-					return a.runOneToolWithDispatcher(ctx, batch[i], tools, dispatcher, guarded)
-				})
+			if batch := calls[batchStart:batchEnd]; !skipping && len(batch) > 1 {
+				running = startBatch(ctx, len(batch), func(i int, guarded func()) ToolResult {
+					return a.callTool(ctx, batch[i], tools, dispatcher, guarded)
+				}, func(_ int, err error) ToolResult { return abortedResult(err) })
 			}
 		}
 		var res ToolResult
@@ -1851,7 +1853,14 @@ func (a *Agent) executeToolsWithObservations(ctx context.Context, msg provider.M
 			}
 		} else {
 			executed.Content = append(executed.Content, tc)
-			res = <-running[index-batchStart]
+			if batchEnd-batchStart == 1 {
+				res = a.runOneToolWithDispatcher(ctx, tc, tools, dispatcher)
+			} else {
+				res = <-running[index-batchStart]
+				// Usage is counted here, so totals grow in call order.
+				a.foldToolUsage(&res, sink)
+				dispatcher.flush()
+			}
 		}
 		// A plan tool result carries the parsed operation, not the resulting
 		// checklist: core validates it against the current plan and materializes
@@ -1965,12 +1974,19 @@ func (a *Agent) executeToolsWithObservations(ctx context.Context, msg provider.M
 }
 
 func (a *Agent) runOneTool(ctx context.Context, tc provider.ToolCallBlock, tools Registry, sink func(AgentEvent)) ToolResult {
-	return a.runOneToolWithDispatcher(ctx, tc, tools, newToolEventDispatcher(sink), nil)
+	return a.runOneToolWithDispatcher(ctx, tc, tools, newToolEventDispatcher(sink))
 }
 
-// runOneToolWithDispatcher runs one call. onStart, when set, is called once the
-// guards passed, right before execution.
-func (a *Agent) runOneToolWithDispatcher(ctx context.Context, tc provider.ToolCallBlock, tools Registry, dispatcher *toolEventDispatcher, onStart func()) ToolResult {
+func (a *Agent) runOneToolWithDispatcher(ctx context.Context, tc provider.ToolCallBlock, tools Registry, dispatcher *toolEventDispatcher) ToolResult {
+	res := a.callTool(ctx, tc, tools, dispatcher, nil)
+	a.foldToolUsage(&res, dispatcher.emit)
+	dispatcher.flush()
+	return res
+}
+
+// callTool runs one call up to its result. onStart is set for a call of a
+// parallel batch and runs once the guards passed, right before execution.
+func (a *Agent) callTool(ctx context.Context, tc provider.ToolCallBlock, tools Registry, dispatcher *toolEventDispatcher, onStart func()) ToolResult {
 	sink := dispatcher.emit
 	executed := tc.Arguments
 	var inv *nestedInvoker
@@ -1987,9 +2003,9 @@ func (a *Agent) runOneToolWithDispatcher(ctx context.Context, tc provider.ToolCa
 				onStart()
 			}
 		},
-		progress: func(text string) { sink(EvToolProgress{ID: tc.ID, Text: text}) },
+		progress:    func(text string) { sink(EvToolProgress{ID: tc.ID, Text: text}) },
+		abortIfDone: onStart != nil,
 	})
-	a.foldToolUsage(&res, sink)
 	if res.Activity != nil && !bytes.Equal(executed, tc.Arguments) {
 		// A guard rewrote the call: show what ran, not what was asked.
 		res.Activity.Args = executed
@@ -2000,7 +2016,6 @@ func (a *Agent) runOneToolWithDispatcher(ctx context.Context, tc provider.ToolCa
 	if inv != nil {
 		inv.close()
 	}
-	dispatcher.flush()
 	return res
 }
 

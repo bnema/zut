@@ -19,7 +19,7 @@ Requires Python 3.8+ (same discovery and `python_interpreter` setting as `python
 | `zut.cd(path)` | Sets the directory for Python file access, `zut.sh`, `zut.edit`, and the file and search tools |
 | `with zut.trial():` | Restores files changed by `edit`, `write`, and `ast` when the block ends; files changed only by shell commands or direct Python writes stay changed |
 | `zut.call(name, check=True, **args)`, `zut.tools.<name>(**args)` | Calls a tool; returns `.text`, `.data`, `.is_error`, `.id` |
-| `zut.parallel([(name, {args}), ...], check=True)` | Runs read-only calls (`read`, `grep`, `glob`, `web_search`, `web_open`, `web_click`, `web_find`) at the same time, up to 8 at once; returns results in order. Any other tool refuses the whole list before anything runs |
+| `zut.parallel([(name, args_dict), ...], check=True)` | Runs read-only calls (`read`, `grep`, `glob`, `web_search`, `web_open`, `web_click`, `web_find`) at the same time, 8 at once; returns results in order. Any other tool refuses the whole list before anything runs; a failed call does not stop the others. All results together are limited to 8 MiB |
 | `zut.search(query, limit=10)`, `zut.describe(name)` | Finds tools and snippets; returns a tool's description and schema |
 | `zut.result(value)` | Sets the JSON result printed after the program output |
 | `zut.save_snippet(name, code=None, description=..., scope="project")` | Saves a snippet, by default the current program; `scope="global"` shares it across repositories |
@@ -29,6 +29,8 @@ Requires Python 3.8+ (same discovery and `python_interpreter` setting as `python
 Errors: `zut.ToolDenied`, `zut.ToolError` (`.result`), `zut.CodemodeError` (`.kind`).
 
 ```python
+a, b = zut.parallel([("read", {"path": "go.mod"}), ("grep", {"pattern": "TODO", "path": "."})])
+
 r = zut.tools.glob(pattern="*.go")
 zut.result({"go_files": len(r.data)})
 ```

@@ -8,6 +8,7 @@ import (
 	"github.com/bnema/zut/packages/core"
 	"github.com/bnema/zut/packages/provider"
 	"os"
+	"slices"
 	"time"
 	"unicode/utf8"
 )
@@ -607,7 +608,9 @@ func NestedDisplayText(text string) string {
 
 func (t *LiveTool) appendNestedCall(call NestedCall) {
 	if len(t.Calls) == 8 {
-		copy(t.Calls, t.Calls[1:])
+		// Calls can overlap: forget a finished one before a running one.
+		oldest := max(0, slices.IndexFunc(t.Calls, func(c NestedCall) bool { return c.Done }))
+		copy(t.Calls[oldest:], t.Calls[oldest+1:])
 		t.Calls[7] = call
 	} else {
 		t.Calls = append(t.Calls, call)
@@ -666,15 +669,14 @@ func (t *LiveTool) FinishNestedCall(e core.EvNestedToolResult) {
 }
 
 // NestedActivity projects the retained calls for display: the finished ones,
-// the ones still running, and when the latest of those started. Codemode runs
-// one nested call at a time, so one start time is enough.
-func (t *LiveTool) NestedActivity() (done *provider.ToolActivity, running []provider.ToolStep, since time.Time) {
+// the ones still running, and when each of those started.
+func (t *LiveTool) NestedActivity() (done *provider.ToolActivity, running []provider.ToolStep, since []time.Time) {
 	done = &provider.ToolActivity{Omitted: t.CallsEarlier}
 	for _, call := range t.Calls {
 		switch {
 		case !call.Done:
 			running = append(running, provider.ToolStep{Name: call.Name, Target: call.ArgsSummary})
-			since = call.StartedAt
+			since = append(since, call.StartedAt)
 		case call.Step != nil:
 			done.Steps = append(done.Steps, *call.Step)
 		default:

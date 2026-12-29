@@ -63,7 +63,7 @@ func (n *nestedTools) apply(ev core.AgentEvent, find func(id string) *tui.ToolCa
 }
 
 func (n *nestedTools) show(tc *tui.ToolCallView) {
-	tc.Activity, tc.Running, tc.StepStartedAt = n.get(tc.ID).NestedActivity()
+	tc.Activity, tc.Running, tc.RunningSince = n.get(tc.ID).NestedActivity()
 }
 
 // timedToolView copies tc for rendering with its current run times.
@@ -74,8 +74,9 @@ func timedToolView(tc tui.ToolCallView, now time.Time) tui.ToolCallView {
 	if !tc.StartedAt.IsZero() {
 		tc.Elapsed = now.Sub(tc.StartedAt)
 	}
-	if len(tc.Running) > 0 && !tc.StepStartedAt.IsZero() {
-		tc.StepElapsed = now.Sub(tc.StepStartedAt)
+	tc.RunningElapsed = nil
+	for _, since := range tc.RunningSince {
+		tc.RunningElapsed = append(tc.RunningElapsed, now.Sub(since))
 	}
 	return tc
 }
