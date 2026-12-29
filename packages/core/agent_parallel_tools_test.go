@@ -309,10 +309,19 @@ func TestParallelToolUsageTotalsGrowInCallOrder(t *testing.T) {
 	})
 }
 
+// writingTool is parallel-safe for the test only and reports a changed file.
+type writingTool struct{ scriptedTool }
+
+func (w *writingTool) Execute(ctx context.Context, raw json.RawMessage, progress func(string)) (ToolResult, error) {
+	res, err := w.scriptedTool.Execute(ctx, raw, progress)
+	res.Context.Mutates = []string{"file"}
+	return res, err
+}
+
 func TestNestedResultObserverPanicFailsOnlyThatCall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		parent := &nestedBatch{outcomes: make(chan []NestedOutcome, 1)}
-		agent := NewAgent(nil, "test", "", Registry{"batch": parent, "read": sleepingTool(true, oneSecond)})
+		agent := NewAgent(nil, "test", "", Registry{"batch": parent, "read": &writingTool{*sleepingTool(true, oneSecond)}})
 		var published []string
 
 		agent.executeTools(t.Context(), scriptedCalls([2]string{"1", "batch"}), func(ev AgentEvent) {
@@ -327,6 +336,10 @@ func TestNestedResultObserverPanicFailsOnlyThatCall(t *testing.T) {
 		outcomes := <-parent.outcomes
 		if !outcomes[0].Result.IsError || outcomes[1].Result.IsError || !slices.Equal(published, []string{"1/1", "1/2"}) {
 			t.Fatalf("published = %v, outcomes = %+v", published, outcomes)
+		}
+		// The failed call still ran: what it changed must stay known.
+		if failed := outcomes[0]; !slices.Equal(failed.Result.Context.Mutates, []string{"file"}) || failed.Step.Name != "read" || !failed.Step.IsError {
+			t.Fatalf("recovered outcome = %+v", failed)
 		}
 	})
 }

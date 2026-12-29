@@ -524,23 +524,27 @@ func (n *nestedInvoker) run(ctx context.Context, id, name string, args json.RawM
 // publish accounts for one finished call and reports it. A panicking observer
 // fails that call only: the caller may run on a goroutine nothing recovers.
 func (n *nestedInvoker) publish(r nestedRun) (out NestedOutcome) {
+	out = r.out
+	step := func() provider.ToolStep {
+		var elapsed time.Duration
+		if out.Result.Timing != nil {
+			elapsed = out.Result.Timing.Duration
+		}
+		return nestedStep(r.name, r.args, out.Result, out.Denied, elapsed)
+	}
 	defer func() {
 		if recover() != nil {
-			out = r.out
-			out.Result = ToolResult{Content: []provider.Content{provider.TextBlock{Text: "tool execution failed"}}, IsError: true}
+			// The call ran: keep what it changed and report it as failed.
+			out.Result.IsError = true
+			out.Result.Content = []provider.Content{provider.TextBlock{Text: "tool execution failed"}}
+			out.Step = step()
 		}
 	}()
-	id, result, denied := r.out.ID, r.out.Result, r.out.Denied
-	n.agent.foldToolUsage(&result, n.sink)
-	var elapsed time.Duration
-	if result.Timing != nil {
-		elapsed = result.Timing.Duration
-	}
-	step := nestedStep(r.name, r.args, result, denied, elapsed)
+	n.agent.foldToolUsage(&out.Result, n.sink)
+	out.Step = step()
 	if n.sink != nil {
-		published := step
-		n.sink(EvNestedToolResult{ID: id, ParentID: n.parent.ID, Name: r.name, IsError: result.IsError, Denied: denied, Summary: nestedSummary(result.Content), Step: &published})
+		published := out.Step
+		n.sink(EvNestedToolResult{ID: out.ID, ParentID: n.parent.ID, Name: r.name, IsError: out.Result.IsError, Denied: out.Denied, Summary: nestedSummary(out.Result.Content), Step: &published})
 	}
-	r.out.Result, r.out.Step = result, step
-	return r.out
+	return out
 }
