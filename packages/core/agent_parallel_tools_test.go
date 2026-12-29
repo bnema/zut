@@ -179,10 +179,15 @@ type nestedBatch struct {
 
 func (n *nestedBatch) Execute(ctx context.Context, _ json.RawMessage, _ func(string)) (ToolResult, error) {
 	inv, _ := NestedInvokerFrom(ctx)
-	n.outcomes <- inv.InvokeAll(ctx, []NestedCall{
-		{Name: "read", Args: json.RawMessage(`{"id":"a"}`)},
-		{Name: cmp.Or(n.second, "read"), Args: json.RawMessage(`{"id":"b"}`)},
-	})
+	// Codemode invokes from its own goroutine, which nothing recovers.
+	done := make(chan []NestedOutcome)
+	go func() {
+		done <- inv.InvokeAll(ctx, []NestedCall{
+			{Name: "read", Args: json.RawMessage(`{"id":"a"}`)},
+			{Name: cmp.Or(n.second, "read"), Args: json.RawMessage(`{"id":"b"}`)},
+		})
+	}()
+	n.outcomes <- <-done
 	return ToolResult{}, nil
 }
 
@@ -304,19 +309,59 @@ func TestParallelToolUsageTotalsGrowInCallOrder(t *testing.T) {
 	})
 }
 
-func TestNestedInvokeAllObserverPanicFailsTheParentCall(t *testing.T) {
+func TestNestedResultObserverPanicFailsOnlyThatCall(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		parent := &nestedBatch{outcomes: make(chan []NestedOutcome, 1)}
 		agent := NewAgent(nil, "test", "", Registry{"batch": parent, "read": sleepingTool(true, oneSecond)})
+		var published []string
 
-		_, hadError := agent.executeTools(t.Context(), scriptedCalls([2]string{"1", "batch"}), func(ev AgentEvent) {
-			if _, ok := ev.(EvNestedToolResult); ok {
-				panic("observer")
+		agent.executeTools(t.Context(), scriptedCalls([2]string{"1", "batch"}), func(ev AgentEvent) {
+			if r, ok := ev.(EvNestedToolResult); ok {
+				published = append(published, r.ID)
+				if r.ID == "1/1" {
+					panic("observer")
+				}
 			}
 		})
 
-		if !hadError {
-			t.Fatal("parent call did not fail")
+		outcomes := <-parent.outcomes
+		if !outcomes[0].Result.IsError || outcomes[1].Result.IsError || !slices.Equal(published, []string{"1/1", "1/2"}) {
+			t.Fatalf("published = %v, outcomes = %+v", published, outcomes)
+		}
+	})
+}
+
+func TestCancellationStopsLaterSerialCalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		ran := make(chan string, 2)
+		record := func(_ context.Context, id string) {
+			cancel()
+			ran <- id
+		}
+		agent := NewAgent(nil, "test", "", Registry{"write": &scriptedTool{run: record}})
+
+		msg, _ := agent.executeTools(ctx, scriptedCalls([2]string{"1", "write"}, [2]string{"2", "write"}), func(AgentEvent) {})
+
+		if len(ran) != 1 || !strings.HasPrefix(resultTexts(t, msg)[1], "2=aborted:") {
+			t.Fatalf("executed %d calls, results = %v", len(ran), resultTexts(t, msg))
+		}
+	})
+}
+
+func TestDeniedCallDoesNotStopItsBatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		agent := NewAgent(nil, "test", "", Registry{"read": sleepingTool(true, oneSecond)})
+		agent.BeforeToolExecute = func(call provider.ToolCallBlock) (bool, string, json.RawMessage) {
+			return call.ID != "2", "no", nil
+		}
+
+		msg, _ := agent.executeTools(t.Context(), scriptedCalls(
+			[2]string{"1", "read"}, [2]string{"2", "read"}, [2]string{"3", "read"},
+		), func(AgentEvent) {})
+
+		if got := resultTexts(t, msg); !slices.Equal(got, []string{"1=1", "2=no", "3=3"}) {
+			t.Fatalf("results = %v", got)
 		}
 	})
 }

@@ -119,8 +119,9 @@ func newAgentActivity(provider, model string) agentActivity {
 	}}
 }
 
-// showPendingCall names a running call, else the first one still waiting.
-func (a *agentActivity) showPendingCall() {
+// showPendingCall names a running call, else the first one still waiting. It
+// reports whether a call is pending.
+func (a *agentActivity) showPendingCall() bool {
 	found := false
 	for _, id := range a.toolOrder {
 		name, pending := a.pendingToolCalls[id]
@@ -128,11 +129,12 @@ func (a *agentActivity) showPendingCall() {
 		case !pending:
 		case a.startedCalls[id]:
 			a.kind, a.tool = activityRunningTool, name
-			return
+			return true
 		case !found:
 			a.kind, a.tool, found = activityPreparingTool, name, true
 		}
 	}
+	return found
 }
 
 // restoreCalls rebuilds the call tracking from the live tools of a snapshot.
@@ -146,7 +148,10 @@ func (a *agentActivity) restoreCalls(tools []session.LiveTool) {
 		a.startedCalls[t.ID] = t.State == "running"
 		a.toolOrder = append(a.toolOrder, t.ID)
 	}
-	a.showPendingCall()
+	// Without pending calls, a tool named before the snapshot has finished.
+	if !a.showPendingCall() && (a.kind == activityRunningTool || a.kind == activityPreparingTool) {
+		a.kind, a.tool = activityWaitingForResponse, ""
+	}
 }
 
 func (a *agentActivity) apply(ev core.AgentEvent) {

@@ -1853,13 +1853,16 @@ func (a *Agent) executeToolsWithObservations(ctx context.Context, msg provider.M
 			}
 		} else {
 			executed.Content = append(executed.Content, tc)
-			if batchEnd-batchStart == 1 {
-				res = a.runOneToolWithDispatcher(ctx, tc, tools, dispatcher)
-			} else {
+			switch {
+			case batchEnd-batchStart > 1:
 				res = <-running[index-batchStart]
 				// Usage is counted here, so totals grow in call order.
 				a.foldToolUsage(&res, sink)
 				dispatcher.flush()
+			case ctx.Err() != nil:
+				res = abortedResult(ctx.Err())
+			default:
+				res = a.runOneToolWithDispatcher(ctx, tc, tools, dispatcher)
 			}
 		}
 		// A plan tool result carries the parsed operation, not the resulting
@@ -2003,8 +2006,7 @@ func (a *Agent) callTool(ctx context.Context, tc provider.ToolCallBlock, tools R
 				onStart()
 			}
 		},
-		progress:    func(text string) { sink(EvToolProgress{ID: tc.ID, Text: text}) },
-		abortIfDone: onStart != nil,
+		progress: func(text string) { sink(EvToolProgress{ID: tc.ID, Text: text}) },
 	})
 	if res.Activity != nil && !bytes.Equal(executed, tc.Arguments) {
 		// A guard rewrote the call: show what ran, not what was asked.

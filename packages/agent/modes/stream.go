@@ -63,6 +63,11 @@ type StreamRenderer struct {
 	midLine bool
 }
 
+// forgetCalls drops calls that will get no result.
+func (r *StreamRenderer) forgetCalls() {
+	r.calls, r.overlap, r.diagID, r.midLine = nil, false, "", false
+}
+
 // attribute starts the output of call id on its own labelled line.
 func (r *StreamRenderer) attribute(id string) {
 	if r.diagID == id {
@@ -147,6 +152,11 @@ func (r *StreamRenderer) Handle(ev core.AgentEvent) {
 		delete(r.calls, e.ID)
 		r.overlap = r.overlap && len(r.calls) > 0
 		r.midLine = false
+	case core.EvRetryScheduled:
+		// An agent retry discards the failed attempt and its proposed calls.
+		if e.Scope == core.RetryScopeAgent {
+			r.forgetCalls()
+		}
 	case core.EvTurnRecovery:
 		// Assistant text stays on stdout; the recovery notice is a
 		// host diagnostic and belongs on the diag channel.
@@ -178,4 +188,5 @@ func (r *StreamRenderer) Finish() {
 		r.flush()
 	}
 	r.wroteText, r.lastWasNL, r.streamed = false, false, false
+	r.forgetCalls()
 }

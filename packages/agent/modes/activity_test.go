@@ -1,6 +1,7 @@
 package modes
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -79,6 +80,16 @@ func TestAgentActivityRestoresRunningCallsFromSnapshot(t *testing.T) {
 
 	if got, want := a.label(), "Running tool: grep"; got != want {
 		t.Fatalf("label = %q, want %q", got, want)
+	}
+}
+
+func TestAgentActivityHydrationDropsFinishedTool(t *testing.T) {
+	a := newAgentActivity("provider", "model")
+	a.apply(core.EvToolExecutionStarted{ID: "1", Name: "read"})
+	a.restoreCalls(nil)
+
+	if got := a.label(); strings.Contains(got, "read") {
+		t.Fatalf("label = %q still names the finished tool", got)
 	}
 }
 

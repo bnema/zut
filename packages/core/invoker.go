@@ -21,8 +21,6 @@ type invokeHooks struct {
 	check    func(Tool, json.RawMessage) error
 	started  func(json.RawMessage)
 	progress func(string)
-	// abortIfDone refuses to start a call whose context ended during the guard.
-	abortIfDone bool
 }
 
 // guardToolCall runs every configured before-execute hook. Any refusal wins,
@@ -125,7 +123,7 @@ func (a *Agent) invokeTool(ctx context.Context, tc provider.ToolCallBlock, tools
 		}
 	}
 	// The turn or parent call may have ended while the guard was running.
-	if err := ctx.Err(); err != nil && hooks.abortIfDone {
+	if err := ctx.Err(); err != nil {
 		return abortedResult(err), denied
 	}
 	if hooks.started != nil {
@@ -466,17 +464,8 @@ func (n *nestedInvoker) InvokeAll(ctx context.Context, calls []NestedCall) []Nes
 		return nestedRun{name: calls[i].Name, args: calls[i].Args, out: NestedOutcome{ID: ids[i], Result: abortedResult(err), Ended: err}}
 	})
 	// Publishing here keeps usage totals and result events in call order.
-	next := 0
-	defer func() {
-		// A panicking observer must not leave calls running behind close.
-		for _, run := range running[next:] {
-			<-run
-		}
-	}()
-	for next < len(running) {
-		run := <-running[next]
-		next++
-		outcomes[next-1] = n.publish(run)
+	for i := range running {
+		outcomes[i] = n.publish(<-running[i])
 	}
 	return outcomes
 }
@@ -514,8 +503,7 @@ func (n *nestedInvoker) run(ctx context.Context, id, name string, args json.RawM
 	effective := args
 	check, _ := ctx.Value(nestedCheckKey{}).(func(Tool, json.RawMessage) error)
 	result, denied := n.agent.invokeTool(withNestedInvoker(ctx, nil), call, n.tools, invokeHooks{
-		check:       check,
-		abortIfDone: true,
+		check: check,
 		// These are the normalized arguments after guard rewrites and empty -> {}.
 		started: func(executed json.RawMessage) {
 			effective = executed
@@ -533,7 +521,15 @@ func (n *nestedInvoker) run(ctx context.Context, id, name string, args json.RawM
 	return nestedRun{name: name, args: effective, out: NestedOutcome{ID: id, Result: result, Denied: denied, Ended: ctx.Err()}}
 }
 
-func (n *nestedInvoker) publish(r nestedRun) NestedOutcome {
+// publish accounts for one finished call and reports it. A panicking observer
+// fails that call only: the caller may run on a goroutine nothing recovers.
+func (n *nestedInvoker) publish(r nestedRun) (out NestedOutcome) {
+	defer func() {
+		if recover() != nil {
+			out = r.out
+			out.Result = ToolResult{Content: []provider.Content{provider.TextBlock{Text: "tool execution failed"}}, IsError: true}
+		}
+	}()
 	id, result, denied := r.out.ID, r.out.Result, r.out.Denied
 	n.agent.foldToolUsage(&result, n.sink)
 	var elapsed time.Duration

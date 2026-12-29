@@ -443,7 +443,7 @@ func (b *codemodeBridge) invokeParallel(ctx context.Context, calls []core.Nested
 	checked := core.WithNestedCheck(ctx, b.checkExecution)
 	trial := b.trialID() // Read-only calls leave nothing to capture.
 	replies := make([]codemodeReply, 0, len(calls))
-	size := 0
+	size := len(`{"result":[]}`)
 	// Running one group at a time bounds what is held: a reply keeps only the
 	// text and data of a result, not its images.
 	for group := range slices.Chunk(calls, core.MaxParallelToolCalls) {
@@ -457,7 +457,7 @@ func (b *codemodeBridge) invokeParallel(ctx context.Context, calls []core.Nested
 			if err != nil {
 				return codemodeFailure("bad_request", "cannot encode a parallel result")
 			}
-			size += len(encoded)
+			size += len(encoded) + len(",")
 			replies = append(replies, reply)
 		}
 		if size > codemodeMaxLine {

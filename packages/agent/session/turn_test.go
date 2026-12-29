@@ -892,12 +892,17 @@ func TestNestedTailKeepsRunningCall(t *testing.T) {
 
 func TestActivityNamesAToolThatStillRuns(t *testing.T) {
 	c, ctx := newTestController(t)
+	var whileRunning, afterAll Activity
 	require.NoError(t, c.call(ctx, func() {
 		c.applyAgentEvent(core.EvToolExecutionStarted{ID: "1", Name: "read"})
 		c.applyAgentEvent(core.EvToolExecutionStarted{ID: "2", Name: "grep"})
 		c.applyAgentEvent(core.EvToolResult{ID: "2"})
-		require.Equal(t, "read", c.turn.projection.Activity.Tool)
+		whileRunning = c.turn.projection.Activity
+		c.applyAgentEvent(core.EvToolResult{ID: "1"})
+		afterAll = c.turn.projection.Activity
 	}))
+	require.Equal(t, "read", whileRunning.Tool)
+	require.Equal(t, "waiting_model", afterAll.Kind)
 }
 
 func TestNestedCallsSnapshotReconnectOutsideTail(t *testing.T) {

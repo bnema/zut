@@ -28,6 +28,23 @@ func TestStreamRendererLabelsInterleavedToolOutput(t *testing.T) {
 	}
 }
 
+func TestStreamRendererForgetsCallsOfADiscardedAttempt(t *testing.T) {
+	var diag bytes.Buffer
+	r := NewStreamRenderer(&bytes.Buffer{}, &diag)
+	for _, ev := range []core.AgentEvent{
+		core.EvToolCall{ID: "lost", Name: "grep"},
+		core.EvRetryScheduled{Scope: core.RetryScopeAgent},
+		core.EvToolCall{ID: "1", Name: "read"},
+		core.EvToolResult{ID: "1", Result: core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: "ok"}}}},
+	} {
+		r.Handle(ev)
+	}
+
+	if want := "\n[tool] grep\n\n[tool] read\nok\n"; diag.String() != want {
+		t.Fatalf("diag = %q, want %q", diag.String(), want)
+	}
+}
+
 type streamTestClient struct {
 	events []provider.Event
 	err    error

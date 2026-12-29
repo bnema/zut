@@ -488,9 +488,6 @@ func (c *Controller) publishTurnError(text string) {
 }
 func (c *Controller) startTurn(in Input) error { return c.runTurn(in, false) }
 
-// steerable reports whether a busy Submit of in would steer the running turn
-// instead of waiting for it to end. Armed pins expand at turn start; steering
-// would bypass them, so the first eligible prompt queues instead.
 // showRunningTool names a tool that still runs, as calls can overlap.
 func (c *Controller) showRunningTool() {
 	if c.turn.projection.Activity.Kind != "tool" {
@@ -510,8 +507,12 @@ func (c *Controller) showRunningTool() {
 		c.turn.projection.Activity = Activity{Kind: "tool", Tool: name, Since: since}
 		return
 	}
+	c.turn.projection.Activity = Activity{Kind: "waiting_model", Since: c.deps.Clock()}
 }
 
+// steerable reports whether a busy Submit of in would steer the running turn
+// instead of waiting for it to end. Armed pins expand at turn start; steering
+// would bypass them, so the first eligible prompt queues instead.
 func (c *Controller) steerable(in Input) bool {
 	human := !in.HostEvent && (in.Origin == InputOriginUser || in.Origin == InputOriginTelegram)
 	steer := in.Mode == SubmitModeSteer || (human && (in.Mode == SubmitModeAuto || in.Mode == ""))
@@ -1044,6 +1045,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 			p := &c.turn.live.Tools[idx]
 			if p.ID == e.ParentID {
 				p.StartNestedCall(e.ID, e.Name, e.Target, c.deps.Clock())
+				c.showRunningTool()
 				break
 			}
 		}
@@ -1106,7 +1108,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 
 // projectionChanged ignores activity timestamps so streaming does not flood EvInfo.
 func projectionChanged(a, b turnInfoProjection) bool {
-	return a.Activity.Kind != b.Activity.Kind || a.Activity.Tool != b.Activity.Tool || a.Usage != b.Usage || a.ContextUsed != b.ContextUsed || a.ContextMax != b.ContextMax || a.Limits != b.Limits
+	return a.Activity.Kind != b.Activity.Kind || a.Activity.Tool != b.Activity.Tool || !a.Activity.Since.Equal(b.Activity.Since) || a.Usage != b.Usage || a.ContextUsed != b.ContextUsed || a.ContextMax != b.ContextMax || a.Limits != b.Limits
 }
 
 // isBusy reports a running turn, a pending turn rescue or an in-flight compaction.
