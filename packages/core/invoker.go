@@ -177,6 +177,15 @@ type NestedOutcome struct {
 type NestedInvoker interface {
 	Tools() Registry
 	Invoke(ctx context.Context, name string, args json.RawMessage) NestedOutcome
+	// InvokeAll runs calls to parallel-safe tools concurrently and returns their
+	// outcomes in call order.
+	InvokeAll(ctx context.Context, calls []NestedCall) []NestedOutcome
+}
+
+// NestedCall is one call of NestedInvoker.InvokeAll.
+type NestedCall struct {
+	Name string
+	Args json.RawMessage
 }
 
 type nestedInvokerKey struct{}
@@ -421,6 +430,21 @@ func nestedSummary(content []provider.Content) string {
 func (n *nestedInvoker) Tools() Registry { return n.tools }
 
 func (n *nestedInvoker) Invoke(ctx context.Context, name string, args json.RawMessage) NestedOutcome {
+	return n.invoke(ctx, name, args, nil)
+}
+
+func (n *nestedInvoker) InvokeAll(ctx context.Context, calls []NestedCall) []NestedOutcome {
+	running := startBatch(len(calls), func(i int, guarded func()) NestedOutcome {
+		return n.invoke(ctx, calls[i].Name, calls[i].Args, guarded)
+	})
+	outcomes := make([]NestedOutcome, len(calls))
+	for i := range running {
+		outcomes[i] = <-running[i]
+	}
+	return outcomes
+}
+
+func (n *nestedInvoker) invoke(ctx context.Context, name string, args json.RawMessage, onStart func()) NestedOutcome {
 	n.lifetimeMu.Lock()
 	if n.closed {
 		n.lifetimeMu.Unlock()
@@ -441,6 +465,9 @@ func (n *nestedInvoker) Invoke(ctx context.Context, name string, args json.RawMe
 			effective = executed
 			if n.sink != nil {
 				n.sink(EvNestedToolStarted{ID: id, ParentID: n.parent.ID, Name: name, Args: append(json.RawMessage(nil), executed...), Target: nestedTarget(executed)})
+			}
+			if onStart != nil {
+				onStart()
 			}
 		},
 	})

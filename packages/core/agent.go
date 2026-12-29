@@ -1751,6 +1751,51 @@ func toolResultCommitMessage(err error) string {
 	return "tool result state could not be persisted"
 }
 
+// maxParallelToolCalls bounds the calls of one batch that run at once.
+const maxParallelToolCalls = 8
+
+// parallelBatchEnd returns the end of the batch starting at calls[start]:
+// consecutive parallel-safe calls form one batch, any other call runs alone.
+func parallelBatchEnd(calls []provider.ToolCallBlock, start int, tools Registry) int {
+	end := start
+	for end < len(calls) {
+		tool, err := tools.Get(calls[end].Name)
+		if err != nil || !IsParallelSafe(tool) {
+			break
+		}
+		end++
+	}
+	return max(end, start+1)
+}
+
+// startBatch runs n calls, at most maxParallelToolCalls at once, and returns
+// one result channel per call. Guards and confirmations still run one call at a
+// time: a call starts only once the previous one called guarded or returned.
+// Only execution overlaps.
+func startBatch[T any](n int, run func(i int, guarded func()) T) []<-chan T {
+	results := make([]<-chan T, n)
+	slots := make(chan struct{}, maxParallelToolCalls)
+	for i := range n {
+		done := make(chan T, 1)
+		results[i] = done
+		if n == 1 {
+			done <- run(i, func() {})
+			break
+		}
+		slots <- struct{}{}
+		guarded := make(chan struct{})
+		release := sync.OnceFunc(func() { close(guarded) })
+		go func() {
+			defer func() { <-slots }()
+			// A refused call never starts: release on return too.
+			defer release()
+			done <- run(i, release)
+		}()
+		<-guarded
+	}
+	return results
+}
+
 // executeTools runs or skips each tool call in the assistant message and returns
 // a single tool-role message carrying all results.
 func (a *Agent) executeTools(ctx context.Context, msg provider.Message, sink func(AgentEvent)) (provider.Message, bool) {
@@ -1769,20 +1814,34 @@ func (a *Agent) executeToolsWithObservations(ctx context.Context, msg provider.M
 	hadError := false
 	tools := a.ToolsSnapshot()
 
+	var calls []provider.ToolCallBlock
 	for _, c := range msg.Content {
-		tc, ok := c.(provider.ToolCallBlock)
-		if !ok {
-			continue
+		if tc, ok := c.(provider.ToolCallBlock); ok {
+			calls = append(calls, tc)
 		}
-		if len(results) > 0 && !skipping {
-			a.mu.Lock()
-			for _, queued := range a.queued {
-				if !queued.message.HostEvent {
-					skipping = true
-					break
+	}
+	var running []<-chan ToolResult
+	batchStart, batchEnd := 0, 0
+	for index, tc := range calls {
+		if index == batchEnd {
+			batchStart, batchEnd = index, parallelBatchEnd(calls, index, tools)
+			// A batch is run or skipped as a whole.
+			if len(results) > 0 && !skipping {
+				a.mu.Lock()
+				for _, queued := range a.queued {
+					if !queued.message.HostEvent {
+						skipping = true
+						break
+					}
 				}
+				a.mu.Unlock()
 			}
-			a.mu.Unlock()
+			if !skipping {
+				batch := calls[batchStart:batchEnd]
+				running = startBatch(len(batch), func(i int, guarded func()) ToolResult {
+					return a.runOneToolWithDispatcher(ctx, batch[i], tools, dispatcher, guarded)
+				})
+			}
 		}
 		var res ToolResult
 		if skipping {
@@ -1792,7 +1851,7 @@ func (a *Agent) executeToolsWithObservations(ctx context.Context, msg provider.M
 			}
 		} else {
 			executed.Content = append(executed.Content, tc)
-			res = a.runOneToolWithDispatcher(ctx, tc, tools, dispatcher)
+			res = <-running[index-batchStart]
 		}
 		// A plan tool result carries the parsed operation, not the resulting
 		// checklist: core validates it against the current plan and materializes
@@ -1906,10 +1965,12 @@ func (a *Agent) executeToolsWithObservations(ctx context.Context, msg provider.M
 }
 
 func (a *Agent) runOneTool(ctx context.Context, tc provider.ToolCallBlock, tools Registry, sink func(AgentEvent)) ToolResult {
-	return a.runOneToolWithDispatcher(ctx, tc, tools, newToolEventDispatcher(sink))
+	return a.runOneToolWithDispatcher(ctx, tc, tools, newToolEventDispatcher(sink), nil)
 }
 
-func (a *Agent) runOneToolWithDispatcher(ctx context.Context, tc provider.ToolCallBlock, tools Registry, dispatcher *toolEventDispatcher) ToolResult {
+// runOneToolWithDispatcher runs one call. onStart, when set, is called once the
+// guards passed, right before execution.
+func (a *Agent) runOneToolWithDispatcher(ctx context.Context, tc provider.ToolCallBlock, tools Registry, dispatcher *toolEventDispatcher, onStart func()) ToolResult {
 	sink := dispatcher.emit
 	executed := tc.Arguments
 	var inv *nestedInvoker
@@ -1922,6 +1983,9 @@ func (a *Agent) runOneToolWithDispatcher(ctx context.Context, tc provider.ToolCa
 		started: func(args json.RawMessage) {
 			executed = args
 			sink(EvToolExecutionStarted{ID: tc.ID, Name: tc.Name})
+			if onStart != nil {
+				onStart()
+			}
 		},
 		progress: func(text string) { sink(EvToolProgress{ID: tc.ID, Text: text}) },
 	})

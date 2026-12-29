@@ -62,13 +62,18 @@ func (b *codemodeBridge) invoke(ctx context.Context, name string, args json.RawM
 	if b.trial != nil {
 		b.trial.settle()
 	}
-	text := codemodeText(out.Result.Content)
 	if ended := ctx.Err(); ended != nil {
 		if out.Result.IsError {
 			b.unseen = append(b.unseen, "nested call ended after the program stopped: "+name+": "+lateStatus(ended, out.Result.Data))
 		}
 		b.unseen = append(b.unseen, notices...)
 	}
+	return b.outcomeReply(out)
+}
+
+// outcomeReply accounts for one finished call and describes it to the program.
+func (b *codemodeBridge) outcomeReply(out core.NestedOutcome) codemodeReply {
+	text := codemodeText(out.Result.Content)
 	if out.Denied {
 		b.denied++
 		return codemodeFailure("denied", text)

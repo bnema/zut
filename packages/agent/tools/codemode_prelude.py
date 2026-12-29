@@ -178,6 +178,22 @@ def call(name, /, check=True, **args):
     return result
 
 
+def parallel(calls, check=True):
+    """Run read-only calls at once: [(name, {args}), ...]. Results keep the order."""
+    request = [{"name": name, "args": _in_cwd(name, dict(args))} for name, args in calls]
+    results = []
+    for reply in _rpc("parallel", {"calls": request}):
+        if "error" in reply:
+            error = reply["error"]
+            cls = ToolDenied if error["kind"] == "denied" else CodemodeError
+            raise cls(error["kind"], error["message"])
+        results.append(ToolResult(reply["result"]))
+    for result in results:
+        if check and result.is_error:
+            raise ToolError(result)
+    return results
+
+
 class _Tools:
     def __getattr__(self, name, /):
         if name.startswith("__"):
@@ -295,7 +311,7 @@ def result(value):
 
 
 zut = types.ModuleType("zut")
-for _name in ("call", "cd", "sh", "edit", "trial", "ShellResult", "search", "describe", "help", "result", "ToolResult", "ToolDenied",
+for _name in ("call", "parallel", "cd", "sh", "edit", "trial", "ShellResult", "search", "describe", "help", "result", "ToolResult", "ToolDenied",
               "ToolError", "CodemodeError", "SearchResults", "save_snippet", "snippets",
               "snippet", "delete_snippet", "run_snippet"):
     setattr(zut, _name, globals()[_name])

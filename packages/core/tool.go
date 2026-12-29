@@ -32,6 +32,19 @@ type ToolPreviewer interface {
 	Preview(ctx context.Context, args json.RawMessage) (ToolResult, error)
 }
 
+// ParallelTool is optionally implemented by tools whose calls may run at the
+// same time as other such calls. They must not change state the model can
+// observe and must be safe for concurrent use. Wrappers must forward it.
+type ParallelTool interface {
+	ParallelSafe() bool
+}
+
+// IsParallelSafe reports whether calls to t may run concurrently.
+func IsParallelSafe(t Tool) bool {
+	p, ok := t.(ParallelTool)
+	return ok && p.ParallelSafe()
+}
+
 // ToolArgumentRewritePolicy optionally prevents extension guards from
 // replacing a tool call's arguments before execution.
 type ToolArgumentRewritePolicy interface {

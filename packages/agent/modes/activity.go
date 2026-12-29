@@ -106,6 +106,8 @@ type agentActivity struct {
 	activity
 	pendingToolCalls map[string]string
 	toolOrder        []string
+	// startedCalls holds the pending calls that run; several can at once.
+	startedCalls map[string]bool
 }
 
 func newAgentActivity(provider, model string) agentActivity {
@@ -151,6 +153,10 @@ func (a *agentActivity) apply(ev core.AgentEvent) {
 		a.kind = activityPreparingTool
 		a.tool = e.Name
 	case core.EvToolExecutionStarted:
+		if a.startedCalls == nil {
+			a.startedCalls = make(map[string]bool)
+		}
+		a.startedCalls[e.ID] = true
 		a.kind = activityRunningTool
 		a.tool = e.Name
 	case core.EvToolResult:
@@ -158,6 +164,7 @@ func (a *agentActivity) apply(ev core.AgentEvent) {
 			return
 		}
 		delete(a.pendingToolCalls, e.ID)
+		delete(a.startedCalls, e.ID)
 		if len(a.pendingToolCalls) == 0 {
 			a.kind = activitySendingToolResults
 			a.tool = ""
@@ -166,6 +173,9 @@ func (a *agentActivity) apply(ev core.AgentEvent) {
 		for _, id := range a.toolOrder {
 			if name, ok := a.pendingToolCalls[id]; ok {
 				a.kind = activityPreparingTool
+				if a.startedCalls[id] {
+					a.kind = activityRunningTool
+				}
 				a.tool = name
 				return
 			}
@@ -187,6 +197,7 @@ func (a *agentActivity) apply(ev core.AgentEvent) {
 		if e.Scope == core.RetryScopeAgent {
 			a.pendingToolCalls = nil
 			a.toolOrder = nil
+			a.startedCalls = nil
 		}
 		a.kind = activityRetryingRequest
 		a.attempt = e.Attempt

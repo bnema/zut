@@ -247,16 +247,17 @@ func (b *codemodeBridge) handle(ctx context.Context, line []byte) codemodeReply 
 		return codemodeFailure("bad_request", "invalid request JSON")
 	}
 	var p struct {
-		Name        string          `json:"name"`
-		Code        *string         `json:"code"`
-		Description string          `json:"description"`
-		Scope       string          `json:"scope"`
-		Path        string          `json:"path"`
-		Args        json.RawMessage `json:"args"`
-		Query       string          `json:"query"`
-		Limit       int             `json:"limit"`
-		Value       json.RawMessage `json:"value"`
-		Files       []editArgs      `json:"files"`
+		Name        string            `json:"name"`
+		Code        *string           `json:"code"`
+		Description string            `json:"description"`
+		Scope       string            `json:"scope"`
+		Path        string            `json:"path"`
+		Args        json.RawMessage   `json:"args"`
+		Query       string            `json:"query"`
+		Limit       int               `json:"limit"`
+		Value       json.RawMessage   `json:"value"`
+		Files       []editArgs        `json:"files"`
+		Calls       []core.NestedCall `json:"calls"`
 	}
 	if len(req.Params) != 0 {
 		if bytes.Equal(bytes.TrimSpace(req.Params), []byte("null")) || json.Unmarshal(req.Params, &p) != nil {
@@ -288,6 +289,8 @@ func (b *codemodeBridge) handle(ctx context.Context, line []byte) codemodeReply 
 			return codemodeReply{Error: refusal}
 		}
 		return b.invoke(ctx, name, p.Args)
+	case "parallel":
+		return b.invokeParallel(ctx, p.Calls)
 	case "cd":
 		b.activity.dir = p.Path
 		return codemodeReply{Result: struct{}{}}
@@ -419,6 +422,41 @@ func (b *codemodeBridge) handle(ctx context.Context, line []byte) codemodeReply 
 	default:
 		return codemodeFailure("bad_request", "unknown method")
 	}
+}
+
+// invokeParallel runs read-only calls at the same time. Every call is checked
+// before the first one runs; the reply holds one entry per call, in order.
+func (b *codemodeBridge) invokeParallel(ctx context.Context, calls []core.NestedCall) codemodeReply {
+	if b.calls+len(calls) > codemodeMaxCalls {
+		return codemodeFailure("limit", fmt.Sprintf("codemode permits at most %d tool calls", codemodeMaxCalls))
+	}
+	for i, call := range calls {
+		name, resolveErr := b.resolveName(call.Name)
+		if resolveErr != nil {
+			return codemodeReply{Error: resolveErr}
+		}
+		if tool, _ := b.inv.Tools().Get(name); !codemodeAllowed(name) || !core.IsParallelSafe(tool) {
+			return codemodeFailure("not_allowed", fmt.Sprintf("tool %q cannot run in parallel; call it on its own", name))
+		}
+		calls[i].Name = name
+	}
+	if err := ctx.Err(); err != nil {
+		return codemodeFailure("closed", err.Error())
+	}
+	b.calls += len(calls)
+	trial := 0
+	if b.trial != nil {
+		trial = b.trial.id // Read-only calls leave nothing to capture.
+	}
+	replies := []codemodeReply{}
+	for i, out := range b.inv.InvokeAll(core.WithNestedCheck(ctx, b.checkExecution), calls) {
+		b.activity.record(out, trial)
+		if ended := ctx.Err(); ended != nil && out.Result.IsError {
+			b.unseen = append(b.unseen, "nested call ended after the program stopped: "+calls[i].Name+": "+lateStatus(ended, out.Result.Data))
+		}
+		replies = append(replies, b.outcomeReply(out))
+	}
+	return codemodeReply{Result: replies}
 }
 
 func codemodeUTF8Prefix(s string, max int) string {

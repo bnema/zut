@@ -58,6 +58,19 @@ func TestAgentActivityIgnoresUnknownToolResult(t *testing.T) {
 	}
 }
 
+func TestAgentActivityKeepsRunningParallelCall(t *testing.T) {
+	a := newAgentActivity("provider", "model")
+	a.apply(core.EvToolCall{ID: "1", Name: "read"})
+	a.apply(core.EvToolCall{ID: "2", Name: "grep"})
+	a.apply(core.EvToolExecutionStarted{ID: "1", Name: "read"})
+	a.apply(core.EvToolExecutionStarted{ID: "2", Name: "grep"})
+	a.apply(core.EvToolResult{ID: "1", Result: core.ToolResult{}})
+
+	if got, want := a.label(), "Running tool: grep"; got != want {
+		t.Fatalf("label = %q, want %q", got, want)
+	}
+}
+
 func TestAgentActivityClearsDiscardedToolCallsOnAgentRetry(t *testing.T) {
 	a := newAgentActivity("provider", "model")
 	a.apply(core.EvToolCall{ID: "discarded", Name: "stale"})

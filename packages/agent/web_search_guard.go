@@ -71,6 +71,9 @@ type guardedWebSearchTool struct {
 	generation uint64
 }
 
+// ParallelSafe forwards the wrapped tool's answer.
+func (t *guardedWebSearchTool) ParallelSafe() bool { return core.IsParallelSafe(t.Tool) }
+
 func webSearchToolGuard(tool core.Tool) *webSearchSessionGuard {
 	switch tool := tool.(type) {
 	case *guardedWebSearchTool:

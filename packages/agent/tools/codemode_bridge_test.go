@@ -35,6 +35,13 @@ func (i *bridgeTestInvoker) Tools() core.Registry { return i.tools }
 func (i *bridgeTestInvoker) Invoke(ctx context.Context, n string, a json.RawMessage) core.NestedOutcome {
 	return i.invoke(ctx, n, a)
 }
+func (i *bridgeTestInvoker) InvokeAll(ctx context.Context, calls []core.NestedCall) []core.NestedOutcome {
+	outcomes := make([]core.NestedOutcome, len(calls))
+	for n, call := range calls {
+		outcomes[n] = i.invoke(ctx, call.Name, call.Args)
+	}
+	return outcomes
+}
 
 type bridgeClient struct {
 	w       *io.PipeWriter
