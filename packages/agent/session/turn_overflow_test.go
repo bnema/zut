@@ -45,6 +45,34 @@ func runOverflowTurn(t *testing.T, ag *core.Agent) (*Controller, context.Context
 	return c, ctx
 }
 
+// idleAfter waits for the session to be idle. Its first idle state must come
+// after want held: headless clients stop there.
+func idleAfter(t *testing.T, c *Controller, ctx context.Context, want func(Event) bool) {
+	t.Helper()
+	events, err := c.Subscribe(ctx, 0)
+	require.NoError(t, err)
+	seen := false
+	for {
+		select {
+		case ev := <-events:
+			seen = seen || want(ev)
+			if info, ok := ev.Data.(InfoEvent); ok && info.Info.Run == RunStateIdle {
+				require.True(t, seen, "idle too early")
+				return
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+}
+
+func errorNote(text string) func(Event) bool {
+	return func(ev Event) bool {
+		note, ok := ev.Data.(NoteEvent)
+		return ok && note.Note.Level == "error" && strings.Contains(note.Note.Text, text)
+	}
+}
+
 func TestContextOverflowCompactsAndContinues(t *testing.T) {
 	requests := make(chan provider.Request, 8)
 	ag := overflowAgent(t, func(_ context.Context, call int, req provider.Request) (<-chan provider.Event, error) {
@@ -58,12 +86,11 @@ func TestContextOverflowCompactsAndContinues(t *testing.T) {
 		return reply("done"), nil
 	})
 	c, ctx := runOverflowTurn(t, ag)
-	events, err := c.Subscribe(ctx, 0)
-	require.NoError(t, err)
-	for nextKinds(t, ctx, events, EvInfo).Data.(InfoEvent).Info.Run != RunStateIdle {
-	}
+	idleAfter(t, c, ctx, func(ev Event) bool {
+		_, ok := ev.Agent.(core.EvAssistantMessage)
+		return ok
+	})
 
-	// Headless clients stop at the first idle state: it must be the last one.
 	require.Len(t, requests, 3)
 	<-requests
 	<-requests
@@ -91,9 +118,8 @@ func TestContextOverflowAfterCompactionIsReportedOnce(t *testing.T) {
 		return nil, errors.New(promptTooLong)
 	})
 	c, ctx := runOverflowTurn(t, ag)
-	waitIdle(t, c, ctx)
+	idleAfter(t, c, ctx, errorNote("prompt is too long"))
 
-	require.NoError(t, c.call(ctx, func() {}))
 	require.Equal(t, 3, calls)
 	notes := snapshotErrors(t, c, ctx)
 	require.Len(t, notes, 1)
@@ -120,9 +146,8 @@ func TestContextOverflowRecoveriesAreBounded(t *testing.T) {
 		return reply("summary"), nil
 	})
 	c, ctx := runOverflowTurn(t, ag)
-	waitIdle(t, c, ctx)
+	idleAfter(t, c, ctx, errorNote("prompt is too long"))
 
-	require.NoError(t, c.call(ctx, func() {}))
 	require.Equal(t, 3*maxOverflowRecoveries+2, calls)
 	require.Len(t, snapshotErrors(t, c, ctx), 1)
 }
@@ -147,9 +172,8 @@ func TestContextOverflowRecoveryKeepsTheStepLimit(t *testing.T) {
 	})
 	ag.MaxSteps = 2
 	c, ctx := runOverflowTurn(t, ag)
-	waitIdle(t, c, ctx)
+	idleAfter(t, c, ctx, errorNote("step limit exceeded"))
 
-	require.NoError(t, c.call(ctx, func() {}))
 	require.Equal(t, 4, calls, "one step is left after the recovery")
 	require.Equal(t, 2, ag.MaxSteps)
 }
@@ -159,38 +183,53 @@ func TestRescueSwapDuringCompactionKeepsSteering(t *testing.T) {
 	old := core.NewAgent(nil, "model", "", nil)
 	old.QueuePrompt(core.QueuedMessage{Text: "also check the tests"})
 	replacement := core.NewAgent(nil, "rescue", "", nil)
+	var swap error
 	require.NoError(t, c.call(ctx, func() {
 		c.turn.agent = old
 		c.compact.busy = true
-		require.NoError(t, c.setAgent(replacement))
+		swap = c.setAgent(replacement)
 		c.compact.busy = false
 	}))
+	require.NoError(t, swap)
 	require.Equal(t, 1, replacement.QueuedMessageCount())
 }
 
-func TestContextOverflowWithFailedCompactionKeepsTypedPrompts(t *testing.T) {
-	started, release := make(chan struct{}), make(chan struct{})
-	ag := overflowAgent(t, func(_ context.Context, call int, _ provider.Request) (<-chan provider.Event, error) {
-		if call == 1 {
+func TestContextOverflowWithFailedCompactionRunsUnreadInput(t *testing.T) {
+	first, firstRelease := make(chan struct{}), make(chan struct{})
+	summary, summaryRelease := make(chan struct{}), make(chan struct{})
+	requests := make(chan provider.Request, 8)
+	ag := overflowAgent(t, func(_ context.Context, call int, req provider.Request) (<-chan provider.Event, error) {
+		requests <- req
+		switch call {
+		case 1:
+			close(first)
+			<-firstRelease
 			return nil, errors.New(promptTooLong)
+		case 2:
+			close(summary)
+			<-summaryRelease
+			return nil, errors.New("anthropic: http 400: summary refused")
 		}
-		close(started)
-		<-release
-		return nil, errors.New("anthropic: http 400: summary refused")
+		return reply("done"), nil
 	})
 	c, ctx := runOverflowTurn(t, ag)
-	recv(t, ctx, (<-chan struct{})(started))
-	require.NoError(t, c.Submit(ctx, Input{Text: "later", Origin: InputOriginUser}))
-	events, err := c.Subscribe(ctx, 0)
-	require.NoError(t, err)
-	close(release)
-	for nextKinds(t, ctx, events, EvInfo).Data.(InfoEvent).Info.Run != RunStateIdle {
-	}
+	recv(t, ctx, (<-chan struct{})(first))
+	require.NoError(t, c.Submit(ctx, Input{Text: "steered", Origin: InputOriginUser}))
+	close(firstRelease)
+	recv(t, ctx, (<-chan struct{})(summary))
+	require.NoError(t, c.Submit(ctx, Input{Text: "typed later", Origin: InputOriginUser}))
+	close(summaryRelease)
+	idleAfter(t, c, ctx, func(ev Event) bool {
+		_, ok := ev.Agent.(core.EvAssistantMessage)
+		return ok
+	})
 
-	snap, err := c.Snapshot(ctx)
-	require.NoError(t, err)
-	require.Len(t, snap.Queue, 1)
-	require.Equal(t, "later", snap.Queue[0].Input.Text)
+	require.Len(t, requests, 3)
+	<-requests
+	<-requests
+	sent := lastUserText(<-requests)
+	require.Contains(t, sent, "steered")
+	require.Contains(t, sent, "typed later")
 }
 
 func TestContextOverflowWithFailedCompactionReportsBoth(t *testing.T) {
@@ -212,7 +251,7 @@ func TestContextOverflowWithFailedCompactionReportsBoth(t *testing.T) {
 	}
 	require.Contains(t, notes[0], "compaction failed")
 	require.Contains(t, notes[1], "prompt is too long")
-	waitIdle(t, c, ctx)
+	idleAfter(t, c, ctx, errorNote("prompt is too long"))
 }
 
 func TestAbortDuringOverflowCompactionStopsTheTurn(t *testing.T) {
@@ -231,15 +270,11 @@ func TestAbortDuringOverflowCompactionStopsTheTurn(t *testing.T) {
 	// The goal reassesses, as after any interrupted turn.
 	require.NoError(t, c.call(ctx, func() { c.goalSeam.(*mockgoalSeam).EXPECT().goalOnAbort().Return().Once() }))
 	require.NoError(t, c.Submit(ctx, Input{Text: "later", Origin: InputOriginUser}))
-	events, err := c.Subscribe(ctx, 0)
-	require.NoError(t, err)
 	require.NoError(t, c.Abort(ctx))
-	for {
-		info := nextKinds(t, ctx, events, EvInfo).Data.(InfoEvent).Info
-		if info.Run == RunStateIdle {
-			break
-		}
-	}
+	idleAfter(t, c, ctx, func(ev Event) bool {
+		compaction, ok := ev.Data.(CompactionEvent)
+		return ok && compaction.Phase == "failed"
+	})
 
 	snap, err := c.Snapshot(ctx)
 	require.NoError(t, err)

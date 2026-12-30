@@ -212,11 +212,7 @@ func joinTurnContext(a, b string) string {
 
 // AwaitingServerTool reports whether the next request must resume a pending
 // server tool call, so nothing may be appended before it.
-func (a *Agent) AwaitingServerTool() bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return awaitingServerToolResume(a.messages)
-}
+func (a *Agent) AwaitingServerTool() bool { return a.serverToolResumePending() }
 
 // awaitingServerToolResume reports whether the latest assistant message,
 // followed only by tool results, holds a server tool call without its result.

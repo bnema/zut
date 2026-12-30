@@ -310,6 +310,7 @@ func (c *Controller) ChangeCWD(ctx context.Context, path string) error {
 		for i := range c.turn.queue {
 			c.turn.queue[i].Input.delivered = false
 			c.turn.queue[i].Input.overflowCause = nil
+			c.turn.queue[i].Input.overflows, c.turn.queue[i].Input.stepsUsed = 0, 0
 		}
 		// Reports of the old directory's work do not follow it, waiting or later.
 		c.discardReports()

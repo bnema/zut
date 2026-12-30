@@ -866,12 +866,7 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 		// Baseline order: surviving queued items first, then explicit prompts
 		// typed during the repetitive loop, with fresh identifiers.
 		for _, message := range explicit {
-			c.turn.next++
-			in := Input{Text: message.Text, Images: message.Images, Origin: "user"}
-			if messages := c.work.steered[message.SubmissionSequence]; len(messages) > 0 {
-				in.workMerged, in.workSeq = messages[:len(messages)-1], messages[len(messages)-1]
-			}
-			c.turn.queue = append(c.turn.queue, QueuedInput{ID: fmt.Sprint(c.turn.next), Input: in})
+			c.requeue(message)
 		}
 		c.publishQueue()
 		// Other sessions must not hear about work that will not run.
@@ -889,8 +884,8 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 		c.turn.rescueEnd.Err = err
 		// The failed turn put its input in the transcript, or holds it.
 		failed.delivered = true
-		// Another model has another window.
-		failed.overflowCause = nil
+		// The user picks another model: it has its own window and budget.
+		failed.overflowCause, failed.overflows, failed.stepsUsed = nil, 0, 0
 		c.compactSeam.rescueTurn(err, *failed)
 		return
 	}
@@ -939,8 +934,9 @@ func (c *Controller) overflowRecoverable(ctx context.Context, err error, failed 
 	return ag.CompactTail() > 0
 }
 
-// abandonOverflow keeps prompts typed during the compaction: the model never
-// read them. They run on the next message.
+// abandonOverflow ends a turn whose recovery failed or was aborted. Input the
+// model never read is kept: it runs next, or on the next message after an
+// abort, as after a failed or aborted rescue.
 func (c *Controller) abandonOverflow(cause error, aborted bool) {
 	c.turn.lastFailed = true
 	if aborted {
@@ -949,12 +945,36 @@ func (c *Controller) abandonOverflow(cause error, aborted bool) {
 	} else {
 		c.publishTurnError(turnErrorText(cause, c.turn.agent.Model))
 	}
+	// Updates wait; steering the agent never read becomes queued input again.
 	c.holdUpdates()
-	if len(c.turn.queue) > 0 {
+	for _, message := range c.turn.agent.DrainQueuedMessages() {
+		if message.HostEvent {
+			c.turn.agent.QueuePrompt(message)
+			continue
+		}
+		c.requeue(message)
+	}
+	c.publishQueue()
+	c.endGoalWait()
+	// The goal hears of this turn before queued input starts another.
+	c.rescueFailed()
+	c.applyToolRefresh()
+	switch {
+	case !aborted:
+		c.drainQueued()
+	case len(c.turn.queue) > 0:
 		c.publish(EvNote, NoteEvent{Note: Note{Level: "info", Text: "queued prompts held; they run on your next message"}})
 	}
-	c.endGoalWait()
-	c.rescueFailed()
+}
+
+// requeue puts a steering message the agent did not read back in the queue.
+func (c *Controller) requeue(message core.QueuedMessage) {
+	c.turn.next++
+	in := Input{Text: message.Text, Images: message.Images, Origin: "user"}
+	if messages := c.work.steered[message.SubmissionSequence]; len(messages) > 0 {
+		in.workMerged, in.workSeq = messages[:len(messages)-1], messages[len(messages)-1]
+	}
+	c.turn.queue = append(c.turn.queue, QueuedInput{ID: fmt.Sprint(c.turn.next), Input: in})
 }
 
 // startQueued starts the first non-scheduler queued input, or the first item.
