@@ -110,8 +110,11 @@ func (a *Agent) compact(ctx context.Context, keepTail int, textSink func(delta s
 		}, textSink, eventSink, true)
 		if err != nil {
 			if attempt < summaryAttempts && ctx.Err() == nil && provider.IsContextOverflowError(err) {
-				material = cutMiddle(material)
-				continue
+				// Very short material cannot be cut any further.
+				if cut := cutMiddle(material); len(cut) < len(material) {
+					material = cut
+					continue
+				}
 			}
 			return "", err
 		}

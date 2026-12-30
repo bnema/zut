@@ -28,6 +28,8 @@ func TestIsContextOverflowError(t *testing.T) {
 		{name: "anthropic input plus max_tokens", err: errors.New("anthropic invalid_request_error: input length and `max_tokens` exceed context limit: 990000 + 64000 > 1000000"), want: true},
 		{name: "anthropic request too large", err: errors.New("anthropic request_too_large: Request exceeds the maximum size"), want: true},
 		{name: "bedrock input too long", err: errors.New("ValidationException: Input is too long for requested model."), want: true},
+		{name: "output limit only", err: errors.New("http 400: max_tokens must not exceed context limit"), want: false},
+		{name: "rate limit on input size", err: errors.New("http 429: input is too long for the current per-minute allowance"), want: false},
 		{name: "empty reply on full window", err: &StopReasonError{Provider: "anthropic", StopReason: "model_context_window_exceeded"}, want: true},
 		{name: "other stop reason", err: &StopReasonError{Provider: "anthropic", StopReason: "prompt is too long"}, want: false},
 		{name: "unrelated error", err: errors.New("rate limit exceeded"), want: false},

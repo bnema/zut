@@ -309,6 +309,7 @@ func (c *Controller) ChangeCWD(ctx context.Context, path string) error {
 		// A held retry finds an empty transcript, so it sends its prompt again.
 		for i := range c.turn.queue {
 			c.turn.queue[i].Input.delivered = false
+			c.turn.queue[i].Input.overflowCause = nil
 		}
 		// Reports of the old directory's work do not follow it, waiting or later.
 		c.discardReports()

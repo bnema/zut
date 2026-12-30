@@ -269,7 +269,8 @@ func (w *headlessWaiter) observe(ev session.Event) {
 	case session.EvCompaction:
 		// The next turn start clears this. It stands only when the prompt that
 		// triggered compaction never ran, such as a held sub-agent report.
-		if e, ok := ev.Data.(session.CompactionEvent); ok && e.Phase == "failed" {
+		// A turn error that led to the compaction says more.
+		if e, ok := ev.Data.(session.CompactionEvent); ok && e.Phase == "failed" && w.turnErr == nil {
 			w.turnErr = errors.New("compaction failed before the model read the pending input")
 		}
 	case session.EvInfo:

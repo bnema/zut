@@ -202,11 +202,14 @@ func (c *Controller) beginCompact(next *Input) error {
 			// user who aborts it stops the turn.
 			if next != nil && next.overflowCause != nil && (aborted || err != nil) {
 				if err == nil {
-					target.RestoreMessages(before)
-				}
-				c.publish(EvCompaction, CompactionEvent{Phase: "failed"})
-				if !aborted && !declined {
-					c.compactNote(err)
+					// The checkpoint is persisted already, so it stands.
+					c.publish(EvCompaction, CompactionEvent{Phase: "done", Summary: summary})
+					c.publish(EvMessagesReplaced, MessagesReplacedEvent{})
+				} else {
+					c.publish(EvCompaction, CompactionEvent{Phase: "failed"})
+					if !aborted && !declined {
+						c.compactNote(err)
+					}
 				}
 				c.turnSeam.abandonOverflow(next.overflowCause, aborted)
 				return

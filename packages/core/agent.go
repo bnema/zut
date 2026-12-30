@@ -962,6 +962,12 @@ func (a *Agent) runSteps(ctx context.Context, sink func(AgentEvent), requestCont
 			if err == nil {
 				break
 			}
+			if provider.IsContextOverflowError(err) {
+				// A compaction must not extend the rejected conversation.
+				a.mu.Lock()
+				a.promptCache = nil
+				a.mu.Unlock()
+			}
 			idleTimeout := errors.Is(err, ErrStreamIdleTimeout)
 			retryCount := transientRetries
 			if idleTimeout {

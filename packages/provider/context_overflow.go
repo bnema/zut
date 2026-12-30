@@ -29,8 +29,8 @@ func IsContextOverflowError(err error) bool {
 		strings.Contains(msg, "context_length_exceeded") ||
 		// Anthropic and Bedrock.
 		strings.Contains(msg, "prompt is too long") ||
-		strings.Contains(msg, "input is too long") ||
-		strings.Contains(msg, "exceed context limit") ||
+		strings.Contains(msg, "input is too long for requested model") ||
+		(strings.Contains(msg, "input length") && strings.Contains(msg, "exceed context limit")) ||
 		strings.Contains(msg, "request_too_large") ||
 		(strings.Contains(msg, "input") && strings.Contains(msg, "exceeds the maximum number of tokens"))
 }
