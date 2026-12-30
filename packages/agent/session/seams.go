@@ -41,6 +41,9 @@ type turnSeam interface {
 	// drainQueued starts the next queued input once compaction releases the
 	// transcript. It is a no-op while busy (turn running or compaction active).
 	drainQueued()
+	// abandonOverflow ends the turn whose overflow recovery cannot continue,
+	// because its compaction failed or the user aborted it.
+	abandonOverflow(cause error, aborted bool)
 }
 type confirmSeam interface {
 	// awaitPending MUST be called OFF the actor loop: it blocks.
@@ -81,6 +84,9 @@ type compactSeam interface {
 	compacting() bool
 	// abortCompaction cancels cleanly: EvCompaction{failed}, transcript unchanged.
 	abortCompaction()
+	// recoverOverflow compacts, then continues the turn that exceeded the
+	// context window. It reports whether the compaction started.
+	recoverOverflow(retry Input) bool
 	// rescueTurn asks for a fallback model off the actor, then retries retry.
 	rescueTurn(cause error, retry Input)
 }

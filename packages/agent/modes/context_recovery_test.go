@@ -217,10 +217,11 @@ func TestPromptWithContextRecoveryFallsBackWhenProactiveSummaryOverflows(t *test
 	client.mu.Lock()
 	requests := append([]provider.Request(nil), client.requests...)
 	client.mu.Unlock()
-	if len(requests) != 2 {
-		t.Fatalf("provider requests = %d, want one summary and one normal prompt", len(requests))
+	// The summary is retried with a shorter transcript before giving up.
+	if len(requests) != 4 {
+		t.Fatalf("provider requests = %d, want three summaries and one normal prompt", len(requests))
 	}
-	if got := requestUserTextCount(requests[1], "same task"); got != 1 {
+	if got := requestUserTextCount(requests[3], "same task"); got != 1 {
 		t.Fatalf("normal recovery prompt count = %d, want 1", got)
 	}
 }

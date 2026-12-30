@@ -1157,6 +1157,11 @@ func (a *Agent) canRetryError(err error, attempt int) bool {
 	if errors.As(err, &openErr) {
 		return false
 	}
+	// The same request cannot fit, and its token counts can look like a
+	// retryable status.
+	if provider.IsContextOverflowError(err) {
+		return false
+	}
 	if errors.Is(err, ErrStreamIdleTimeout) {
 		return attempt < a.MaxIdleRetries
 	}

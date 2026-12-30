@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bnema/zut/packages/provider"
 )
@@ -88,8 +89,11 @@ func (a *Agent) compact(ctx context.Context, keepTail int, textSink func(delta s
 			}
 		}
 	}
-	if summaryText == "" {
-		prompt := "<conversation>\n" + transcript + "\n</conversation>\n\n" + compactionPrompt
+	// A full transcript can be too long to summarize in one request; it is then
+	// shortened rather than leaving the session stuck.
+	material := transcript
+	for attempt := 1; summaryText == ""; attempt++ {
+		prompt := "<conversation>\n" + material + "\n</conversation>\n\n" + compactionPrompt
 		reply, err := a.requestSummary(ctx, provider.Request{
 			Model:       a.Model,
 			System:      summarizationSystem,
@@ -105,9 +109,14 @@ func (a *Agent) compact(ctx context.Context, keepTail int, textSink func(delta s
 			},
 		}, textSink, eventSink, true)
 		if err != nil {
+			if attempt < summaryAttempts && ctx.Err() == nil && provider.IsContextOverflowError(err) {
+				material = cutMiddle(material)
+				continue
+			}
 			return "", err
 		}
 		summaryText = reply.text
+		break
 	}
 	// A sink can cancel while it receives the text.
 	if err := ctx.Err(); err != nil {
@@ -183,6 +192,24 @@ func (a *Agent) compact(ctx context.Context, keepTail int, textSink func(delta s
 	}
 
 	return summary, nil
+}
+
+// summaryAttempts bounds the serialized summary requests of one compaction.
+const summaryAttempts = 3
+
+const omittedMiddle = "\n[... middle of the conversation omitted: too long to summarize ...]\n"
+
+// cutMiddle drops the middle half of text. The start holds the task and the end
+// the current work.
+func cutMiddle(text string) string {
+	head, tail := len(text)/4, len(text)-len(text)/4
+	for head > 0 && !utf8.RuneStart(text[head]) {
+		head--
+	}
+	for tail < len(text) && !utf8.RuneStart(text[tail]) {
+		tail++
+	}
+	return text[:head] + omittedMiddle + text[tail:]
 }
 
 // summaryReply is one completed summary request.

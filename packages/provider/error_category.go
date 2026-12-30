@@ -34,11 +34,11 @@ func ErrorCategory(err error) string {
 	if errors.As(err, &refusal) {
 		return ErrorCategoryRefusal
 	}
-	if IsStopError(err) {
-		return ErrorCategoryOther
-	}
 	if IsContextOverflowError(err) {
 		return ErrorCategoryContextOverflow
+	}
+	if IsStopError(err) {
+		return ErrorCategoryOther
 	}
 	if status, ok := typedHTTPStatus(err); ok {
 		if c := statusCategory(status); c != "" {

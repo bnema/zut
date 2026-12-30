@@ -73,6 +73,19 @@ func (c *Controller) maybeAutoCompact(next Input) bool {
 	}
 	return true
 }
+
+// recoverOverflow runs on the actor after a turn exceeded the context window.
+func (c *Controller) recoverOverflow(retry Input) bool {
+	if c.compact.busy {
+		return false
+	}
+	if err := c.beginCompact(&retry); err != nil {
+		c.compactNote(err)
+		return false
+	}
+	return true
+}
+
 func (c *Controller) compactNote(err error) {
 	c.publish(EvNote, NoteEvent{Note: Note{Level: "error", Text: "compaction failed: " + err.Error()}})
 }
@@ -184,6 +197,19 @@ func (c *Controller) beginCompact(next *Input) error {
 				c.logger().Warn("compaction failed", append(attrs, providerStopAttrs(err)...)...)
 			default:
 				c.logger().Info("compaction ended", "duration", duration)
+			}
+			// An overflow retry is pointless without the compaction, and the
+			// user who aborts it stops the turn.
+			if next != nil && next.overflowCause != nil && (aborted || err != nil) {
+				if err == nil {
+					target.RestoreMessages(before)
+				}
+				c.publish(EvCompaction, CompactionEvent{Phase: "failed"})
+				if !aborted && !declined {
+					c.compactNote(err)
+				}
+				c.turnSeam.abandonOverflow(next.overflowCause, aborted)
+				return
 			}
 			switch {
 			case aborted:

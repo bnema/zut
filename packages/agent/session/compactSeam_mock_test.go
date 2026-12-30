@@ -172,6 +172,57 @@ func (_c *mockcompactSeam_maybeAutoCompact_Call) RunAndReturn(run func(input Inp
 	return _c
 }
 
+// recoverOverflow provides a mock function for the type mockcompactSeam
+func (_mock *mockcompactSeam) recoverOverflow(retry Input) bool {
+	ret := _mock.Called(retry)
+
+	if len(ret) == 0 {
+		panic("no return value specified for recoverOverflow")
+	}
+
+	var r0 bool
+	if returnFunc, ok := ret.Get(0).(func(Input) bool); ok {
+		r0 = returnFunc(retry)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	return r0
+}
+
+// mockcompactSeam_recoverOverflow_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'recoverOverflow'
+type mockcompactSeam_recoverOverflow_Call struct {
+	*mock.Call
+}
+
+// recoverOverflow is a helper method to define mock.On call
+//   - retry Input
+func (_e *mockcompactSeam_Expecter) recoverOverflow(retry any) *mockcompactSeam_recoverOverflow_Call {
+	return &mockcompactSeam_recoverOverflow_Call{Call: _e.mock.On("recoverOverflow", retry)}
+}
+
+func (_c *mockcompactSeam_recoverOverflow_Call) Run(run func(retry Input)) *mockcompactSeam_recoverOverflow_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 Input
+		if args[0] != nil {
+			arg0 = args[0].(Input)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *mockcompactSeam_recoverOverflow_Call) Return(b bool) *mockcompactSeam_recoverOverflow_Call {
+	_c.Call.Return(b)
+	return _c
+}
+
+func (_c *mockcompactSeam_recoverOverflow_Call) RunAndReturn(run func(retry Input) bool) *mockcompactSeam_recoverOverflow_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // rescueTurn provides a mock function for the type mockcompactSeam
 func (_mock *mockcompactSeam) rescueTurn(cause error, retry Input) {
 	_mock.Called(cause, retry)

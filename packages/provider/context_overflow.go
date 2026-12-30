@@ -1,6 +1,9 @@
 package provider
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
 
 // IsContextOverflowError reports whether err indicates that the provider
 // rejected a request because its payload or tokenized input exceeds the
@@ -8,6 +11,11 @@ import "strings"
 // codes, error codes, and prose, so callers use this semantic classification
 // when deciding whether compaction is a safe recovery attempt.
 func IsContextOverflowError(err error) bool {
+	// An empty reply because the window filled up is an overflow too.
+	var stop *StopReasonError
+	if errors.As(err, &stop) {
+		return stop.StopReason == "model_context_window_exceeded"
+	}
 	if err == nil || IsStopError(err) {
 		return false
 	}
@@ -19,6 +27,11 @@ func IsContextOverflowError(err error) bool {
 		strings.Contains(msg, "context window exceeded") ||
 		strings.Contains(msg, "maximum context length") ||
 		strings.Contains(msg, "context_length_exceeded") ||
+		// Anthropic and Bedrock.
+		strings.Contains(msg, "prompt is too long") ||
+		strings.Contains(msg, "input is too long") ||
+		strings.Contains(msg, "exceed context limit") ||
+		strings.Contains(msg, "request_too_large") ||
 		(strings.Contains(msg, "input") && strings.Contains(msg, "exceeds the maximum number of tokens"))
 }
 

@@ -307,6 +307,9 @@ type Input struct {
 	// already in the transcript or held, so the turn only continues. Whatever
 	// empties the transcript must clear it.
 	delivered bool
+	// overflowCause is set on the retry of a turn that exceeded the context
+	// window: the retry follows a compaction of the transcript.
+	overflowCause error
 	// steerQueued makes the turn started for this input absorb queued input
 	// that would steer it (see Controller.startTurnSteeringQueued).
 	steerQueued bool

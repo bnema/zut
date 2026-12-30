@@ -36,6 +36,8 @@ type turnState struct {
 	projection turnInfoProjection
 	end        core.EvTurnEnd
 	endSeen    bool
+	// stepOK records that the running turn got at least one reply.
+	stepOK bool
 	// lastFailed accounts for both the run result and the final step.
 	lastFailed bool
 	// input is the fresh prompt of the running turn, kept for rescue retries.
@@ -677,6 +679,7 @@ func (c *Controller) runTurn(in Input, continuing bool) error {
 	c.turn.live = LiveTurn{Origin: in.Origin}
 	c.turn.end = core.EvTurnEnd{}
 	c.turn.endSeen = false
+	c.turn.stepOK = false
 	c.turn.loopStop = ""
 	c.turn.lastError = ""
 	c.turn.started = c.deps.Clock()
@@ -764,6 +767,20 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 	// Baseline offers a model rescue for recoverable provider failures and
 	// retries the prompt, so those are not reported here.
 	rescue := err != nil && ctx.Err() == nil && failed != nil && rescueEligible(err)
+	// A full context window is compacted and the turn continues, so it is not
+	// reported. It starts before the info below, which would say idle.
+	recovering := false
+	if c.overflowRecoverable(ctx, err, failed) {
+		retry := Input{Origin: origin}
+		if failed != nil {
+			retry = *failed
+		}
+		retry.delivered, retry.overflowCause = true, err
+		c.turn.rescueEnd = c.turn.end
+		c.turn.rescueEnd.Err = err
+		c.publish(EvNote, NoteEvent{Note: Note{Level: "info", Text: "context limit reached; compacting, then continuing"}})
+		recovering = c.compactSeam.recoverOverflow(retry)
+	}
 	// Apply tools that became available during the turn before the next. A
 	// failure is said first, so it does not replace the turn error.
 	c.applyToolRefresh()
@@ -774,7 +791,7 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 	if cause == nil {
 		cause = c.turn.end.Err
 	}
-	if !rescue && cause != nil && ctx.Err() == nil && !errors.Is(cause, context.Canceled) {
+	if !rescue && !recovering && cause != nil && ctx.Err() == nil && !errors.Is(cause, context.Canceled) {
 		if c.turn.loopStop != "" && errors.Is(cause, core.ErrRepetitiveLoop) {
 			// The guard's own wording, which attached clients show once.
 			c.publishTurnError(c.turn.loopStop)
@@ -784,64 +801,14 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 	}
 	// Clients see the session busy while the rescue holds the queue.
 	c.turn.rescuing = rescue
-	// Match interactive_turn: repetition stops autonomous work but preserves
-	// explicit prompts; ordinary errors preserve host evidence without running
-	// it immediately; cancellation discards both. Scheduled work is separate.
-	// Host updates are always held for the next turn: sub-agent results and
-	// session messages cannot be asked for again.
-	repetitive := errors.Is(err, core.ErrRepetitiveLoop)
-	if repetitive || ctx.Err() != nil || err != nil {
-		pending := c.turn.agent.DrainQueuedMessages()
-		host := c.turn.queue
-		c.turn.queue = nil
-		var explicit []core.QueuedMessage
-		var discarded []uint64
-		for _, message := range pending {
-			if hostUpdate(message.HostEvent, InputOrigin(message.Origin)) {
-				c.hold(message)
-			} else if repetitive && !message.HostEvent {
-				explicit = append(explicit, message)
-			} else if ctx.Err() == nil && message.HostEvent {
-				c.turn.agent.QueuePrompt(message)
-			} else {
-				discarded = append(discarded, c.work.steered[message.SubmissionSequence]...)
-			}
-		}
-		for _, q := range host {
-			switch {
-			case hostUpdate(q.Input.HostEvent, q.Input.Origin):
-				c.holdUpdate(q.Input)
-			case q.Input.Origin == "scheduler":
-				if !repetitive {
-					c.turn.queue = append(c.turn.queue, q)
-				}
-			case repetitive:
-				if q.Input.HostEvent {
-					c.turn.agent.QueuePrompt(core.QueuedMessage{Text: q.Input.Text, Images: q.Input.Images, HostEvent: true})
-				} else {
-					c.turn.queue = append(c.turn.queue, q)
-				}
-			case ctx.Err() == nil && q.Input.HostEvent:
-				c.turn.agent.QueuePrompt(core.QueuedMessage{Text: q.Input.Text, Images: q.Input.Images, HostEvent: true})
-			default:
-				discarded = append(discarded, q.Input.workMessages()...)
-			}
-		}
-		// Baseline order: surviving queued items first, then explicit prompts
-		// typed during the repetitive loop, with fresh identifiers.
-		for _, message := range explicit {
-			c.turn.next++
-			in := Input{Text: message.Text, Images: message.Images, Origin: "user"}
-			if messages := c.work.steered[message.SubmissionSequence]; len(messages) > 0 {
-				in.workMerged, in.workSeq = messages[:len(messages)-1], messages[len(messages)-1]
-			}
-			c.turn.queue = append(c.turn.queue, QueuedInput{ID: fmt.Sprint(c.turn.next), Input: in})
-		}
-		c.publishQueue()
-		// Other sessions must not hear about work that will not run.
-		c.withdrawCurrentWork(discarded...)
+	// Queued input waits for the recovered turn.
+	if !recovering {
+		c.settleQueue(ctx.Err(), err)
 	}
 	c.publishTurnInfo()
+	if recovering {
+		return
+	}
 	// A rescued failure is not a terminal goal error. rescueTurn waits off the
 	// actor; input that would steer joins the retried turn, the rest runs after
 	// it.
@@ -850,6 +817,8 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 		c.turn.rescueEnd.Err = err
 		// The failed turn put its input in the transcript, or holds it.
 		failed.delivered = true
+		// Another model has another window.
+		failed.overflowCause = nil
 		c.compactSeam.rescueTurn(err, *failed)
 		return
 	}
@@ -871,6 +840,105 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 		end.Err = err
 	}
 	c.goalSeam.goalAfterTurn(end)
+}
+
+// overflowRecoverable reports whether a turn that failed with err can continue
+// after a compaction. A recovered turn that overflows again before any reply
+// is not compacted twice.
+func (c *Controller) overflowRecoverable(ctx context.Context, err error, failed *Input) bool {
+	if ctx.Err() != nil || !provider.IsContextOverflowError(err) {
+		return false
+	}
+	if failed != nil && failed.overflowCause != nil && !c.turn.stepOK {
+		return false
+	}
+	// A lone message is the task itself: a summary would only paraphrase it.
+	n := 0
+	for _, m := range c.turn.agent.Messages() {
+		if !core.IsInternalContextMessage(m) && !core.IsRetainedContextMessage(m) {
+			n++
+		}
+	}
+	return n > 1
+}
+
+func (c *Controller) abandonOverflow(cause error, aborted bool) {
+	c.turn.lastFailed = true
+	if aborted {
+		c.turn.rescueEnd = core.EvTurnEnd{Stop: provider.StopAborted}
+		c.goalSeam.goalOnAbort()
+		c.settleQueue(context.Canceled, cause)
+	} else {
+		c.publishTurnError(turnErrorText(cause, c.turn.agent.Model))
+		c.settleQueue(nil, cause)
+	}
+	c.endGoalWait()
+	c.drainQueued()
+	if !c.turn.busy {
+		c.rescueFailed()
+	}
+}
+
+// settleQueue decides what happens to queued input after a turn that did not
+// end normally.
+func (c *Controller) settleQueue(ctxErr, err error) {
+	// Match interactive_turn: repetition stops autonomous work but preserves
+	// explicit prompts; ordinary errors preserve host evidence without running
+	// it immediately; cancellation discards both. Scheduled work is separate.
+	// Host updates are always held for the next turn: sub-agent results and
+	// session messages cannot be asked for again.
+	repetitive := errors.Is(err, core.ErrRepetitiveLoop)
+	if repetitive || ctxErr != nil || err != nil {
+		pending := c.turn.agent.DrainQueuedMessages()
+		host := c.turn.queue
+		c.turn.queue = nil
+		var explicit []core.QueuedMessage
+		var discarded []uint64
+		for _, message := range pending {
+			if hostUpdate(message.HostEvent, InputOrigin(message.Origin)) {
+				c.hold(message)
+			} else if repetitive && !message.HostEvent {
+				explicit = append(explicit, message)
+			} else if ctxErr == nil && message.HostEvent {
+				c.turn.agent.QueuePrompt(message)
+			} else {
+				discarded = append(discarded, c.work.steered[message.SubmissionSequence]...)
+			}
+		}
+		for _, q := range host {
+			switch {
+			case hostUpdate(q.Input.HostEvent, q.Input.Origin):
+				c.holdUpdate(q.Input)
+			case q.Input.Origin == "scheduler":
+				if !repetitive {
+					c.turn.queue = append(c.turn.queue, q)
+				}
+			case repetitive:
+				if q.Input.HostEvent {
+					c.turn.agent.QueuePrompt(core.QueuedMessage{Text: q.Input.Text, Images: q.Input.Images, HostEvent: true})
+				} else {
+					c.turn.queue = append(c.turn.queue, q)
+				}
+			case ctxErr == nil && q.Input.HostEvent:
+				c.turn.agent.QueuePrompt(core.QueuedMessage{Text: q.Input.Text, Images: q.Input.Images, HostEvent: true})
+			default:
+				discarded = append(discarded, q.Input.workMessages()...)
+			}
+		}
+		// Baseline order: surviving queued items first, then explicit prompts
+		// typed during the repetitive loop, with fresh identifiers.
+		for _, message := range explicit {
+			c.turn.next++
+			in := Input{Text: message.Text, Images: message.Images, Origin: "user"}
+			if messages := c.work.steered[message.SubmissionSequence]; len(messages) > 0 {
+				in.workMerged, in.workSeq = messages[:len(messages)-1], messages[len(messages)-1]
+			}
+			c.turn.queue = append(c.turn.queue, QueuedInput{ID: fmt.Sprint(c.turn.next), Input: in})
+		}
+		c.publishQueue()
+		// Other sessions must not hear about work that will not run.
+		c.withdrawCurrentWork(discarded...)
+	}
 }
 
 // startQueued starts the first non-scheduler queued input, or the first item.
@@ -1006,6 +1074,7 @@ func (c *Controller) applyAgentEvent(ev core.AgentEvent) {
 	case core.EvTurnEnd:
 		c.turn.end = e
 		c.turn.endSeen = true
+		c.turn.stepOK = c.turn.stepOK || e.Err == nil
 	case core.EvRepetitionGuard:
 		if e.Stage == core.RepetitionGuardStopped {
 			c.turn.loopStop = RepetitionStopText(e.Count)

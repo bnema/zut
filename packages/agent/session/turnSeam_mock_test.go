@@ -45,6 +45,52 @@ func (_m *mockturnSeam) EXPECT() *mockturnSeam_Expecter {
 	return &mockturnSeam_Expecter{mock: &_m.Mock}
 }
 
+// abandonOverflow provides a mock function for the type mockturnSeam
+func (_mock *mockturnSeam) abandonOverflow(cause error, aborted bool) {
+	_mock.Called(cause, aborted)
+	return
+}
+
+// mockturnSeam_abandonOverflow_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'abandonOverflow'
+type mockturnSeam_abandonOverflow_Call struct {
+	*mock.Call
+}
+
+// abandonOverflow is a helper method to define mock.On call
+//   - cause error
+//   - aborted bool
+func (_e *mockturnSeam_Expecter) abandonOverflow(cause any, aborted any) *mockturnSeam_abandonOverflow_Call {
+	return &mockturnSeam_abandonOverflow_Call{Call: _e.mock.On("abandonOverflow", cause, aborted)}
+}
+
+func (_c *mockturnSeam_abandonOverflow_Call) Run(run func(cause error, aborted bool)) *mockturnSeam_abandonOverflow_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 error
+		if args[0] != nil {
+			arg0 = args[0].(error)
+		}
+		var arg1 bool
+		if args[1] != nil {
+			arg1 = args[1].(bool)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *mockturnSeam_abandonOverflow_Call) Return() *mockturnSeam_abandonOverflow_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *mockturnSeam_abandonOverflow_Call) RunAndReturn(run func(cause error, aborted bool)) *mockturnSeam_abandonOverflow_Call {
+	_c.Run(run)
+	return _c
+}
+
 // applyAgentEvent provides a mock function for the type mockturnSeam
 func (_mock *mockturnSeam) applyAgentEvent(agentEvent core.AgentEvent) {
 	_mock.Called(agentEvent)
