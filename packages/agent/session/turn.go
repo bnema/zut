@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -866,7 +867,8 @@ func (c *Controller) finishTurn(ctx context.Context, err error) {
 		// Baseline order: surviving queued items first, then explicit prompts
 		// typed during the repetitive loop, with fresh identifiers.
 		for _, message := range explicit {
-			c.requeue(message)
+			c.turn.next++
+			c.requeue(message, c.turn.next)
 		}
 		c.publishQueue()
 		// Other sessions must not hear about work that will not run.
@@ -952,7 +954,7 @@ func (c *Controller) abandonOverflow(cause error, aborted bool) {
 			c.turn.agent.QueuePrompt(message)
 			continue
 		}
-		c.requeue(message)
+		c.requeue(message, message.SubmissionSequence)
 	}
 	c.publishQueue()
 	c.endGoalWait()
@@ -967,14 +969,21 @@ func (c *Controller) abandonOverflow(cause error, aborted bool) {
 	}
 }
 
-// requeue puts a steering message the agent did not read back in the queue.
-func (c *Controller) requeue(message core.QueuedMessage) {
-	c.turn.next++
-	in := Input{Text: message.Text, Images: message.Images, Origin: "user"}
+// requeue puts a steering message the agent did not read back in the queue,
+// before any input numbered after id.
+func (c *Controller) requeue(message core.QueuedMessage, id uint64) {
+	in := Input{Text: message.Text, Images: message.Images, Origin: cmp.Or(InputOrigin(message.Origin), InputOriginUser)}
 	if messages := c.work.steered[message.SubmissionSequence]; len(messages) > 0 {
 		in.workMerged, in.workSeq = messages[:len(messages)-1], messages[len(messages)-1]
 	}
-	c.turn.queue = append(c.turn.queue, QueuedInput{ID: fmt.Sprint(c.turn.next), Input: in})
+	at := slices.IndexFunc(c.turn.queue, func(q QueuedInput) bool {
+		n, _ := strconv.ParseUint(q.ID, 10, 64)
+		return n > id
+	})
+	if at < 0 {
+		at = len(c.turn.queue)
+	}
+	c.turn.queue = slices.Insert(c.turn.queue, at, QueuedInput{ID: fmt.Sprint(id), Input: in})
 }
 
 // startQueued starts the first non-scheduler queued input, or the first item.

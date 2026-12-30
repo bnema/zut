@@ -178,6 +178,19 @@ func TestContextOverflowRecoveryKeepsTheStepLimit(t *testing.T) {
 	require.Equal(t, 2, ag.MaxSteps)
 }
 
+func TestRequeueKeepsOrderAndOrigin(t *testing.T) {
+	c, ctx, _ := integratedController(t)
+	var queue []QueuedInput
+	require.NoError(t, c.call(ctx, func() {
+		c.turn.queue = []QueuedInput{{ID: "2", Input: Input{Text: "newer"}}}
+		c.requeue(core.QueuedMessage{Text: "older", Origin: string(InputOriginTelegram)}, 1)
+		queue, c.turn.queue = c.turn.queue, nil
+	}))
+	require.Len(t, queue, 2)
+	require.Equal(t, "older", queue[0].Input.Text)
+	require.Equal(t, InputOriginTelegram, queue[0].Input.Origin)
+}
+
 func TestRescueSwapDuringCompactionKeepsSteering(t *testing.T) {
 	c, ctx, _ := integratedController(t)
 	old := core.NewAgent(nil, "model", "", nil)
@@ -228,8 +241,7 @@ func TestContextOverflowWithFailedCompactionRunsUnreadInput(t *testing.T) {
 	<-requests
 	<-requests
 	sent := lastUserText(<-requests)
-	require.Contains(t, sent, "steered")
-	require.Contains(t, sent, "typed later")
+	require.Equal(t, "steered\n\ntyped later", sent, "the older message stays first")
 }
 
 func TestContextOverflowWithFailedCompactionReportsBoth(t *testing.T) {
