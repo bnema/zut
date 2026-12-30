@@ -867,13 +867,17 @@ func (c *Controller) abandonOverflow(cause error, aborted bool) {
 	if aborted {
 		c.turn.rescueEnd = core.EvTurnEnd{Stop: provider.StopAborted}
 		c.goalSeam.goalOnAbort()
-		c.settleQueue(context.Canceled, cause)
+		// Prompts typed during the compaction are kept, not run.
+		c.holdUpdates()
+		if len(c.turn.queue) > 0 {
+			c.publish(EvNote, NoteEvent{Note: Note{Level: "info", Text: "queued prompts held; they run on your next message"}})
+		}
 	} else {
 		c.publishTurnError(turnErrorText(cause, c.turn.agent.Model))
 		c.settleQueue(nil, cause)
+		c.drainQueued()
 	}
 	c.endGoalWait()
-	c.drainQueued()
 	if !c.turn.busy {
 		c.rescueFailed()
 	}

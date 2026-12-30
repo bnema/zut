@@ -131,10 +131,20 @@ func TestAbortDuringOverflowCompactionStopsTheTurn(t *testing.T) {
 	recv(t, ctx, (<-chan struct{})(started))
 	// The goal reassesses, as after any interrupted turn.
 	require.NoError(t, c.call(ctx, func() { c.goalSeam.(*mockgoalSeam).EXPECT().goalOnAbort().Return().Once() }))
+	require.NoError(t, c.Submit(ctx, Input{Text: "later", Origin: InputOriginUser}))
+	events, err := c.Subscribe(ctx, 0)
+	require.NoError(t, err)
 	require.NoError(t, c.Abort(ctx))
-	waitIdle(t, c, ctx)
+	for {
+		info := nextKinds(t, ctx, events, EvInfo).Data.(InfoEvent).Info
+		if info.Run == RunStateIdle {
+			break
+		}
+	}
 
-	require.Equal(t, RunStateIdle, c.Info().Run)
+	snap, err := c.Snapshot(ctx)
+	require.NoError(t, err)
+	require.Len(t, snap.Queue, 1, "the typed prompt is kept")
 	require.Equal(t, before+1, ag.MessageCount(), "history and prompt are kept")
 	require.Empty(t, snapshotErrors(t, c, ctx))
 }

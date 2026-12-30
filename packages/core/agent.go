@@ -1242,6 +1242,10 @@ func classifyRetryReason(err error) RetryReason {
 	if err == nil {
 		return RetryReasonUnknown
 	}
+	// Before the status codes: token counts can look like one.
+	if provider.IsContextOverflowError(err) {
+		return RetryReasonContextWindow
+	}
 	if provider.IsStopError(err) {
 		return RetryReasonClient
 	}
