@@ -353,6 +353,8 @@ func TestRescueStaysBusyUntilErrorNote(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, c.Submit(ctx, Input{Text: "first"}))
 		requireNoteBeforeIdle(t, ctx, events)
+		// The goal hears of the failed turn after the note is published.
+		synctest.Wait()
 	})
 }
 
