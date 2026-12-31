@@ -103,7 +103,7 @@ func TestLogoutStopsUsingTheKeyUntilLogin(t *testing.T) {
 	// The machine state block only exists on Linux, so it is not counted.
 	messages := slices.DeleteFunc(s.deps.AgentBuilder.(sessionAgentBuilder).a.liveAgent().Messages(), func(m provider.Message) bool {
 		text, ok := m.Content[0].(provider.TextBlock)
-		return ok && core.IsInternalContextMessage(m) && strings.HasPrefix(text.Text, "[System state]")
+		return ok && core.IsInternalContextMessage(m) && strings.HasPrefix(text.Text, "[sys]")
 	})
 	require.Len(t, messages, 4, "time context and three prompts")
 }

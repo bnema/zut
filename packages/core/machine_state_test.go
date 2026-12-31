@@ -17,7 +17,7 @@ func TestMachineStateIsAppendedWithoutRewritingHistory(t *testing.T) {
 	a.RestoreMessages([]provider.Message{userRow("task")})
 	var cursors []string
 	var newMessages []bool
-	text, next := "[System state]\none", "c1"
+	text, next := "[sys] one", "c1"
 	a.MachineState = func(_ context.Context, cursor string, newMessage bool) (string, string) {
 		cursors, newMessages = append(cursors, cursor), append(newMessages, newMessage)
 		return text, next
@@ -32,20 +32,20 @@ func TestMachineStateIsAppendedWithoutRewritingHistory(t *testing.T) {
 	require.Len(t, a.Messages(), 2)
 
 	a.RestoreMessages(append(a.Messages(), userRow("more")))
-	text, next = "[System state]\ntwo", "c2"
+	text, next = "[sys] two", "c2"
 	a.appendMachineState(ctx, true)
 
 	messages := a.Messages()
 	require.Len(t, messages, 4)
-	assert.Equal(t, "[System state]\none", internalContextText(messages[1]))
-	assert.Equal(t, "[System state]\ntwo", internalContextText(messages[3]))
+	assert.Equal(t, "[sys] one", internalContextText(messages[1]))
+	assert.Equal(t, "[sys] two", internalContextText(messages[3]))
 	assert.Equal(t, []string{"", "c1", "c1"}, cursors)
 	assert.Equal(t, []bool{true, false, true}, newMessages)
 	// The block is neither the host snapshot nor visible history.
 	assert.False(t, isHostContextSnapshot(messages[1]))
 	assert.True(t, IsInternalContextMessage(messages[1]))
-	assert.NotContains(t, SerializeAdvisorMessages(messages, ""), "[System state]")
-	assert.Contains(t, a.cachedCompactionText(1), "[System state]")
+	assert.NotContains(t, SerializeAdvisorMessages(messages, ""), "[sys]")
+	assert.Contains(t, a.cachedCompactionText(1), "[sys]")
 }
 
 // Only the start of a turn and queued messages count as new, not the user rows
@@ -81,7 +81,7 @@ func TestMachineStateIgnoresSyntheticUserRows(t *testing.T) {
 	var newMessages []bool
 	a.MachineState = func(_ context.Context, _ string, newMessage bool) (string, string) {
 		newMessages = append(newMessages, newMessage)
-		return "[System state]", "c"
+		return "[sys]", "c"
 	}
 
 	require.NoError(t, a.Prompt(context.Background(), "task", nil, nil))

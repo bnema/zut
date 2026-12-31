@@ -64,13 +64,22 @@ func moved(before, after, total uint64) bool {
 func lowRAM(available, total uint64) bool { return available*100 < total*lowRAMPercent }
 
 func (r Reading) String() string {
-	text := fmt.Sprintf("[System state]\ncpu load: %.1f on %d cores | ram: %.1f of %.1f GiB available",
-		r.Load, r.CPUs, float64(r.RAMAvailable)/gib, float64(r.RAMTotal)/gib)
+	// Kept short: the model pays for every block it is given.
+	text := fmt.Sprintf("[sys] load %.0f/%d, ram free %s/%sG", r.Load, r.CPUs, size(r.RAMAvailable), size(r.RAMTotal))
 	if r.SwapTotal > 0 {
-		text += fmt.Sprintf(" | swap: %.1f of %.1f GiB used", float64(r.SwapUsed)/gib, float64(r.SwapTotal)/gib)
+		text += fmt.Sprintf(", swap used %s/%sG", size(r.SwapUsed), size(r.SwapTotal))
 	}
 	if r.DiskTotal > 0 {
-		text += fmt.Sprintf(" | disk: %.1f GiB free", float64(r.DiskFree)/gib)
+		text += fmt.Sprintf(", disk free %sG", size(r.DiskFree))
 	}
 	return text
+}
+
+// size formats bytes as GiB, with a decimal only where it matters.
+func size(bytes uint64) string {
+	value := float64(bytes) / gib
+	if value < 10 {
+		return fmt.Sprintf("%.1f", value)
+	}
+	return fmt.Sprintf("%.0f", value)
 }

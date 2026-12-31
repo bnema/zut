@@ -239,7 +239,7 @@ func TestRPCBridgeSettingsAndClearOnDaemon(t *testing.T) {
 	messages := slices.DeleteFunc(data(send("5", `{"id":"5","type":"get_messages"}`))["messages"].([]any), func(m any) bool {
 		block := m.(map[string]any)["content"].([]any)[0].(map[string]any)
 		text, _ := block["text"].(string)
-		return strings.HasPrefix(text, "[System state]")
+		return strings.HasPrefix(text, "[sys]")
 	})
 	require.Len(t, messages, 3, "time context, prompt and reply")
 	send("6", `{"id":"6","type":"clear"}`)
