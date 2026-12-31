@@ -21,9 +21,11 @@ const (
 	// changePercent is how far free RAM or disk must move, relative to its
 	// total, to be worth showing in the middle of a turn.
 	changePercent = 10
-	// lowRAMPercent is the free RAM share whose crossing is always shown.
+	// Crossing below these floors is always shown: a share of the RAM, and a
+	// free disk size under which builds start to fail.
 	lowRAMPercent = 15
 	gib           = 1 << 30
+	lowDiskBytes  = 10 * gib
 )
 
 // Hook reports the machine holding dir, for core.Agent.MachineState.
@@ -54,7 +56,8 @@ const cursorFormat = "%d %d %d %d"
 func (r Reading) changedSince(last Reading) bool {
 	return moved(last.RAMAvailable, r.RAMAvailable, r.RAMTotal) ||
 		moved(last.DiskFree, r.DiskFree, r.DiskTotal) ||
-		lowRAM(r.RAMAvailable, r.RAMTotal) && !lowRAM(last.RAMAvailable, last.RAMTotal)
+		lowRAM(r.RAMAvailable, r.RAMTotal) && !lowRAM(last.RAMAvailable, last.RAMTotal) ||
+		lowDisk(r.DiskFree, r.DiskTotal) && !lowDisk(last.DiskFree, last.DiskTotal)
 }
 
 func moved(before, after, total uint64) bool {
@@ -62,6 +65,9 @@ func moved(before, after, total uint64) bool {
 }
 
 func lowRAM(available, total uint64) bool { return available*100 < total*lowRAMPercent }
+
+// lowDisk is false for a disk that could not be measured.
+func lowDisk(free, total uint64) bool { return total > 0 && free < lowDiskBytes }
 
 func (r Reading) String() string {
 	// Kept short: the model pays for every block it is given.

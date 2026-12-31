@@ -43,3 +43,16 @@ func TestReportShowsLowRAMOnce(t *testing.T) {
 	text, _ = reading.Report(cursor, false)
 	assert.Empty(t, text)
 }
+
+// Below 10% free, only the floor can still report a filling disk.
+func TestReportShowsLowDiskOnce(t *testing.T) {
+	reading := Reading{RAMAvailable: 50 * gib, RAMTotal: 100 * gib, DiskFree: 50 * gib, DiskTotal: 1000 * gib}
+	_, cursor := reading.Report("", true)
+	reading.DiskFree = 9 * gib
+	text, cursor := reading.Report(cursor, false)
+	assert.Contains(t, text, "disk free 9.0G")
+
+	reading.DiskFree = 8 * gib
+	text, _ = reading.Report(cursor, false)
+	assert.Empty(t, text)
+}
