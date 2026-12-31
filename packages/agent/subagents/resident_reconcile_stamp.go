@@ -12,7 +12,7 @@ import (
 
 // Bump this whenever reconciliation validation, translation, or repair logic
 // changes: a stamp certifies that this version has checked the entire journal.
-const residentReconcileFormatVersion = 1
+const residentReconcileFormatVersion = 2
 const residentReconcileStampName = "reconciled.json"
 
 type residentProjectionFingerprint struct {

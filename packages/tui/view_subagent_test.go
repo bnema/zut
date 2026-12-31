@@ -32,6 +32,16 @@ func subagentTestSpawnOutput(task ...string) string {
 		"\nThe sub-agent is running in the background and owns the delegated scope."
 }
 
+// A waited spawn without a summary ends its fields with the context line.
+func TestParseSubagentSpawnResultAcceptsContext(t *testing.T) {
+	output := "spawned sub-agent " + subagentTestID + "\nstate: completed\nworkspace: shared\ntask: do it\n" +
+		"model: m\nprovider: p\ncontext: 72% (720/1000 tokens), compactions: 0\n"
+	result, ok := parseSubagentSpawnResult(output, "do it")
+	if !ok || result.Fields["context"] != "72% (720/1000 tokens), compactions: 0" {
+		t.Fatalf("result = %#v, %v", result, ok)
+	}
+}
+
 func subagentTestSpawnArgs() string {
 	return `{"action":"spawn","agent":"worker","title":"Live refresh on the JS side","task":"Implement shared live refresh","wait":30,"isolation":"shared"}`
 }

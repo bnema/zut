@@ -42,7 +42,7 @@ One tool with five `action` values. Gate per action with `--tools subagent:<acti
 
 ### Context usage
 
-`status` entries and completions report how full each child's context window is, so the parent can choose between `resume` and a fresh `spawn`. The tool guidance tells the parent to spawn a fresh child above 70%.
+`status` entries and completions report how full each child's context window is, so the parent can choose between `resume` and a fresh `spawn`. The tool guidance tells the parent to give new work to a fresh child above 70%. A failed required child is still resumed, since a replacement does not resolve it.
 
 ```json
 "context": {"used_tokens": 231000, "max_tokens": 272000, "percent": 84, "compactions": 1}

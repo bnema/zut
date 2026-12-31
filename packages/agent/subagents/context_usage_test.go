@@ -58,4 +58,10 @@ func TestCompactionCountSurvivesReconciliation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, rebuilt.Compactions)
 	assert.Zero(t, rebuilt.ContextUsed)
+
+	// A resumed child keeps counting from the stored value.
+	resumed, err := OpenResidentJournal(root, spec.ID)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, resumed.Close()) })
+	assert.Equal(t, 1, resumed.ConfigureUsage(1000, false).Compactions)
 }

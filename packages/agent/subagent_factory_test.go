@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -859,7 +860,16 @@ func TestRecoverResidentContextOverflowRestoresTranscript(t *testing.T) {
 	}
 
 	overflow := errors.New("openai: http 413: context_length_exceeded")
-	err = recoverResidentContextOverflow(t.Context(), agent, journal, func(core.AgentEvent) {}, 0, 4, overflow)
+	var summaryUsage []core.EvUsage
+	sink := func(event core.AgentEvent) {
+		if usage, ok := event.(core.EvUsage); ok {
+			summaryUsage = append(summaryUsage, usage)
+		}
+	}
+	err = recoverResidentContextOverflow(t.Context(), agent, journal, sink, 0, 4, overflow)
+	if len(summaryUsage) == 0 || slices.ContainsFunc(summaryUsage, func(usage core.EvUsage) bool { return !usage.External }) {
+		t.Fatalf("summary usage = %#v, want cost-only events", summaryUsage)
+	}
 	if !errors.Is(err, overflow) || !strings.Contains(err.Error(), "persist resident child compaction") {
 		t.Fatalf("recovery error = %v, want a checkpoint persistence failure", err)
 	}

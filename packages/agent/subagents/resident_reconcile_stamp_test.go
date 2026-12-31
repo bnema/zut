@@ -71,7 +71,7 @@ func TestResidentReconcileStampSkipsJournal(t *testing.T) {
 }
 
 func TestResidentReconcileStampInvalidation(t *testing.T) {
-	for _, kind := range []string{"size", "mtime", "version", "corrupt", "missing", "metadata", "result"} {
+	for _, kind := range []string{"size", "mtime", "version", "older version", "corrupt", "missing", "metadata", "result"} {
 		t.Run(kind, func(t *testing.T) {
 			dir, _, _ := stampedResident(t)
 			hideStampedTranscript(t, dir)
@@ -97,7 +97,7 @@ func TestResidentReconcileStampInvalidation(t *testing.T) {
 				if err := os.Chtimes(filepath.Join(dir, residentTranscriptName), changed, changed); err != nil {
 					t.Fatal(err)
 				}
-			case "version":
+			case "older version", "version":
 				data, err := os.ReadFile(path)
 				if err != nil {
 					t.Fatal(err)
@@ -106,7 +106,12 @@ func TestResidentReconcileStampInvalidation(t *testing.T) {
 				if err := json.Unmarshal(data, &stamp); err != nil {
 					t.Fatal(err)
 				}
-				stamp.Version++
+				if kind == "version" {
+					stamp.Version++
+				} else {
+					// Version 1 did not count compactions.
+					stamp.Version = 1
+				}
 				if err := writeResidentProjection(dir, residentReconcileStampName, stamp); err != nil {
 					t.Fatal(err)
 				}

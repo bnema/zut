@@ -479,7 +479,7 @@ func subagentSpawnMetadataStartExact(lines []string, preview string) int {
 
 func subagentSpawnMetadataField(key string) bool {
 	switch key {
-	case "agent", "model", "provider", "reasoning", "required", "wait", "error", "partial", "final", "report_delivery":
+	case "agent", "model", "provider", "reasoning", "required", "wait", "error", "partial", "final", "report_delivery", "context":
 		return true
 	}
 	return false

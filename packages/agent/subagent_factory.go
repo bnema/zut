@@ -238,7 +238,16 @@ func recoverResidentContextOverflow(ctx context.Context, agent *core.Agent, jour
 		// rather than shrink prior work.
 		return overflowErr
 	}
-	if _, err := agent.CompactWithEvents(ctx, residentContextRecoveryKeepTail, sink); err != nil {
+	// The summary request's prompt is not the child's context: count its cost
+	// only, so a failed recovery keeps the last measured size.
+	summarySink := func(event core.AgentEvent) {
+		if usage, ok := event.(core.EvUsage); ok {
+			usage.External = true
+			event = usage
+		}
+		sink(event)
+	}
+	if _, err := agent.CompactWithEvents(ctx, residentContextRecoveryKeepTail, summarySink); err != nil {
 		agent.RestoreMessages(before)
 		return errors.Join(overflowErr, fmt.Errorf("compact resident child transcript: %w", err))
 	}
