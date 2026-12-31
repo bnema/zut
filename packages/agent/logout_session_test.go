@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/bnema/zut/packages/agent/config"
@@ -98,7 +100,12 @@ func TestLogoutStopsUsingTheKeyUntilLogin(t *testing.T) {
 	require.NoError(t, s.ctrl.ReloadCredentials(s.ctx))
 	require.Error(t, s.prompt(t, "after login"))
 	require.Equal(t, []string{"Bearer new-key"}, received(seen))
-	require.Len(t, s.deps.AgentBuilder.(sessionAgentBuilder).a.liveAgent().Messages(), 4, "time context and three prompts")
+	// The machine state block only exists on Linux, so it is not counted.
+	messages := slices.DeleteFunc(s.deps.AgentBuilder.(sessionAgentBuilder).a.liveAgent().Messages(), func(m provider.Message) bool {
+		text, ok := m.Content[0].(provider.TextBlock)
+		return ok && core.IsInternalContextMessage(m) && strings.HasPrefix(text.Text, "[System state]")
+	})
+	require.Len(t, messages, 4, "time context and three prompts")
 }
 
 func TestLogoutKeepsAKeyStillAvailable(t *testing.T) {

@@ -17,6 +17,7 @@ import (
 	zutdocs "github.com/bnema/zut"
 	"github.com/bnema/zut/packages/agent/config"
 	"github.com/bnema/zut/packages/agent/lsp"
+	"github.com/bnema/zut/packages/agent/machinestate"
 	"github.com/bnema/zut/packages/agent/skills"
 	"github.com/bnema/zut/packages/agent/subagents"
 	"github.com/bnema/zut/packages/agent/tools"
@@ -1502,6 +1503,8 @@ func (r Resolved) NewAgent() *core.Agent {
 	a.Temperature = r.Temperature
 	a.FastMode = r.FastMode
 	a.SkillSheets = liveSkillSheets(a)
+	// Sub-agents are built elsewhere: only the main agent watches the machine.
+	a.MachineState = machinestate.Hook(r.CWD)
 	if worktree, ok := r.ToolRegistry["worktree"].(*tools.WorktreeTool); ok {
 		cwd := r.CWD
 		a.HostContext = func(ctx context.Context) string {

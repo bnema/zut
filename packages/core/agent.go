@@ -148,6 +148,12 @@ type Agent struct {
 	// composed with extension context instead of replacing extension hooks.
 	HostContext func(ctx context.Context) string
 
+	// MachineState returns what the model should now know about the machine,
+	// or an empty text for nothing new. It is asked before each model request
+	// with the cursor of its last block and whether a user message arrived
+	// since. It runs on the turn goroutine and must be quick.
+	MachineState func(ctx context.Context, cursor string, newMessage bool) (text, next string)
+
 	// SharedContext returns what runs beside this agent, as a block for the
 	// model and a key. The block is added to the transcript only when the key
 	// differs from the one of the latest block, so a change the key leaves out
@@ -944,6 +950,7 @@ func (a *Agent) runSteps(ctx context.Context, sink func(AgentEvent), requestCont
 			hostContext = a.HostContext(ctx)
 		}
 		a.appendDynamicContext(hostContext, turnContext)
+		a.appendMachineState(ctx)
 		a.appendSharedContext(ctx)
 		a.appendSharedNotes(ctx)
 

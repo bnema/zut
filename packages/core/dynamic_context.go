@@ -271,9 +271,9 @@ func IsSharedNotesMessage(message provider.Message) bool {
 }
 
 // isHostContextSnapshot reports whether message is the time, host and extension
-// snapshot, as opposed to a block about other sessions.
+// snapshot, as opposed to a block about other sessions or about the machine.
 func isHostContextSnapshot(message provider.Message) bool {
-	return isInternalContextMessage(message) && !isSharedContextMessage(message)
+	return isInternalContextMessage(message) && !isSharedContextMessage(message) && !isMachineStateMessage(message)
 }
 
 // IsInternalContextMessage reports whether message is host-authored context

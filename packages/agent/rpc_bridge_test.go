@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -234,7 +235,13 @@ func TestRPCBridgeSettingsAndClearOnDaemon(t *testing.T) {
 	st := data(send("3", `{"id":"3","type":"get_state"}`))
 	require.Equal(t, "gpt-5-mini", st["model"])
 	require.Equal(t, "max", st["reasoning"])
-	require.Len(t, data(send("5", `{"id":"5","type":"get_messages"}`))["messages"], 3, "time context, prompt and reply")
+	// The machine state block only exists on Linux, so it is not counted.
+	messages := slices.DeleteFunc(data(send("5", `{"id":"5","type":"get_messages"}`))["messages"].([]any), func(m any) bool {
+		block := m.(map[string]any)["content"].([]any)[0].(map[string]any)
+		text, _ := block["text"].(string)
+		return strings.HasPrefix(text, "[System state]")
+	})
+	require.Len(t, messages, 3, "time context, prompt and reply")
 	send("6", `{"id":"6","type":"clear"}`)
 	require.Empty(t, data(send("7", `{"id":"7","type":"get_messages"}`))["messages"], "clear kept the transcript")
 	require.NoError(t, feed.Close())
