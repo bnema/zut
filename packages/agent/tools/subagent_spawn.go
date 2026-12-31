@@ -245,15 +245,23 @@ func (t *SubagentSpawnTool) Execute(ctx context.Context, raw json.RawMessage, _ 
 			if completion.Summary != "" {
 				fmt.Fprintf(&sb, "partial: %s\n", completion.Summary)
 			}
+			writeSubagentContext(&sb, completion.Context)
 		} else {
 			if completion.Summary != "" {
 				fmt.Fprintf(&sb, "final: %s\n", completion.Summary)
 			}
+			writeSubagentContext(&sb, completion.Context)
 		}
 	} else {
 		sb.WriteString("\nThe sub-agent is running in the background and owns the delegated scope. Do not repeat that work in the parent. Continue only with a previously selected non-overlapping task, or end/yield for the host-event-driven [auto-subagents update].")
 	}
 	return core.ToolResult{Content: []provider.Content{provider.TextBlock{Text: sb.String()}}}, nil
+}
+
+func writeSubagentContext(sb *strings.Builder, usage *subagents.ContextUsage) {
+	if usage != nil {
+		fmt.Fprintf(sb, "context: %s\n", usage)
+	}
 }
 
 // waitForResidentCompletion blocks until the watched resident turn reports its

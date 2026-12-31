@@ -300,10 +300,19 @@ func (j *ResidentJournal) RecordCompacted(messages []provider.Message) error {
 		}
 		encoded = append(encoded, data)
 	}
+	compactions, err := j.appendCompacted(encoded)
+	if err != nil {
+		return err
+	}
+	j.publishAgentEvent(residentCompactedEvent{compactions: compactions})
+	return nil
+}
+
+func (j *ResidentJournal) appendCompacted(encoded []json.RawMessage) (int, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.file == nil {
-		return errors.New("resident journal: closed")
+		return 0, errors.New("resident journal: closed")
 	}
 	record := residentRecord{
 		Version:  residentJournalVersion,
@@ -312,7 +321,20 @@ func (j *ResidentJournal) RecordCompacted(messages []provider.Message) error {
 		TurnID:   j.activeTurnID,
 		Messages: encoded,
 	}
-	return j.appendSync(record)
+	if err := j.appendSync(record); err != nil {
+		return 0, err
+	}
+	j.usageMu.Lock()
+	j.compactions++
+	// The last measured size describes the replaced transcript.
+	j.contextUsed = 0
+	j.usageMetadataPersisted = false
+	compactions := j.compactions
+	j.usageMu.Unlock()
+	// The checkpoint is durable, so a stale projection must not make the
+	// caller restore the old transcript. Reconciliation rebuilds it.
+	_ = j.projectUsageMetadata()
+	return compactions, nil
 }
 
 // ResidentMetadata is a bounded, rebuildable projection. The transcript is
@@ -329,6 +351,7 @@ type ResidentMetadata struct {
 	Usage           provider.Usage `json:"usage,omitempty"`
 	ContextUsed     int            `json:"context_used,omitempty"`
 	ContextMax      int            `json:"context_max,omitempty"`
+	Compactions     int            `json:"compactions,omitempty"`
 	Subscription    bool           `json:"subscription,omitempty"`
 }
 
@@ -365,6 +388,7 @@ type ResidentJournal struct {
 	usageMetadataPersisted bool
 	contextUsed            int
 	contextMax             int
+	compactions            int
 	subscription           bool
 	dir                    string
 	file                   *os.File
@@ -383,8 +407,15 @@ type ResidentUsageSnapshot struct {
 	Usage        provider.Usage
 	ContextUsed  int
 	ContextMax   int
+	Compactions  int
 	Subscription bool
 }
+
+// residentCompactedEvent tells the live projection that a compaction
+// checkpoint is durable. It is never journaled itself.
+type residentCompactedEvent struct{ compactions int }
+
+func (residentCompactedEvent) Type() string { return residentRecordCompacted }
 
 // ConfigureUsage records resolved model metadata and restores the latest
 // durable usage baseline when a resident child is reconstructed.
@@ -396,10 +427,11 @@ func (j *ResidentJournal) ConfigureUsage(contextMax int, subscription bool) Resi
 	if metadata, err := ReadResidentMetadata(filepath.Join(j.dir, residentMetadataName)); err == nil {
 		j.usage = metadata.Usage
 		j.contextUsed = metadata.ContextUsed
+		j.compactions = metadata.Compactions
 	}
 	j.contextMax = contextMax
 	j.subscription = subscription
-	snapshot := ResidentUsageSnapshot{Usage: j.usage, ContextUsed: j.contextUsed, ContextMax: j.contextMax, Subscription: j.subscription}
+	snapshot := ResidentUsageSnapshot{Usage: j.usage, ContextUsed: j.contextUsed, ContextMax: j.contextMax, Compactions: j.compactions, Subscription: j.subscription}
 	j.usageMu.Unlock()
 	return snapshot
 }
@@ -410,7 +442,7 @@ func (j *ResidentJournal) usageSnapshot() ResidentUsageSnapshot {
 	}
 	j.usageMu.RLock()
 	defer j.usageMu.RUnlock()
-	return ResidentUsageSnapshot{Usage: j.usage, ContextUsed: j.contextUsed, ContextMax: j.contextMax, Subscription: j.subscription}
+	return ResidentUsageSnapshot{Usage: j.usage, ContextUsed: j.contextUsed, ContextMax: j.contextMax, Compactions: j.compactions, Subscription: j.subscription}
 }
 
 func (j *ResidentJournal) usageRecordPersistence(record residentRecord) (durable, metadataPersisted bool) {
@@ -724,7 +756,7 @@ func (j *ResidentJournal) metadata(spec ResidentChildSpec, state ResidentState, 
 	return ResidentMetadata{
 		Version: residentJournalVersion, ID: spec.ID, SessionID: spec.SessionID,
 		RootCacheID: spec.RootCacheID, ParentSessionID: spec.ParentSessionID, State: state, UpdatedAt: updatedAt,
-		Usage: usage.Usage, ContextUsed: usage.ContextUsed, ContextMax: usage.ContextMax, Subscription: usage.Subscription,
+		Usage: usage.Usage, ContextUsed: usage.ContextUsed, ContextMax: usage.ContextMax, Compactions: usage.Compactions, Subscription: usage.Subscription,
 	}
 }
 
@@ -740,6 +772,7 @@ func (j *ResidentJournal) projectUsageMetadata() error {
 	metadata.Usage = usage.Usage
 	metadata.ContextUsed = usage.ContextUsed
 	metadata.ContextMax = usage.ContextMax
+	metadata.Compactions = usage.Compactions
 	metadata.Subscription = usage.Subscription
 	return writeResidentMetadata(j.dir, metadata)
 }
@@ -1055,6 +1088,7 @@ func validateResidentRecords(records []residentRecord) (residentJournalValidatio
 	var lastFinished residentRecord
 	lastAssistantSummary := ""
 	usage := ResidentUsageSnapshot{}
+	compactions := 0
 	seenTurns := make(map[string]string)
 	// The initial prompt is accepted atomically with child.accepted rather than
 	// through a separate turn.accepted record. Seed it so interruption and
@@ -1179,6 +1213,8 @@ func validateResidentRecords(records []residentRecord) (residentJournalValidatio
 			// replay would then surface as an orphan.
 			toolCalls = make(map[string]struct{})
 			toolResults = make(map[string]struct{})
+			usage.ContextUsed = 0
+			compactions++
 			for _, message := range checkpoint {
 				for _, content := range message.Content {
 					switch block := content.(type) {
@@ -1206,7 +1242,7 @@ func validateResidentRecords(records []residentRecord) (residentJournalValidatio
 	metadata := ResidentMetadata{
 		Version: residentJournalVersion, ID: spec.ID, SessionID: spec.SessionID,
 		RootCacheID: spec.RootCacheID, ParentSessionID: spec.ParentSessionID, State: state, UpdatedAt: lastStateAt,
-		Usage: usage.Usage, ContextUsed: usage.ContextUsed, ContextMax: usage.ContextMax, Subscription: usage.Subscription,
+		Usage: usage.Usage, ContextUsed: usage.ContextUsed, ContextMax: usage.ContextMax, Compactions: compactions, Subscription: usage.Subscription,
 	}
 	// Dangling calls, not a tool-count mismatch, are the repair trigger: a
 	// checkpoint may legitimately carry a result without repeating its call.

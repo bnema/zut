@@ -19,6 +19,7 @@ type Completion struct {
 	// Undelivered lists follow-ups steered into the turn that the child never
 	// read because the turn ended first.
 	Undelivered []string
+	Context     *ContextUsage
 }
 
 // CompletionDropped is the status of a queued follow-up that was discarded
@@ -31,7 +32,7 @@ const maxUndeliveredPreview = 120
 // Completion projects a typed resident outcome into the parent notification
 // shared by interactive and orchestrated modes.
 func (c ResidentCompletion) Completion() Completion {
-	result := Completion{AgentID: c.ChildID, TurnID: c.TurnID, Status: string(ResidentCompleted), Task: c.Task, Summary: c.Summary, Undelivered: append([]string(nil), c.Undelivered...)}
+	result := Completion{AgentID: c.ChildID, TurnID: c.TurnID, Status: string(ResidentCompleted), Task: c.Task, Summary: c.Summary, Undelivered: append([]string(nil), c.Undelivered...), Context: c.Context}
 	if c.NotStarted {
 		result.Status = CompletionDropped
 		// Cancellation is the expected reason; any other error, such as a
@@ -195,6 +196,10 @@ func FormatCompletionUpdateWithActive(batch []Completion, activeAgentIDs []strin
 		}
 		if completion.Task != "" {
 			fmt.Fprintf(&b, " — %s", completion.Task)
+		}
+		// Its own line: a parenthesis after the status reads as an error.
+		if completion.Context != nil {
+			fmt.Fprintf(&b, "\n  context: %s", completion.Context)
 		}
 		if len(completion.Undelivered) != 0 {
 			fmt.Fprintf(&b, "\n  undelivered: %d follow-up(s) the child never read:", len(completion.Undelivered))

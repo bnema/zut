@@ -102,6 +102,9 @@ type ResidentCompletion struct {
 	// Undelivered lists follow-ups steered into this turn that the child never
 	// read because the turn ended first.
 	Undelivered []string
+	// Context is the child's context usage when the turn ended, set by the
+	// manager. It is nil when unknown.
+	Context *ContextUsage
 }
 
 // ResidentChild serializes prompt execution through one control goroutine.

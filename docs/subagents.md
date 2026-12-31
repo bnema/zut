@@ -40,6 +40,16 @@ One tool with five `action` values. Gate per action with `--tools subagent:<acti
 - Unwaited completions arrive via host completion updates (in interactive mode they slide into the active turn or start a new turn when idle). If the turn is aborted or fails, pending reports wait for the next turn. Changing directory starts a new conversation: waiting reports are discarded, and a sub-agent turn accepted before the change that ends later only shows a short note (status and task), never reaching the model. Those sub-agents keep running and stay listed; a new turn started on one after the change reports normally, while a `steer` into its still-running old turn sends no completion update: with `wait`, the resume call returns the result itself. Do not poll `status` in a loop.
 - `required: true` creates a durable obligation that stays unresolved until an explicit successful completion.
 
+### Context usage
+
+`status` entries and completions report how full each child's context window is, so the parent can choose between `resume` and a fresh `spawn`. The tool guidance tells the parent to spawn a fresh child above 70%.
+
+```json
+"context": {"used_tokens": 231000, "max_tokens": 272000, "percent": 84, "compactions": 1}
+```
+
+A completion shows the same data as `context: 84% (231000/272000 tokens), compactions: 1`. The size is what the child's last model response measured. `compactions` counts how often its history was replaced by a summary; right after one, the size is unknown until the next response. `context` is absent when neither is known.
+
 ## Interactive management (`/subagents`)
 
 - `/subagents` (or `Down` from an empty main composer): list and open resident child sessions.
@@ -61,7 +71,7 @@ Logical references (never filesystem paths): `subagent://<id>`, `subagent://<id>
 State lives under `$ZUT_HOME/subagents/<child-id>/` (`transcript.jsonl`, `owner.lock`, `metadata.json`, `result.json`, optional `patch.diff`).
 
 - **Concurrency**: global scheduler defaults to 6 concurrent turns (`subagents.max_concurrent`), optional `subagents.queue_timeout`, `subagents.allowed_tools`, `subagents.allowed_roots`.
-- **Context handling**: non-blocking reminders at 85% / 90% / 95% context usage; one automatic compaction recovery per turn on context overflow.
+- **Context handling**: non-blocking reminders at 85% / 90% / 95% context usage; one automatic compaction recovery per turn on context overflow, counted in `context.compactions`.
 - **Process exit**: running turns are marked `interrupted` and never auto-replayed; resume explicitly with a new prompt.
 - **Pruning**: stop all `zut` processes for `$ZUT_HOME`, then run `zut subagents prune --dry-run` (default `--older-than 7d`) and `zut subagents prune [-y]`. Active children, unresolved required children, worktrees, and patches are kept.
 - **Parent activity**: a child is pruned only if its parent session and every descendant of that session are also older than the age. Forks and hidden `/session tree` branches, at any depth and in all managed stores, count as activity of the parent. A session is as recent as the later of its file modification time and the start time in its header. The child is kept when the parent cannot be verified: no session file, a duplicate ID or a cycle among the parent and its descendants, or a descendant that cannot be inspected.

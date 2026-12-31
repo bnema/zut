@@ -13,6 +13,7 @@ import (
 
 	"github.com/bnema/zut/packages/agent/subagents"
 	"github.com/bnema/zut/packages/core"
+	"github.com/bnema/zut/packages/provider"
 )
 
 func TestResidentStatusWatchReportsLiveActivity(t *testing.T) {
@@ -204,6 +205,38 @@ func TestResidentStatusSessionScope(t *testing.T) {
 	tool.SessionScope = nil
 	if got := status(`{}`).Agents; got == nil || len(got) != 0 {
 		t.Fatalf("missing scope list = %#v, want []", got)
+	}
+}
+
+func TestResidentStatusReportsContextUsage(t *testing.T) {
+	manager := subagents.NewResidentManager(t.TempDir(), func(_ subagents.ResidentChildSpec, journal *subagents.ResidentJournal) (subagents.ResidentRuntime, error) {
+		journal.ConfigureUsage(1000, false)
+		return subagents.ResidentTurnRunner(func(context.Context, string) error {
+			usage := provider.Usage{InputTokens: 720}
+			return journal.RecordAgentEvent(core.EvUsage{Usage: usage, Cumulative: usage})
+		}), nil
+	})
+	t.Cleanup(func() { _ = manager.Close(context.Background()) })
+	spec := subagents.ResidentChildSpec{ParentSessionID: "parent-session", ID: "measured", InitialTurnID: "initial", SessionID: "session", Provider: "openai", Model: "test"}
+	completions, cancel := manager.WatchCompletion(spec.ID, spec.InitialTurnID)
+	defer cancel()
+	if _, err := manager.Spawn(t.Context(), spec, "investigate"); err != nil {
+		t.Fatal(err)
+	}
+	want := subagents.ContextUsage{UsedTokens: 720, MaxTokens: 1000, Percent: 72}
+	if got := (<-completions).Context; got == nil || *got != want {
+		t.Fatalf("completion context = %#v", got)
+	}
+	tool := &SubagentStatusTool{SessionScope: testResidentSessionScope, ResidentManager: manager, Enabled: func() bool { return true }}
+
+	for _, args := range []string{`{}`, `{"agent_id":"measured"}`} {
+		result, err := tool.Execute(t.Context(), json.RawMessage(args), nil)
+		if err != nil || result.IsError {
+			t.Fatalf("status(%s) = %#v, %v", args, result, err)
+		}
+		if text := toolResultText(t, result); !strings.Contains(text, `"context":{"used_tokens":720,"max_tokens":1000,"percent":72,"compactions":0}`) {
+			t.Fatalf("status(%s) = %s", args, text)
+		}
 	}
 }
 

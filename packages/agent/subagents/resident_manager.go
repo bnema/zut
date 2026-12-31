@@ -125,7 +125,13 @@ func (m *ResidentManager) reportCompletion(completion ResidentCompletion) {
 	waiters := m.completionWaiters[key]
 	delete(m.completionWaiters, key)
 	observer := m.onCompletion
+	child := m.children[completion.ChildID]
 	m.mu.Unlock()
+	// A dropped follow-up never ran, so it has no context of its own.
+	if child != nil && !completion.NotStarted {
+		live := child.Live()
+		completion.Context = NewContextUsage(live.ContextUsed, live.ContextMax, live.Compactions)
+	}
 	// The host must accept the report before a tool wait can omit its copy.
 	// Observers run without manager locks, as before.
 	if observer != nil {
@@ -270,6 +276,7 @@ type ResidentSnapshot struct {
 	Usage             provider.Usage
 	ContextUsed       int
 	ContextMax        int
+	Compactions       int
 	Subscription      bool
 	// HistoryRev changes only when finalized history is appended.
 	HistoryRev uint64
@@ -285,7 +292,7 @@ func residentSnapshot(child *ResidentChild) ResidentSnapshot {
 		WorkspaceMode: child.spec.WorkspaceMode, Required: child.spec.Required,
 		UpdatedAt: child.StateUpdatedAt(), TurnStartedAt: child.TurnStartedAt(),
 		ActivityUpdatedAt: child.ActivityUpdatedAt(), WaitingForModel: live.WaitingForModel, PendingFollowUps: child.PendingFollowUps(),
-		Usage: live.Usage, ContextUsed: live.ContextUsed, ContextMax: live.ContextMax, Subscription: live.Subscription,
+		Usage: live.Usage, ContextUsed: live.ContextUsed, ContextMax: live.ContextMax, Compactions: live.Compactions, Subscription: live.Subscription,
 		HistoryRev: child.HistoryRev()}
 }
 
@@ -1042,7 +1049,7 @@ func (m *ResidentManager) Reconcile() []error {
 			m.mu.Lock()
 			m.recovered[childID] = ResidentSnapshot{
 				ID: childID, ParentSessionID: foreign.ParentSessionID, State: state, UpdatedAt: updatedAt, OwnedElsewhere: true,
-				Usage: foreign.Usage, ContextUsed: foreign.ContextUsed, ContextMax: foreign.ContextMax, Subscription: foreign.Subscription,
+				Usage: foreign.Usage, ContextUsed: foreign.ContextUsed, ContextMax: foreign.ContextMax, Compactions: foreign.Compactions, Subscription: foreign.Subscription,
 			}
 			m.revision.Add(1)
 			m.mu.Unlock()
@@ -1057,7 +1064,7 @@ func (m *ResidentManager) Reconcile() []error {
 			m.recovered[childID] = ResidentSnapshot{
 				ID: childID, ParentSessionID: spec.ParentSessionID, State: metadata.State, Profile: spec.Profile, Provider: spec.Provider, Model: spec.Model,
 				WorkspaceMode: spec.WorkspaceMode, Required: spec.Required, UpdatedAt: metadata.UpdatedAt,
-				Usage: metadata.Usage, ContextUsed: metadata.ContextUsed, ContextMax: metadata.ContextMax, Subscription: metadata.Subscription,
+				Usage: metadata.Usage, ContextUsed: metadata.ContextUsed, ContextMax: metadata.ContextMax, Compactions: metadata.Compactions, Subscription: metadata.Subscription,
 			}
 			m.recoveredSpec[childID] = spec
 			m.revision.Add(1)

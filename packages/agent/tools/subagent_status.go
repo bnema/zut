@@ -91,7 +91,8 @@ type subagentStatusEntry struct {
 	Required       bool                    `json:"required,omitempty"`
 	OwnedElsewhere bool                    `json:"owned_elsewhere,omitempty"`
 	// PendingFollowUps counts accepted follow-ups the child has not read yet.
-	PendingFollowUps int `json:"pending_followups,omitempty"`
+	PendingFollowUps int                     `json:"pending_followups,omitempty"`
+	Context          *subagents.ContextUsage `json:"context,omitempty"`
 }
 
 // Name returns the shared facade name: this type is an internal
@@ -149,6 +150,9 @@ func (t *SubagentStatusTool) Execute(ctx context.Context, raw json.RawMessage, _
 			report.EndState = entry.State
 		}
 		response.Watch = &report
+		if latest, ok := t.ResidentManager.ResolveScopedSnapshot(residentScope(t.SessionScope), snapshot.ID); ok {
+			entry = publicResidentStatus(latest)
+		}
 		entry.State = report.EndState
 	}
 	if live, ok := t.ResidentManager.Live(snapshot.ID); ok {
@@ -315,7 +319,8 @@ func residentScope(scope func() []string) []string {
 }
 
 func publicResidentStatus(snapshot subagents.ResidentSnapshot) subagentStatusEntry {
-	return subagentStatusEntry{ID: snapshot.ID, State: snapshot.State, Profile: snapshot.Profile, Provider: snapshot.Provider, Model: snapshot.Model, Workspace: snapshot.WorkspaceMode, Required: snapshot.Required, OwnedElsewhere: snapshot.OwnedElsewhere, PendingFollowUps: snapshot.PendingFollowUps}
+	return subagentStatusEntry{ID: snapshot.ID, State: snapshot.State, Profile: snapshot.Profile, Provider: snapshot.Provider, Model: snapshot.Model, Workspace: snapshot.WorkspaceMode, Required: snapshot.Required, OwnedElsewhere: snapshot.OwnedElsewhere, PendingFollowUps: snapshot.PendingFollowUps,
+		Context: subagents.NewContextUsage(snapshot.ContextUsed, snapshot.ContextMax, snapshot.Compactions)}
 }
 
 func renderSubagentStatus(response subagentStatusResponse) (core.ToolResult, error) {

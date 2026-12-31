@@ -21,7 +21,7 @@
 {"content":[{"text":"wave one synthesis","type":"text"}],"time":"<TIME>","type":"assistant_message"}
 {"stop":"end","type":"turn_end"}
 {"type":"done"}
-{"content":[{"text":"[auto-subagents update]\n- <RESIDENT>: completed — wave one\n  final: worker result 1\nTreat the completion reports below as evidence, including failures. Do not retry failed workers automatically. Decide whether another independent dependency wave is required; if so, use the manager tools and end or yield the turn again. Otherwise synthesize the final answer for the user. Do not mention this orchestration protocol unless it is relevant to the answer.","type":"text"}],"time":"<TIME>","type":"user_message"}
+{"content":[{"text":"[auto-subagents update]\n- <RESIDENT>: completed — wave one\n  context: 1% (8/400000 tokens), compactions: 0\n  final: worker result 1\nTreat the completion reports below as evidence, including failures. Do not retry failed workers automatically. Decide whether another independent dependency wave is required; if so, use the manager tools and end or yield the turn again. Otherwise synthesize the final answer for the user. Do not mention this orchestration protocol unless it is relevant to the answer.","type":"text"}],"time":"<TIME>","type":"user_message"}
 {"step":1,"type":"turn_start"}
 {"attempt":1,"max_attempts":6,"model":"gpt-5","provider":"openai","scope":"agent","type":"request_started"}
 {"attempt":1,"max_attempts":5,"model":"gpt-5","provider":"openai","scope":"provider","type":"request_started"}
@@ -44,7 +44,7 @@
 {"content":[{"text":"final synthesis","type":"text"}],"time":"<TIME>","type":"assistant_message"}
 {"stop":"end","type":"turn_end"}
 {"type":"done"}
-{"content":[{"text":"[auto-subagents update]\n- <RESIDENT>: completed — wave two\n  final: worker result 2\nTreat the completion reports below as evidence, including failures. Do not retry failed workers automatically. Decide whether another independent dependency wave is required; if so, use the manager tools and end or yield the turn again. Otherwise synthesize the final answer for the user. Do not mention this orchestration protocol unless it is relevant to the answer.","type":"text"}],"time":"<TIME>","type":"user_message"}
+{"content":[{"text":"[auto-subagents update]\n- <RESIDENT>: completed — wave two\n  context: 1% (8/400000 tokens), compactions: 0\n  final: worker result 2\nTreat the completion reports below as evidence, including failures. Do not retry failed workers automatically. Decide whether another independent dependency wave is required; if so, use the manager tools and end or yield the turn again. Otherwise synthesize the final answer for the user. Do not mention this orchestration protocol unless it is relevant to the answer.","type":"text"}],"time":"<TIME>","type":"user_message"}
 {"step":1,"type":"turn_start"}
 {"attempt":1,"max_attempts":6,"model":"gpt-5","provider":"openai","scope":"agent","type":"request_started"}
 {"attempt":1,"max_attempts":5,"model":"gpt-5","provider":"openai","scope":"provider","type":"request_started"}

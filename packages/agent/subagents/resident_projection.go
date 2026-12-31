@@ -39,6 +39,7 @@ type ResidentLiveSnapshot struct {
 	Usage           provider.Usage
 	ContextUsed     int
 	ContextMax      int
+	Compactions     int
 	Subscription    bool
 }
 
@@ -57,6 +58,7 @@ func (p *residentLiveProjection) SeedUsage(usage ResidentUsageSnapshot) {
 	p.snapshot.Usage = usage.Usage
 	p.snapshot.ContextUsed = usage.ContextUsed
 	p.snapshot.ContextMax = usage.ContextMax
+	p.snapshot.Compactions = usage.Compactions
 	p.snapshot.Subscription = usage.Subscription
 	p.snapshot.Revision++
 	p.mu.Unlock()
@@ -143,6 +145,9 @@ func (p *residentLiveProjection) Apply(event core.AgentEvent) {
 	case core.EvAssistantMessage:
 		p.snapshot.WaitingForModel = false
 		p.snapshot.AssistantText = ""
+	case residentCompactedEvent:
+		p.snapshot.ContextUsed = 0
+		p.snapshot.Compactions = value.compactions
 	case core.EvUsage:
 		p.snapshot.Usage = value.Cumulative
 		if current := value.Usage.PromptTokens(); !value.External && current > 0 {
