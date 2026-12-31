@@ -29,7 +29,11 @@ func Read(dir string) (Reading, bool) {
 	}
 	var disk unix.Statfs_t
 	if unix.Statfs(dir, &disk) == nil && disk.Bsize > 0 {
+		// Block counts are in fragments, which FUSE may size apart from Bsize.
 		size := uint64(disk.Bsize)
+		if disk.Frsize > 0 {
+			size = uint64(disk.Frsize)
+		}
 		reading.DiskFree, reading.DiskTotal = disk.Bavail*size, disk.Blocks*size
 	}
 	return reading, true

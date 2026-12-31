@@ -9,7 +9,7 @@ import (
 func TestReport(t *testing.T) {
 	base := Reading{Load: 3.25, CPUs: 24, RAMAvailable: 40 * gib, RAMTotal: 100 * gib, SwapUsed: gib, SwapTotal: 4 * gib, DiskFree: 500 * gib, DiskTotal: 1000 * gib}
 	text, cursor := base.Report("", false)
-	assert.Equal(t, "[System state]\ncpu load: 3.2 on 24 cores | ram: 40.0 of 100.0 GiB available | swap: 1.0 of 4.0 GiB used | disk: 500 GiB free", text)
+	assert.Equal(t, "[System state]\ncpu load: 3.2 on 24 cores | ram: 40.0 of 100.0 GiB available | swap: 1.0 of 4.0 GiB used | disk: 500.0 GiB free", text)
 
 	for name, tc := range map[string]struct {
 		ram, disk  uint64

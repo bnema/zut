@@ -556,20 +556,23 @@ func (a *Agent) drainQueuedMessages() []queuedMessage {
 // deliverQueuedAtBoundary appends queued follow-ups before the next model
 // call. While a native server tool call awaits its pause_turn continuation,
 // follow-ups stay queued: a user message between the call and its
-// continuation would abandon it.
-func (a *Agent) deliverQueuedAtBoundary(sink func(AgentEvent)) {
+// continuation would abandon it. It reports whether a message was delivered.
+func (a *Agent) deliverQueuedAtBoundary(sink func(AgentEvent)) bool {
 	if a.QueuedMessageCount() == 0 {
-		return
+		return false
 	}
 	a.mu.Lock()
 	pending := awaitingServerToolResume(a.messages)
 	a.mu.Unlock()
 	if pending && a.requestServerAdvisor() != nil {
-		return
+		return false
 	}
-	if queued := a.drainQueuedMessages(); len(queued) > 0 {
-		a.appendQueuedAsUser(queued, sink)
+	queued := a.drainQueuedMessages()
+	if len(queued) == 0 {
+		return false
 	}
+	a.appendQueuedAsUser(queued, sink)
+	return true
 }
 
 func (a *Agent) appendQueuedAsUser(messages []queuedMessage, sink func(AgentEvent)) {
@@ -911,7 +914,7 @@ func (a *Agent) runSteps(ctx context.Context, sink func(AgentEvent), requestCont
 		// any previous tool batch has completed (or skipped unstarted calls) and its
 		// results have been appended, but no new provider request has
 		// started yet.
-		a.deliverQueuedAtBoundary(sink)
+		arrived := a.deliverQueuedAtBoundary(sink)
 		if w := a.Watcher(); w != nil {
 			a.foldWatcherUsage(w, sink)
 		}
@@ -950,7 +953,9 @@ func (a *Agent) runSteps(ctx context.Context, sink func(AgentEvent), requestCont
 			hostContext = a.HostContext(ctx)
 		}
 		a.appendDynamicContext(hostContext, turnContext)
-		a.appendMachineState(ctx)
+		// A turn starts with a message; later ones are only those queued while
+		// it runs. Rows zut writes itself, like image mirrors, are neither.
+		a.appendMachineState(ctx, step == 1 || arrived)
 		a.appendSharedContext(ctx)
 		a.appendSharedNotes(ctx)
 
@@ -1039,7 +1044,9 @@ func (a *Agent) runSteps(ctx context.Context, sink func(AgentEvent), requestCont
 			}
 			// A retry is also a safe boundary for follow-ups queued during
 			// the failed stream; do not leave them for turn completion.
-			a.deliverQueuedAtBoundary(sink)
+			if a.deliverQueuedAtBoundary(sink) {
+				a.appendMachineState(ctx, true)
+			}
 		}
 		if err != nil {
 			return err

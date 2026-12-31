@@ -286,8 +286,8 @@ func IsInternalContextMessage(message provider.Message) bool {
 }
 
 // latestInternalContext removes internal context from messages and returns the
-// latest host snapshot. Blocks about other sessions are not kept: the next
-// boundary computes a current one and gives the notes again.
+// latest host snapshot. Blocks about other sessions and about the machine are
+// not kept: the next boundary computes current ones and gives the notes again.
 func latestInternalContext(messages []provider.Message) (*provider.Message, []provider.Message) {
 	filtered := make([]provider.Message, 0, len(messages))
 	var latest *provider.Message

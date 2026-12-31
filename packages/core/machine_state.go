@@ -14,14 +14,15 @@ const machineStateCursorMeta = "machine_state_cursor"
 // appendMachineState adds the block MachineState asks for at the end of the
 // transcript. Earlier blocks stay as they were, so the prompt cache holds. The
 // cursor lives in the transcript: dropping the blocks starts over.
-func (a *Agent) appendMachineState(ctx context.Context) {
+func (a *Agent) appendMachineState(ctx context.Context, newMessage bool) {
 	if a.MachineState == nil || a.serverToolResumePending() {
 		return
 	}
 	a.mu.Lock()
-	cursor, newMessage := latestMachineState(a.messages)
+	cursor, shown := latestMachineState(a.messages)
 	a.mu.Unlock()
-	text, next := a.MachineState(ctx, cursor, newMessage)
+	// Without an earlier block, such as after a compaction, show one.
+	text, next := a.MachineState(ctx, cursor, newMessage || !shown)
 	if text = boundedTurnContext(text); text == "" || ctx.Err() != nil {
 		return
 	}
@@ -38,17 +39,14 @@ func (a *Agent) appendMachineState(ctx context.Context) {
 	a.fireMessageAppended(message)
 }
 
-// latestMachineState returns the cursor of the last block and whether a user
-// message arrived after it.
+// latestMachineState returns the cursor of the last block, if there is one.
 func latestMachineState(messages []provider.Message) (string, bool) {
-	newMessage := false
 	for i := len(messages) - 1; i >= 0; i-- {
 		if isMachineStateMessage(messages[i]) {
-			return messages[i].Meta[machineStateCursorMeta], newMessage
+			return messages[i].Meta[machineStateCursorMeta], true
 		}
-		newMessage = newMessage || messages[i].Role == provider.RoleUser
 	}
-	return "", true
+	return "", false
 }
 
 func isMachineStateMessage(message provider.Message) bool {

@@ -70,7 +70,7 @@ func (r Reading) String() string {
 		text += fmt.Sprintf(" | swap: %.1f of %.1f GiB used", float64(r.SwapUsed)/gib, float64(r.SwapTotal)/gib)
 	}
 	if r.DiskTotal > 0 {
-		text += fmt.Sprintf(" | disk: %.0f GiB free", float64(r.DiskFree)/gib)
+		text += fmt.Sprintf(" | disk: %.1f GiB free", float64(r.DiskFree)/gib)
 	}
 	return text
 }
