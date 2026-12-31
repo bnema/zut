@@ -870,7 +870,7 @@ func (a *Agent) PromptWithMeta(ctx context.Context, text string, images []provid
 	a.retainInvokedSkills(user)
 	sink(EvUserMessage{Message: user})
 
-	return a.runLoop(ctx, sink, a.beginTurn())
+	return a.runLoop(ctx, sink, a.beginTurn(), true)
 }
 
 // Continue runs the agent loop against the existing transcript. Used
@@ -880,7 +880,7 @@ func (a *Agent) Continue(ctx context.Context, sink func(AgentEvent)) error {
 		sink = func(AgentEvent) {}
 	}
 	sink = a.wrapSink(sink)
-	return a.runLoop(ctx, sink, a.beginTurn())
+	return a.runLoop(ctx, sink, a.beginTurn(), false)
 }
 
 // wrapSink composes the per-call sink with a.OnEvent (if set) so the
@@ -897,15 +897,16 @@ func (a *Agent) wrapSink(sink func(AgentEvent)) func(AgentEvent) {
 	}
 }
 
-func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent), requestContext provider.RequestContext) error {
+// runLoop runs one turn. prompted says that it starts with a new message.
+func (a *Agent) runLoop(ctx context.Context, sink func(AgentEvent), requestContext provider.RequestContext, prompted bool) error {
 	if w := a.Watcher(); w != nil {
 		w.RunStarted(ctx)
 		defer a.endWatcherRun(w)
 	}
-	return a.runSteps(ctx, sink, requestContext)
+	return a.runSteps(ctx, sink, requestContext, prompted)
 }
 
-func (a *Agent) runSteps(ctx context.Context, sink func(AgentEvent), requestContext provider.RequestContext) error {
+func (a *Agent) runSteps(ctx context.Context, sink func(AgentEvent), requestContext provider.RequestContext, prompted bool) error {
 	a.resetDeniedToolCalls()
 	recoveryUsed := false
 	for step := 1; a.MaxSteps <= 0 || step <= a.MaxSteps; step++ {
@@ -953,9 +954,9 @@ func (a *Agent) runSteps(ctx context.Context, sink func(AgentEvent), requestCont
 			hostContext = a.HostContext(ctx)
 		}
 		a.appendDynamicContext(hostContext, turnContext)
-		// A turn starts with a message; later ones are only those queued while
-		// it runs. Rows zut writes itself, like image mirrors, are neither.
-		a.appendMachineState(ctx, step == 1 || arrived)
+		// New messages are the prompt and those queued while the turn runs.
+		// Rows zut writes itself, like image mirrors, are neither.
+		a.appendMachineState(ctx, step == 1 && prompted || arrived)
 		a.appendSharedContext(ctx)
 		a.appendSharedNotes(ctx)
 

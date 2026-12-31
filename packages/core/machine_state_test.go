@@ -88,4 +88,8 @@ func TestMachineStateIgnoresSyntheticUserRows(t *testing.T) {
 
 	// The queued message arrives before the fourth request.
 	assert.Equal(t, []bool{true, false, false, true}, newMessages)
+
+	// A retry of the same transcript brings nothing new.
+	require.NoError(t, a.Continue(context.Background(), nil))
+	assert.Equal(t, []bool{true, false, false, true, false}, newMessages)
 }
