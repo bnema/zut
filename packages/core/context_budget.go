@@ -14,15 +14,14 @@ const (
 	staleToolResultMarker    = "[stale tool result omitted; a newer workspace view supersedes it]"
 )
 
-// projectToolResultMessages returns a copied provider-input view of msgs.
-// The byte cap is independent per result. Provenance pruning is the deliberate
-// exception: a newer workspace view can replace an older result, trading the
-// provider cache prefix from that point for removal of context known to be
-// stale. The durable transcript is never rewritten. Compaction owns the
-// aggregate transcript budget.
+// projectToolResultMessages prunes superseded results for compaction only.
+// Live requests must preserve the previously sent prefix.
 func projectToolResultMessages(msgs []provider.Message) []provider.Message {
+	return projectResults(msgs, staleToolResultIDs(msgs))
+}
+
+func projectResults(msgs []provider.Message, stale map[string]bool) []provider.Message {
 	projected := copyToolResultMessages(msgs)
-	stale := staleToolResultIDs(projected)
 
 	for i := range projected {
 		for j, content := range projected[i].Content {
@@ -114,7 +113,11 @@ func staleToolResultIDs(msgs []provider.Message) map[string]bool {
 // timestamp and timing annotations are deliberately added to this copy so
 // the visible transcript and its persisted historical content remain intact.
 func projectProviderMessages(msgs []provider.Message) []provider.Message {
-	projected := projectToolResultMessages(msgs)
+	// Live requests must never prune earlier reads: that breaks prefix caching.
+	return annotateMessages(projectResults(msgs, nil))
+}
+
+func annotateMessages(projected []provider.Message) []provider.Message {
 	for i, message := range projected {
 		if message.Role != provider.RoleUser || message.Time.IsZero() {
 			continue
